@@ -1089,22 +1089,47 @@ class Audit548:
 
 class Independent551:
     # Separate research cohort; never consumes TradingView events or places orders.
+    policies={"roi10_sl15":(.00295,.0015),"roi10_sl25":(.00295,.0025),"roi15_sl25":(.00395,.0025),"roi20_sl30":(.00495,.003)}
     def __init__(self,c):
         self.c=c; self.db=c.db
         self.enabled=os.getenv('TELEGRAM_AI_INDEPENDENT','1')=='1'
         self.db.execute('''CREATE TABLE IF NOT EXISTS independent551(start INTEGER PRIMARY KEY, side INTEGER, p REAL, source TEXT, ref REAL, due INTEGER, entry REAL, tp REAL, sl REAL, last_bar INTEGER, status TEXT, net REAL)''')
+        self.db.execute("CREATE TABLE IF NOT EXISTS independent552_policy(start INTEGER, policy TEXT, tp_rate REAL, sl_rate REAL, entry REAL, last_bar INTEGER, status TEXT DEFAULT 'waiting', net REAL, PRIMARY KEY(start,policy))")
+        self.db.execute("CREATE TABLE IF NOT EXISTS independent552_pick(start INTEGER PRIMARY KEY, policy TEXT)")
+    def pick(self):
+        # Only fully settled common cohorts; no future data or legacy trades.
+        rows=self.db.execute("SELECT policy,count(*),avg(net),avg(net>0) FROM independent552_policy WHERE start IN (SELECT start FROM independent552_policy GROUP BY start HAVING count(net)=?) GROUP BY policy",(len(self.policies),)).fetchall()
+        eligible=[r for r in rows if r[1]>=100 and r[2]>0]
+        return max(eligible,key=lambda r:(r[3],r[2]))[0] if eligible else 'roi10_sl25'
+    def settle_policies(self,s,o,h,l,c,usable):
+        rows=self.db.execute("SELECT p.start,p.policy,p.tp_rate,p.sl_rate,p.entry,p.last_bar,p.status,i.side,i.due FROM independent552_policy p JOIN independent551 i ON i.start=p.start WHERE p.status IN ('waiting','open') AND i.due<=?",(s,)).fetchall()
+        for a,k,tr,sr,e,last,status,side,due in rows:
+            if last is not None and s<=last:continue
+            net=None
+            if not usable or s!=(due if last is None else last+STEP):status='gap'
+            else:
+                if status=='waiting':e=o;status='open'
+                tp=e*(1+side*tr);sl=e*(1-side*sr)
+                if (l<=sl if side==1 else h>=sl):status='SL';px=min(o,sl) if side==1 else max(o,sl)
+                elif (h>=tp if side==1 else l<=tp):status='TP';px=tp
+                elif s>=due+(HOLD530-1)*STEP:status='timeout';px=c
+                if status!='open':net=side*(px/e-1)-COST530
+            self.db.execute('UPDATE independent552_policy SET entry=?,last_bar=?,status=?,net=? WHERE start=? AND policy=?',(e,s,status,net,a,k))
     def send(self,text):
         if self.enabled:self.c.notify519.enqueue('independent551',text+'\n\n연구용 모의매매 · 자동 주문 없음')
     def step(self,s,t):
         bar=self.db.execute('SELECT o,h,l,c,usable FROM bars WHERE start=?',(s,)).fetchone()
         if not bar:return
         o,h,l,c,usable=bar
+        self.settle_policies(s,o,h,l,c,usable)
         for a,side,p,source,ref,due,entry,tp,sl,last,status,net in self.db.execute("SELECT * FROM independent551 WHERE status IN ('waiting','open') AND due<=?",(s,)).fetchall():
             if last is not None and s<=last:continue
             if not usable or s!=(due if last is None else last+STEP):status='gap'
             else:
                 if status=='waiting':
-                    entry=o;tp=entry*(1+side*TP530);sl=entry*(1-side*SL530);status='open'
+                    pick=self.db.execute('SELECT policy FROM independent552_pick WHERE start=?',(a,)).fetchone()
+                    tr,sr=self.policies[pick[0]] if pick else (TP530,SL530)
+                    entry=o;tp=entry*(1+side*tr);sl=entry*(1-side*sr);status='open'
                 if (l<=sl if side==1 else h>=sl):status='SL';px=min(o,sl) if side==1 else max(o,sl)
                 elif (h>=tp if side==1 else l<=tp):status='TP';px=tp
                 elif s>=due+(HOLD530-1)*STEP:status='timeout';px=c
@@ -1112,6 +1137,7 @@ class Independent551:
             self.db.execute('UPDATE independent551 SET entry=?,tp=?,sl=?,last_bar=?,status=?,net=? WHERE start=?',(entry,tp,sl,s,status,net,a))
             if status!='open':self.send(f'AI 독립 · {status}\nBTCUSDT {"LONG" if side==1 else "SHORT"}\n'+(f'모의 진입가 {entry:,.2f}\n50배 순ROI {net*5000:+.2f}%' if net is not None else '데이터 공백 · 평가 제외'))
         if not usable or not self.c.connected or not self.c.acks or t-self.c.last>=30000 or not s+STEP<=t<s+2*STEP:return
+        if self.db.execute("SELECT 1 FROM independent552_policy WHERE status IN ('waiting','open')").fetchone():return
         if self.db.execute("SELECT 1 FROM independent551 WHERE status IN ('waiting','open') OR start>?",(s-5*STEP,)).fetchone():return
         rows=self.c.adv545.bars(s-11*STEP,s);f=features545(rows)
         if f is None:return
@@ -1129,10 +1155,13 @@ class Independent551:
         if not ref or not 0<=t-ts<=15000 or abs(ref/c-1)>.001:return
         due=bucket(t)+STEP
         if not self.db.execute("INSERT OR IGNORE INTO independent551(start,side,p,source,ref,due,status) VALUES(?,?,?,?,?,?,'waiting')",(s,side,p,source,ref,due)).rowcount:return
-        self.send(f'{"🟢 LONG" if side==1 else "🔴 SHORT"} · AI 독립 후보\nBTCUSDT · TradingView 무관\n\n기준가 {ref:,.2f}\n예상 익절가 {ref*(1+side*TP530):,.2f} ({(TP530-COST530)*5000:+.2f}%)\n예상 손절가 {ref*(1-side*SL530):,.2f} ({(-SL530-COST530)*5000:+.2f}%)\n50배 예상 순ROI\n15분 방향 추정 {max(p,1-p)*100:.1f}%\n{source}\n익절 확률 아님 · 다음 전체 봉 시가로 모의 평가')
+        policy=self.pick();tr,sr=self.policies[policy]
+        self.db.execute('INSERT INTO independent552_pick VALUES(?,?)',(s,policy))
+        self.db.executemany('INSERT INTO independent552_policy(start,policy,tp_rate,sl_rate) VALUES(?,?,?,?)',[(s,k,*v) for k,v in self.policies.items()])
+        self.send(f'{"🟢 LONG" if side==1 else "🔴 SHORT"} · AI 독립 후보\nBTCUSDT · TradingView 무관\n\n기준가 {ref:,.2f}\n예상 익절가 {ref*(1+side*tr):,.2f} ({(tr-COST530)*5000:+.2f}%)\n예상 손절가 {ref*(1-side*sr):,.2f} ({(-sr-COST530)*5000:+.2f}%)\n50배 예상 순ROI · {policy}\n15분 방향 추정 {max(p,1-p)*100:.1f}%\n{source}\n익절 확률 아님 · 다음 전체 봉 시가로 모의 평가')
     def state(self):
         n,w,avg=self.db.execute('SELECT count(net),sum(net>0),avg(net) FROM independent551').fetchone()
-        return dict(enabled=self.enabled,settled=n,wins=w or 0,avg=avg,recent=self.db.execute('SELECT start,side,p,source,ref,status,net FROM independent551 ORDER BY start DESC LIMIT 10').fetchall())
+        return dict(policy_next=self.pick(),policy_stats=self.db.execute("SELECT policy,count(net),sum(net>0),avg(net) FROM independent552_policy GROUP BY policy").fetchall(),enabled=self.enabled,settled=n,wins=w or 0,avg=avg,recent=self.db.execute('SELECT start,side,p,source,ref,status,net FROM independent551 ORDER BY start DESC LIMIT 10').fetchall())
 
 class Collector:
     def __init__(self, path):
