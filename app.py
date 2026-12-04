@@ -8,7 +8,7 @@ URL='wss://stream.bybit.com/v5/public/linear'
 TOPICS=[f'publicTrade.{SYMBOL}',f'orderbook.1.{SYMBOL}',f'kline.3.{SYMBOL}']
 def now(): return int(time.time()*1000)
 def bucket(t): return t//STEP*STEP
-VERSION='V5.66'
+VERSION='V5.66.1'
 REST_KLINE='https://api.bybit.com/v5/market/kline'
 def valid_ohlc(o,h,l,c):
     return all(v is not None and math.isfinite(v) and v>0 for v in (o,h,l,c)) and l<=min(o,c)<=max(o,c)<=h
@@ -144,7 +144,7 @@ class Flow510:
 
 # V5.11–19: independent depth/derivatives and causal multi-horizon learners.
 DEPTH=f'orderbook.50.{SYMBOL}'; TICKER=f'tickers.{SYMBOL}'; LIQ=f'allLiquidation.{SYMBOL}'
-TOPICS += [DEPTH,TICKER,LIQ]
+TOPICS += [DEPTH,TICKER,LIQ] + [f'kline.{tf}.{SYMBOL}' for tf in (5,15,60,240)]
 HORIZONS=(5,10,20,60)
 
 def finite(v):
@@ -2005,7 +2005,7 @@ def trend_features565(rows):
 
 class Trend565:
     def __init__(self,c):
-        self.c=c;self.db=c.db;self.errors={};self.attempt={}
+        self.c=c;self.db=c.db;self.errors={};self.attempt={};self.rest_block_until=0
         self.db.executescript('''CREATE TABLE IF NOT EXISTS trend565_bars(tf INTEGER,start INTEGER,o REAL,h REAL,l REAL,c REAL,v REAL,turnover REAL,PRIMARY KEY(tf,start));
 CREATE TABLE IF NOT EXISTS trend565_shadow(start INTEGER PRIMARY KEY,side INTEGER,policy TEXT,allowed INTEGER,strategy TEXT,detail TEXT,due INTEGER,entry REAL,last_bar INTEGER,status TEXT,net REAL);''')
     def ingest(self,tf,payload,t):
@@ -2021,6 +2021,28 @@ CREATE TABLE IF NOT EXISTS trend565_shadow(start INTEGER PRIMARY KEY,side INTEGE
         if not out:raise ValueError('no closed trend candles')
         self.db.executemany('INSERT OR REPLACE INTO trend565_bars VALUES(?,?,?,?,?,?,?,?)',out)
         self.db.execute('DELETE FROM trend565_bars WHERE tf=? AND start<?',(tf,max(seen)-400*step));self.db.commit()
+    def websocket(self,tf,k,t):
+        if k.get('confirm') is not True:return
+        try:
+            a=int(k['start']);step=tf*60000
+            o,h,l,c,v,q=map(float,(k['open'],k['high'],k['low'],k['close'],k['volume'],k['turnover']))
+            if a%step or a+step>t+5000 or not valid_ohlc(o,h,l,c) or not all(math.isfinite(x) and x>=0 for x in (v,q)) or (v>0 and not l*.999<=q/v<=h*1.001):return
+            self.db.execute('INSERT OR REPLACE INTO trend565_bars VALUES(?,?,?,?,?,?,?,?)',(tf,a,o,h,l,c,v,q))
+            self.db.execute('DELETE FROM trend565_bars WHERE tf=? AND start<?',(tf,a-400*step))
+            self.db.commit()
+        except (KeyError,ValueError,TypeError,OverflowError):return
+    def aggregate(self,tf,t):
+        if tf not in (15,60,240):return
+        step=tf*60000;last=(t-5000)//step*step-step
+        rows=self.db.execute('SELECT start,o,h,l,c,v,turnover FROM trend565_bars WHERE tf=3 AND start>=? AND start<? ORDER BY start',(last-349*step,last+step)).fetchall()
+        groups={}
+        for row in rows:groups.setdefault(row[0]//step*step,[]).append(row)
+        out=[]
+        for a,g in groups.items():
+            if len(g)!=tf//3 or any(row[0]!=a+i*STEP for i,row in enumerate(g)):continue
+            out.append((tf,a,g[0][1],max(x[2] for x in g),min(x[3] for x in g),g[-1][4],sum(x[5] for x in g),sum(x[6] for x in g)))
+        self.db.executemany('INSERT OR IGNORE INTO trend565_bars VALUES(?,?,?,?,?,?,?,?)',out)
+        self.db.commit()
     def frame(self,tf,cut):
         step=tf*60000;last=cut//step*step-step
         rows=self.db.execute('SELECT start,o,h,l,c,v,turnover FROM trend565_bars WHERE tf=? AND start<=? ORDER BY start DESC LIMIT 350',(tf,last)).fetchall()
@@ -2081,14 +2103,21 @@ CREATE TABLE IF NOT EXISTS trend565_shadow(start INTEGER PRIMARY KEY,side INTEGE
                     t=now();step=tf*60000;last=(t-5000)//step*step-step
                     n,m=self.db.execute('SELECT count(*),max(start) FROM trend565_bars WHERE tf=?',(tf,)).fetchone()
                     if n>=220 and m==last and not self.errors.get(str(tf)) and self.db.execute('SELECT count(*) FROM trend565_bars WHERE tf=? AND start BETWEEN ? AND ?',(tf,last-219*step,last)).fetchone()[0]==220:continue
-                    if t-self.attempt.get(tf,0)<15000:continue
+                    if t-self.attempt.get(tf,0)<60000:continue
+                    self.aggregate(tf,t)
+                    if t<self.rest_block_until:continue
                     self.attempt[tf]=t
                     try:
                         async with session.get(REST_KLINE,params=dict(category='linear',symbol=SYMBOL,interval=str(tf),end=last+step-1,limit=350)) as resp:
                             resp.raise_for_status();payload=await resp.json()
                         self.ingest(tf,payload,now());self.errors.pop(str(tf),None)
                     except asyncio.CancelledError:raise
-                    except Exception as e:self.errors[str(tf)]=type(e).__name__+': '+str(e)[:100]
+                    except Exception as e:
+                        if getattr(e,'status',None)==403:
+                            self.rest_block_until=now()+3600000
+                            self.errors={'REST':'403 접근 제한 · 1시간 요청 중지 · WebSocket 확정봉 수집 중'}
+                            break
+                        self.errors[str(tf)]=type(e).__name__+': '+str(e)[:80]
                 await asyncio.sleep(5)
 
 class Collector:
@@ -2141,9 +2170,13 @@ class Collector:
             imb=(bq-aq)/(bq+aq)
             self.live.update(bid=bid,ask=ask,imb=imb,spread=(ask-bid)/((ask+bid)/2)*10000,book_ts=ts)
             if ts>=self.start: self.book.setdefault(bucket(ts),{})[ts//1000]=imb
-        elif topic==TOPICS[2]:
-            for k in data:
-                if k.get('confirm') is True: self.klines[int(k['start'])]=k
+        elif topic.startswith('kline.') and topic.endswith('.'+SYMBOL):
+            tf=int(topic.split('.')[1])
+            if tf in TREND_TFS:
+                for k in data:
+                    if k.get('confirm') is True:
+                        self.trend565.websocket(tf,k,t)
+                        if tf==3:self.klines[int(k['start'])]=k
     def recovery_window(self,t):
         latest=self.db.execute('SELECT MAX(start) FROM bars').fetchone()[0]
         hi=bucket(t-45000)-STEP # give websocket close + processing grace before REST fallback
