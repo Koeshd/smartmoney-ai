@@ -1087,6 +1087,53 @@ class Audit548:
         shadow_state=dict(n=len(shadow),accepted=self.metrics([r[7] for r in shadow if r[1]]),same_entries_fixed=self.metrics([r[8] for r in shadow if r[1]]),latest=dict(zip(('filter','accepted','policy','train_filter','train_risk'),latest)) if latest else None)
         return dict(error=self.error,shadow=shadow_state,installed=self.installed,all=self.metrics([r[8] for r in rows]),passed=self.metrics([r[8] for r in rows if r[2]=='queued']),held=self.metrics([r[8] for r in rows if r[2]=='held']),independent=len(independent),independent_passed=self.metrics([r[8] for r in independent if r[2]=='queued']),filters=filters,policies=[dict(name=k,tp=v[0],sl=v[1],**self.metrics([n for p,n in paired if p==k])) for k,v in self.policies.items()],status=dict(self.db.execute("SELECT status,count(*) FROM audit548_trades WHERE policy='fixed' GROUP BY status")),minimum=100)
 
+class Independent551:
+    # Separate research cohort; never consumes TradingView events or places orders.
+    def __init__(self,c):
+        self.c=c; self.db=c.db
+        self.enabled=os.getenv('TELEGRAM_AI_INDEPENDENT','1')=='1'
+        self.db.execute('''CREATE TABLE IF NOT EXISTS independent551(start INTEGER PRIMARY KEY, side INTEGER, p REAL, source TEXT, ref REAL, due INTEGER, entry REAL, tp REAL, sl REAL, last_bar INTEGER, status TEXT, net REAL)''')
+    def send(self,text):
+        if self.enabled:self.c.notify519.enqueue('independent551',text+'\n\n연구용 모의매매 · 자동 주문 없음')
+    def step(self,s,t):
+        bar=self.db.execute('SELECT o,h,l,c,usable FROM bars WHERE start=?',(s,)).fetchone()
+        if not bar:return
+        o,h,l,c,usable=bar
+        for a,side,p,source,ref,due,entry,tp,sl,last,status,net in self.db.execute("SELECT * FROM independent551 WHERE status IN ('waiting','open') AND due<=?",(s,)).fetchall():
+            if last is not None and s<=last:continue
+            if not usable or s!=(due if last is None else last+STEP):status='gap'
+            else:
+                if status=='waiting':
+                    entry=o;tp=entry*(1+side*TP530);sl=entry*(1-side*SL530);status='open'
+                if (l<=sl if side==1 else h>=sl):status='SL';px=min(o,sl) if side==1 else max(o,sl)
+                elif (h>=tp if side==1 else l<=tp):status='TP';px=tp
+                elif s>=due+(HOLD530-1)*STEP:status='timeout';px=c
+                if status in ('SL','TP','timeout'):net=side*(px/entry-1)-COST530
+            self.db.execute('UPDATE independent551 SET entry=?,tp=?,sl=?,last_bar=?,status=?,net=? WHERE start=?',(entry,tp,sl,s,status,net,a))
+            if status!='open':self.send(f'AI 독립 · {status}\nBTCUSDT {"LONG" if side==1 else "SHORT"}\n'+(f'모의 진입가 {entry:,.2f}\n50배 순ROI {net*5000:+.2f}%' if net is not None else '데이터 공백 · 평가 제외'))
+        if not usable or not self.c.connected or not self.c.acks or t-self.c.last>=30000 or not s+STEP<=t<s+2*STEP:return
+        if self.db.execute("SELECT 1 FROM independent551 WHERE status IN ('waiting','open') OR start>?",(s-5*STEP,)).fetchone():return
+        rows=self.c.adv545.bars(s-11*STEP,s);f=features545(rows)
+        if f is None:return
+        candidates=[]
+        for mid,at,p,m,role in self.c.adv545.selected():
+            if m['task']=='dir5' and role=='historical_pass' and s+STEP>=max(at,p['end']):candidates.append((pred545(m,*f),m['name']+' · 과거 비교 통과'))
+        if not candidates:
+            model=self.c.flow510; ff=model.features(s)
+            if ff and model.m['n']>=20:candidates.append((model.prob(ff[1]),'온라인 수급 · 미검증'))
+        if not candidates:return
+        p,source=candidates[0];side=1 if p>=.65 else -1 if p<=.35 else 0
+        vol=sum(r[6]+r[7] for r in rows[-4:]);delta=sum(r[6]-r[7] for r in rows[-4:])
+        if not side or vol<=0 or side*delta/vol<.02:return
+        ref=self.c.live.get('price');ts=self.c.live.get('trade_ts',0)
+        if not ref or not 0<=t-ts<=15000 or abs(ref/c-1)>.001:return
+        due=bucket(t)+STEP
+        if not self.db.execute("INSERT OR IGNORE INTO independent551(start,side,p,source,ref,due,status) VALUES(?,?,?,?,?,?,'waiting')",(s,side,p,source,ref,due)).rowcount:return
+        self.send(f'{"🟢 LONG" if side==1 else "🔴 SHORT"} · AI 독립 후보\nBTCUSDT · TradingView 무관\n\n기준가 {ref:,.2f}\n예상 익절가 {ref*(1+side*TP530):,.2f} ({(TP530-COST530)*5000:+.2f}%)\n예상 손절가 {ref*(1-side*SL530):,.2f} ({(-SL530-COST530)*5000:+.2f}%)\n50배 예상 순ROI\n15분 방향 추정 {max(p,1-p)*100:.1f}%\n{source}\n익절 확률 아님 · 다음 전체 봉 시가로 모의 평가')
+    def state(self):
+        n,w,avg=self.db.execute('SELECT count(net),sum(net>0),avg(net) FROM independent551').fetchone()
+        return dict(enabled=self.enabled,settled=n,wins=w or 0,avg=avg,recent=self.db.execute('SELECT start,side,p,source,ref,status,net FROM independent551 ORDER BY start DESC LIMIT 10').fetchall())
+
 class Collector:
     def __init__(self, path):
         self.db=sqlite3.connect(path)
@@ -1100,7 +1147,7 @@ class Collector:
         self.depth519=Depth519(self.db); self.path519=Path519(self.db,self.flow510); self.notify519=Notify519(self.db); self.db.commit()
         self.storage_mounted=bool(os.path.ismount(Path(path).parent))
         self.bars={}; self.klines={}; self.book={}; self.seen=OrderedDict(); self.live={}; self.connected=False; self.start=0; self.last=0; self.error=''; self.alerts=[dict(at=a,text=x) for a,x in reversed(self.db.execute('SELECT at,text FROM tv58_alerts ORDER BY id DESC LIMIT 50').fetchall())]; self.acks=False
-        self.research530=Research530(self); self.pre533=Pretrained533(self.db); self.adv545=Advanced545(self.db); self.risk546=Risk546(self); self.confirm547=Confirm547(self); self.audit548=Audit548(self); self.db.commit()
+        self.research530=Research530(self); self.pre533=Pretrained533(self.db); self.adv545=Advanced545(self.db); self.risk546=Risk546(self); self.confirm547=Confirm547(self); self.audit548=Audit548(self); self.independent551=Independent551(self); self.db.commit()
     def begin(self,t):
         self.depth519.reset(); self.connected=True; self.start=t; self.last=t; self.acks=False; self.live={}; self.bars.clear(); self.klines.clear(); self.book.clear()
     def end(self): self.depth519.reset(); self.connected=False; self.acks=False; self.bars.clear(); self.klines.clear(); self.book.clear()
@@ -1155,7 +1202,7 @@ class Collector:
                 self.depth519.settle(s,not reasons)
                 if old is None or s>old:
                     self.ai.step(s); self.flow510.step(s); self.price510.step(s); self.path519.step(s)
-                    self.research530.settle(s); self.research530.external(t,s); self.pre533.step(s); self.adv545.step(s,t); self.risk546.settle(s,t); self.audit548.safe(self.audit548.settle,s,t)
+                    self.research530.settle(s); self.research530.external(t,s); self.pre533.step(s); self.adv545.step(s,t); self.risk546.settle(s,t); self.audit548.safe(self.audit548.settle,s,t); self.independent551.step(s,t)
                     if self.notify519.enabled and self.notify519.research:
                         r=self.path519.state(t,self.connected and self.acks and t-self.last<30000)[0]
                         if r['start']==s+STEP and r['p_up'] is not None:
@@ -1201,7 +1248,7 @@ class Collector:
         depth=self.depth519.state(t); paths=self.path519.state(t,connected)
         candles=self.db.execute('SELECT start,o,h,l,c,usable FROM bars ORDER BY start DESC LIMIT 80').fetchall()
         context=self.db.execute('SELECT at,text,context FROM tv519_context ORDER BY id DESC LIMIT 1').fetchone()
-        return {'preview550':self.preview550(t,connected),'audit548':self.audit548.state(),'confirm547':self.confirm547.state(),'risk546':self.risk546.state(t),'adv545':self.adv545.state(t,connected),'pre533':self.pre533.state(t,connected),'research530':self.research530.state(t),'depth519':depth,'path519':paths,'candles519':candles,'tv519':dict(at=context[0],text=context[1],context=json.loads(context[2])) if context else None,'telegram519':self.notify519.state(),'flow510':f,'cvd510':cvd,'connected':self.connected and self.acks and t-self.last<30000,'last_ms':self.last,'error':self.error,'live':self.live,'bar':dict(a,delta=a['buy']-a['sell'],buy_pct=100*a['buy']/total if total else None,partial=self.start>start or not self.connected),'stored':n,'checks_passed':u,'rows':rows,'alerts':self.alerts[-10:],'ai':ai,'storage_mounted':self.storage_mounted,'volume_env':os.environ.get('RAILWAY_VOLUME_MOUNT_PATH','')}
+        return {'independent551':self.independent551.state(),'preview550':self.preview550(t,connected),'audit548':self.audit548.state(),'confirm547':self.confirm547.state(),'risk546':self.risk546.state(t),'adv545':self.adv545.state(t,connected),'pre533':self.pre533.state(t,connected),'research530':self.research530.state(t),'depth519':depth,'path519':paths,'candles519':candles,'tv519':dict(at=context[0],text=context[1],context=json.loads(context[2])) if context else None,'telegram519':self.notify519.state(),'flow510':f,'cvd510':cvd,'connected':self.connected and self.acks and t-self.last<30000,'last_ms':self.last,'error':self.error,'live':self.live,'bar':dict(a,delta=a['buy']-a['sell'],buy_pct=100*a['buy']/total if total else None,partial=self.start>start or not self.connected),'stored':n,'checks_passed':u,'rows':rows,'alerts':self.alerts[-10:],'ai':ai,'storage_mounted':self.storage_mounted,'volume_env':os.environ.get('RAILWAY_VOLUME_MOUNT_PATH','')}
 
 async def collect(c):
     delay=1
