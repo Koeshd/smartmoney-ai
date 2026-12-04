@@ -828,7 +828,7 @@ class Risk546:
         if policy=='volatility':return max(.0015,min(.004,atr*1.1)),max(.0015,min(SL530,atr*1.4))
         return max(.002,min(.006,atr*1.8)),max(.0015,min(SL530,atr*1.5))
     def message(self,selected,k,text):
-        if selected==k and os.getenv('TELEGRAM_RISK','0')=='1':self.c.notify519.enqueue('risk','SmartMoney V5.46 모의 리스크 관리\n'+text+'\n실제 포지션 아님 · 자동 주문 없음')
+        if selected==k and os.getenv('TELEGRAM_RISK','0')=='1':self.c.notify519.enqueue('risk',text+'\n\n모의매매 · 자동 주문 없음')
     def settle(self,s,t):
         bar=self.db.execute('SELECT o,h,l,c,usable FROM bars WHERE start=?',(s,)).fetchone()
         if not bar:return
@@ -841,7 +841,7 @@ class Risk546:
             else:
                 if status=='waiting':
                     entry=o;entered=s;status='open';td,sd=self.distances(k,atr);tp=entry*(1+side*td);sl=entry*(1-side*sd)
-                    self.message(selected,k,f'모의 진입 {"LONG" if side==1 else "SHORT"} {entry:.2f} | TP {tp:.2f} | SL {sl:.2f} | {k}')
+                    self.message(selected,k,f'{"🟢 LONG" if side==1 else "🔴 SHORT"} · 모의 진입\nBTCUSDT\n\n진입가  {entry:,.2f}\n익절가  {tp:,.2f} ({(td-COST530)*5000:+.2f}%)\n손절가  {sl:,.2f} ({(-sd-COST530)*5000:+.2f}%)\n50배 예상 순ROI\n정책  {dict(fixed="고정",protect="수익 보호",volatility="변동성",trail="추적 손절").get(k,k)}')
                 if effective is not None and s>=effective:
                     sl=pending;pending=effective=None
                 stop=l<=sl if side==1 else h>=sl;target=h>=tp if side==1 else l<=tp
@@ -862,10 +862,10 @@ class Risk546:
                         if side*(candidate-prior)>1e-8 and side*(c-candidate)>0 and side*(tp-candidate)>0:
                             effective=bucket(t)+STEP;pending=candidate
                             self.db.execute('INSERT INTO risk546_moves(event,policy,observed,effective,old_sl,new_sl) VALUES(?,?,?,?,?,?)',(event,k,t,effective,prior,candidate))
-                            self.message(selected,k,f'모의 SL 변경 예약 {prior:.2f} → {candidate:.2f} | 다음 전체 봉부터 적용')
+                            self.message(selected,k,f'🛡 손절 변경 예약 · 모의\nBTCUSDT\n\n기존  {prior:,.2f}\n변경  {candidate:,.2f}\n50배 예상 순ROI  {(side*(candidate/entry-1)-COST530)*5000:+.2f}%\n다음 전체 봉부터 적용')
             if reason:
                 pending=effective=None
-                self.message(selected,k,f'모의 종료 {reason} | '+(f'순손익 {net*100:+.3f}%' if net is not None else '데이터 공백으로 평가 제외'))
+                self.message(selected,k,f'{dict(TP="✅ 익절",SL="🛑 손절",timeout="시간 종료",gap="평가 제외").get(reason,reason)} · 모의 종료\nBTCUSDT {"LONG" if side==1 else "SHORT"}\n\n'+(f'50배 순ROI  {net*5000:+.2f}%\n가격 기준 순손익  {net*100:+.3f}%\n수수료·슬리피지 반영' if net is not None else '데이터 공백으로 평가 제외'))
             self.db.execute('UPDATE risk546_trades SET entry=?,entered=?,last_bar=?,status=?,tp=?,sl=?,pending_sl=?,effective=?,ended=?,net=? WHERE event=? AND policy=?',(entry,entered,s,reason or status,tp,sl,pending,effective,s+STEP if reason else None,net,event,k))
     def state(self,t):
         stats,paired=self.comparison()
@@ -879,6 +879,21 @@ class Risk546:
 
 # V5.47: independent A-signal confirmation, research only. No exchange orders.
 A547=re.compile(r'(반전|추세) (롱|숏) \| AI 승리 확률 추정 ([0-9.]+)% \| (BTCUSDT(?:\.P)?|BYBIT:BTCUSDT(?:\.P)?) \| 신호가 ([0-9.]+) \| TP ([0-9.]+)% SL ([0-9.]+)%')
+def format_tv_alert(raw, agreement, p=None, decision=None, confirmed=False):
+    a=A547.fullmatch(raw)
+    b=re.fullmatch(r'V4\.26 (LONG|SHORT) \| ([^|]+) \| ([0-9.]+) \| P ([^|]+)% \| (.+)',raw)
+    if a:
+        side='LONG' if a[2]=='롱' else 'SHORT'
+        lines=[('🟢' if side=='LONG' else '🔴')+f' {side} · '+('외부 AI 확인' if confirmed else 'A 원본 신호'),f'BTCUSDT · 3분봉 · {a[1]}','',f'신호가  {float(a[5]):,.2f}',f'A 추정 확률  {a[3]}%',f'50배 예상 순ROI\nTP  {(float(a[6])-COST530*100)*50:+.2f}% / SL  {(-float(a[7])-COST530*100)*50:+.2f}%']
+    elif b:
+        lines=[('🟢' if b[1]=='LONG' else '🔴')+f' {b[1]} · B 신호',b[2].strip(),' ',f'신호가  {float(b[3]):,.2f}',f'B 추정 확률  {b[4]}%',b[5]]
+    else:lines=['TradingView 신호',raw]
+    if agreement:lines+=['',agreement]
+    if p is not None:lines.append(f'외부 15분 상승 확률  {p*100:.1f}%')
+    if decision:lines.append('모의 판단  '+str(decision))
+    if not confirmed:lines+=['','추정 확률 · 자동 주문 없음']
+    return '\n'.join(lines)
+
 class Confirm547:
     def __init__(self,c):
         self.c=c;self.db=c.db
@@ -947,9 +962,9 @@ class Confirm547:
             if side*imb<.02:finish('held','최근 12분 체결 수급 불일치/약함',detail);continue
             if not c.notify519.enabled:finish('held','텔레그램 설정 없음',detail);continue
             mode='실시간 비교 통과' if all(m['ready'] for m in support) else '과거 비교 통과 · 실시간 검증 중'
-            lines=['SmartMoney V5.47 | A 외부 방향 일치 (연구용)',raw,mode]
+            lines=[format_tv_alert(raw,mode,confirmed=True)]
             lines += [f"{m['h']*3}분 {'상승' if side==1 else '비상승'} 확률 {(m['p'] if side==1 else 1-m['p'])*100:.1f}% · {m['name']}" for m in support]
-            lines += [f'12분 체결 델타 비율 {imb*100:+.1f}% · 현재가 {px:.2f}', '방향 일치이며 TP/SL 승률·수익 보장 아님 · 자동 주문 없음']
+            lines += [f'12분 수급  {imb*100:+.1f}%\n현재가  {px:,.2f}', '\n방향 예측 · 익절 확률 아님 · 자동 주문 없음']
             finish('queued','외부 방향 및 수급 일치 · 전송 대기열 등록',detail,'\n'.join(lines))
         self.c.audit548.safe(self.c.audit548.capture,t); self.db.commit()
     def state(self):
@@ -1248,7 +1263,7 @@ def make_app(c,password,token,run_ws=True):
             agreement='외부 AI 검증 대기' if p is None else '방향 일치' if (p>=.5)==(side=='LONG') else '방향 불일치'
             context=dict(direction=side,agreement=agreement,p_up=p,target=ext.get('target'),model=ext.get('winner'),kind='15분 종가 방향과 비교 · TP/SL 아님',research530=decision)
             c.db.execute('INSERT INTO tv519_context(at,text,context) VALUES(?,?,?)',(t,raw,json.dumps(context,ensure_ascii=False)))
-            if (is_b and c.confirm547.braw) or (is_a and c.confirm547.raw): c.notify519.enqueue('tv','SmartMoney V5.30 | TradingView 신호 (모의 연구)\n'+raw+'\n'+agreement+((' · 외부 상승 %.1f%%'%(p*100)) if p is not None else '')+('\n통합: '+decision['decision'] if decision else '')+'\n자동 주문 없음'); c.db.commit()
+            if (is_b and c.confirm547.braw) or (is_a and c.confirm547.raw): c.notify519.enqueue('tv',format_tv_alert(raw,agreement,p,decision['decision'] if decision else None)); c.db.commit()
             c.alerts.append({'at':t,'text':raw}); c.alerts=c.alerts[-50:]
         c.db.commit()
         return web.json_response({'ok':True})
@@ -1263,7 +1278,7 @@ def make_app(c,password,token,run_ws=True):
         if req.headers.get('X-SmartMoney-Test')!='1': raise web.HTTPForbidden()
         if not c.notify519.enabled: raise web.HTTPBadRequest(text='Telegram variables missing')
         if c.db.execute("SELECT 1 FROM notify519 WHERE kind='test' AND at>?",(now()-60000,)).fetchone(): raise web.HTTPTooManyRequests()
-        c.notify519.enqueue('test','SmartMoney V5.19 연결 테스트 · 자동 주문 없음'); c.db.commit(); return web.json_response({'queued':True})
+        c.notify519.enqueue('test','SmartMoney · 연결 테스트\n텔레그램 연결 확인용 · 자동 주문 없음'); c.db.commit(); return web.json_response({'queued':True})
     async def pretrain_import(req):
         if req.headers.get('X-SmartMoney-Import')!='1' or req.content_type!='application/json': raise web.HTTPForbidden()
         try:
