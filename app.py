@@ -1,9 +1,9 @@
 """SmartMoney V9.0 clean research engine; no exchange orders or legacy model use."""
-import asyncio, base64, json, math, os, re, secrets, sqlite3, time
+import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, tempfile, urllib.request, datetime
 from collections import OrderedDict, defaultdict
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
-VERSION='V9.0.3-SMC'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V9.0.4-SMC'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 
@@ -21,6 +21,15 @@ def pivots(rows,k=2):
         if all(r['h']>x['h'] for x in others):out.append((r['s'],1,r['h']))
         if all(r['l']<x['l'] for x in others):out.append((r['s'],-1,r['l']))
     return out
+
+def unspent_targets(rows,side,ref):
+    index={r['s']:i for i,r in enumerate(rows)};out=[]
+    for a,k,px in pivots(rows[:-1]):
+        if k!=side or side*(px-ref)<=0:continue
+        later=rows[index[a]+3:]
+        if any((r['h']>=px if side==1 else r['l']<=px) for r in later):continue
+        out.append(px)
+    return sorted(set(out),key=lambda px:side*(px-ref))
 
 def structure(rows):
     if len(rows)<10:return None
@@ -69,7 +78,7 @@ def detect(rows,side):
         ob=next(([r['l'],r['h']] for r in reversed(rows[j:-1]) if side*(r['c']-r['o'])<0),None)
         sl=(min(r['l'] for r in rows[j:])-.15*atr) if side==1 else (max(r['h'] for r in rows[j:])+.15*atr)
         ref=b['c']; risk=side*(ref-sl)/ref
-        targets=sorted({q[2] for q in p if q[1]==side and side*(q[2]-ref)>0},key=lambda x:side*(x-ref))
+        targets=unspent_targets(rows,side,ref)
         if not targets:return dict(reason='관측된 반대 유동성 목표 없음',sweep=sw['s'])
         tp=targets[0]; reward=side*(tp-ref)/ref
         if not (.0005<=risk<=.012 and reward>COST and (reward-COST)/(risk+COST)>=1.2):return dict(reason='유동성 목표 손익비 부족 또는 위험폭 초과',sweep=sw['s'])
@@ -124,7 +133,7 @@ def chart_structure(rows,tf):
         segment.append(r)
     return dict(events=events,zones=zones,levels=levels)
 
-def smc_observation(rows,side):
+def smc_observation(rows,side,mode="full"):
     if len(rows)<40:return dict(side=side,reason='연속 가격봉 부족',score=None)
     b=rows[-1];atr=avg([max(r['h']-r['l'],abs(r['h']-p['c']),abs(r['l']-p['c'])) for p,r in zip(rows[-15:-1],rows[-14:])])
     if not atr:return dict(side=side,reason='ATR 부족',score=None)
@@ -135,25 +144,30 @@ def smc_observation(rows,side):
         lv=pool[-1][2]
         if (r['l']<lv<r['c'] if side==1 else r['h']>lv>r['c']):
             sw=j;level=lv;trigger=(max(q['h'] for q in rows[j-5:j]) if side==1 else min(q['l'] for q in rows[j-5:j]));broken=any(side*(q['c']-trigger)>0 for q in rows[j+1:]);break
-    recent=rows[-4:];flow_ok=all(r['flow_ok'] for r in recent) and sum(r['v'] for r in recent)>0
+    recent=rows[-4:]; observed=[r for r in recent if r['flow_ok']]; flow_ok=len(observed)>=(4 if mode=='full' else 2) and sum(r['v'] for r in observed)>0
     cvd=large=book=None;absorption=None
     if flow_ok:
-        v=sum(r['v'] for r in recent);cvd=side*sum(r['buy']-r['sell'] for r in recent)/v;large=side*sum(r['lb']-r['ls'] for r in recent)/v
-        if all(r['imb'] is not None for r in recent):book=side*avg([r['imb'] for r in recent])
+        v=sum(r['v'] for r in observed);cvd=side*sum(r['buy']-r['sell'] for r in observed)/v;large=side*sum(r['lb']-r['ls'] for r in observed)/v
+        books=[r['imb'] for r in recent if r['imb'] is not None]
+        if len(books)>=(4 if mode=='full' else 2):book=side*avg(books)
     if sw is not None:
         pre=rows[max(0,sw-3):sw+1];q=rows[sw]
         if all(r['flow_ok'] for r in pre):absorption=side*sum(r['buy']-r['sell'] for r in pre)<0 and (q['c']-q['l'] if side==1 else q['h']-q['c'])>=.35*atr
-    br=bool(st and st['break_side']==side);ref=b['c'];p=pivots(rows[:-1]);targets=sorted({q[2] for q in p if q[1]==side and side*(q[2]-ref)>0},key=lambda q:side*(q-ref));tp=targets[0] if targets else None
+    br=bool(st and st['break_side']==side);ref=b['c'];p=pivots(rows[:-1]);targets=unspent_targets(rows,side,ref);tp=targets[0] if targets else None
     window=rows[sw:] if sw is not None else rows[-5:];sl=min(r['l'] for r in window)-.15*atr if side==1 else max(r['h'] for r in window)+.15*atr
     risk=side*(ref-sl)/ref;reward=side*(tp-ref)/ref if tp is not None else None;rr=(reward-COST)/(risk+COST) if reward is not None and risk>0 else None
     aligned=sum(v is not None and v>=cut for v,cut in ((cvd,.04),(large,.015),(book,.10)))
     checks=[sw is not None,broken or br,absorption,cvd>=.04 if cvd is not None else None,large>=.015 if large is not None else None,book>=.10 if book is not None else None]
     score=sum(x is True for x in checks);known=sum(x is not None for x in checks)
     # Broader research than strict entry; requires real flow and a confirmed SMC event.
-    eligible=flow_ok and (sw is not None or br) and tp is not None and .0005<=risk<=.012 and rr is not None and rr>=.5
+    eligible=(flow_ok or mode=='price') and (sw is not None or br) and tp is not None and .0005<=risk<=.012 and rr is not None and rr>=.5
     x=[1.,float(sw is not None),float(broken or br),float(absorption is True),float(absorption is not None),clip((cvd or 0)*3),clip((large or 0)*8),clip(book or 0),float(book is not None),clip((rr or 0)/3)] if eligible else None
-    reason='연구 조건 충족' if eligible else '실제 체결 4봉 부족' if not flow_ok else '스윕/구조 이벤트 대기' if sw is None and not br else '유동성 목표 또는 위험폭 부족'
-    return dict(side=side,score=score,known=known,total=6,sweep=rows[sw]['s'] if sw is not None else None,level=level,trigger=trigger,broken=broken or br,absorption=absorption,cvd=cvd,large=large,book=book,aligned=aligned,tp=tp,sl=sl,rr=rr,ref=ref,x=x,reason=reason)
+    if mode=='price':
+        cvd=large=book=absorption=None;aligned=0;score=int(sw is not None)+int(broken or br);known=2
+        x=[1.,float(sw is not None),float(broken or br),clip((rr or 0)/3),clip(atr/ref*100),clip(side*(ref/rows[-5]['c']-1)*100)] if eligible else None
+    elif mode=='partial' and x is not None:x=x+[len(observed)/4]
+    reason='연구 조건 충족' if eligible else ('실제 체결 4봉 부족' if mode=='full' else '실제 체결 2봉 부족') if not flow_ok and mode!='price' else '스윕/구조 이벤트 대기' if sw is None and not br else '유동성 목표 또는 위험폭 부족'
+    return dict(side=side,score=score,known=known,total=6,sweep=rows[sw]['s'] if sw is not None else None,level=level,trigger=trigger,broken=broken or br,absorption=absorption,cvd=cvd,large=large,book=book,aligned=aligned,tp=tp,sl=sl,rr=rr,ref=ref,x=x,reason=reason,flow_coverage=len(observed),mode=mode)
 
 class Engine:
     def __init__(self,path):
@@ -168,6 +182,69 @@ CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY,at INTEGER,msg TEXT,sta
         self.connected=False;self.ack=False;self.last=0;self.since=0;self.error='';self.rest_error='';self.rest_retry=0;self.live={};self.pending={};self.flows={};self.seen=OrderedDict();self.bids={};self.asks={};self.u=None;self.seq=None;self.book_last=0;self.ticker={};self.reason='확정봉 대기';self.detail=None
         self.imported_prices=0;self.import_error='';self.rest_errors={};self.rest_due={};self.import_prices(Path(path).parent/'live.sqlite3')
         self.init_research(Path(path).parent/'live.sqlite3');self.token=os.getenv('TELEGRAM_BOT_TOKEN','');self.chat=os.getenv('TELEGRAM_CHAT_ID','');self.telegram=bool(re.fullmatch(r'\d+:[A-Za-z0-9_-]+',self.token) and re.fullmatch(r'-?\d+',self.chat)) and os.getenv('TELEGRAM_RESEARCH','1')=='1'
+        self.archive_status='공식 과거 CSV 대기';self.init904()
+    def init904(self):
+        self.db.executescript("""CREATE TABLE IF NOT EXISTS quality904(s INTEGER PRIMARY KEY, reason TEXT, book_reason TEXT, expected REAL, observed REAL, error_ratio REAL, book_n INTEGER, rejected INTEGER, duplicate INTEGER, session INTEGER);
+CREATE TABLE IF NOT EXISTS sample904(s INTEGER,mode TEXT,side INTEGER,cohort TEXT,x TEXT,p REAL,base REAL,due INTEGER,tp REAL,sl REAL,entry REAL,last INTEGER,status TEXT,net REAL,y INTEGER,PRIMARY KEY(s,mode,side));
+CREATE INDEX IF NOT EXISTS sample904_active ON sample904(status,mode,side);
+CREATE TABLE IF NOT EXISTS model904(mode TEXT PRIMARY KEY,w TEXT,n INTEGER,win INTEGER);
+CREATE TABLE IF NOT EXISTS meta904(k TEXT PRIMARY KEY,v TEXT);""")
+        for mode,dim in (('partial',11),('price',6)):
+            self.db.execute('INSERT OR IGNORE INTO model904 VALUES(?,?,0,0)',(mode,json.dumps([0.]*dim)))
+        self.db.commit()
+        if not self.db.execute("SELECT 1 FROM meta904 WHERE k='bootstrap'").fetchone():
+            window=[]
+            for r in self.rows(3,bucket(now())-STEP,2000):
+                if window and r['s']!=window[-1]['s']+STEP:window=[]
+                window=(window+[r])[-180:];self.settle904(r['s'])
+                if len(window)>=40:self.scan904(window,'historical')
+            self.db.execute("UPDATE sample904 SET status='bootstrap_end' WHERE cohort='historical' AND status IN ('waiting','open')")
+            self.db.execute("INSERT INTO meta904 VALUES('bootstrap','done')");self.db.commit()
+    def weights904(self,mode):
+        w,n,win=self.db.execute('SELECT w,n,win FROM model904 WHERE mode=?',(mode,)).fetchone();return json.loads(w),n,win
+    def scan904(self,rows,cohort):
+        if len(rows)<40:return
+        s=rows[-1]['s']
+        for mode in ('partial','price'):
+            for side in (1,-1):
+                d=smc_observation(rows,side,mode);x=d.get('x')
+                if x is None:continue
+                if self.db.execute("SELECT 1 FROM sample904 WHERE mode=? AND side=? AND (status IN ('waiting','open') OR s>?)",(mode,side,s-5*STEP)).fetchone():continue
+                w,n,win=self.weights904(mode);p=sigmoid(sum(a*b for a,b in zip(w,x)));base=(win+1)/(n+2)
+                if self.db.execute("INSERT OR IGNORE INTO sample904(s,mode,side,cohort,x,p,base,due,tp,sl,status) VALUES(?,?,?,?,?,?,?,?,?,?,'waiting')",(s,mode,side,cohort,json.dumps(x),p,base,s+2*STEP,d['tp'],d['sl'])).rowcount and cohort=='live':
+                    self.queue(f'SMC 보조 연구 · {mode} · {"LONG" if side==1 else "SHORT"}\n기준가 {d["ref"]:,.2f} / TP {d["tp"]:,.2f} / SL {d["sl"]:,.2f}\n'+(f'연구 TP 추정 {p:.1%} · 학습 {n}회' if n else 'AI 미학습 · 확률 미검증')+'\n다음 전체 봉 시가 모의평가 · 자동 주문 없음')
+    def settle904(self,cut):
+        for rr in self.db.execute("SELECT * FROM sample904 WHERE status IN ('waiting','open') AND due<=? ORDER BY s,mode,side",(cut,)).fetchall():
+            r=dict(rr);side=r['side'];mode=r['mode'];key=(r['s'],mode,side)
+            for a in range(r['due'] if r['last'] is None else r['last']+STEP,cut+1,STEP):
+                b=self.db.execute('SELECT * FROM candles WHERE tf=3 AND s=?',(a,)).fetchone();status='open';px=None
+                if b is None:
+                    if cut-a>=5*STEP:self.db.execute("UPDATE sample904 SET status='gap' WHERE s=? AND mode=? AND side=?",key)
+                    break
+                if r['status']=='waiting':
+                    e=b['o'];risk=side*(e-r['sl'])/e;reward=side*(r['tp']-e)/e
+                    if not (.0005<=risk<=.012 and reward>COST and (reward-COST)/(risk+COST)>=.5):
+                        self.db.execute("UPDATE sample904 SET status='invalid_entry' WHERE s=? AND mode=? AND side=?",key);break
+                    r.update(entry=e,status='open');self.db.execute("UPDATE sample904 SET entry=?,status='open' WHERE s=? AND mode=? AND side=?",(e,*key))
+                e=r['entry'];tp=r['tp'];sl=r['sl']
+                if (b['l']<=sl if side==1 else b['h']>=sl):status='SL';px=min(b['o'],sl) if side==1 else max(b['o'],sl)
+                elif (b['h']>=tp if side==1 else b['l']<=tp):status='TP';px=tp
+                elif a>=r['due']+(HOLD-1)*STEP:status='timeout';px=b['c']
+                self.db.execute('UPDATE sample904 SET last=? WHERE s=? AND mode=? AND side=?',(a,*key))
+                if px is not None:
+                    y=int(status=='TP');net=side*(px/e-1)-COST;w,n,win=self.weights904(mode);x=json.loads(r['x']);p=sigmoid(sum(v*z for v,z in zip(w,x)));w=[max(-8,min(8,v+.035*(y-p)*z)) for v,z in zip(w,x)]
+                    self.db.execute('UPDATE model904 SET w=?,n=?,win=? WHERE mode=?',(json.dumps(w),n+1,win+y,mode))
+                    self.db.execute('UPDATE sample904 SET status=?,net=?,y=? WHERE s=? AND mode=? AND side=?',(status,net,y,*key))
+                    if r['cohort']=='live':self.queue(f'SMC 보조 연구 종료 · {mode} · {"LONG" if side==1 else "SHORT"} {status}\n진입 {e:,.2f} / 종료 {px:,.2f} / 순수익 {net:+.3%}\n모의매매 · 자동 주문 없음')
+                    break
+    def state904(self,t):
+        rows=self.contiguous(3,t-15000,180);models=[]
+        for mode in ('partial','price'):
+            w,n,win=self.weights904(mode);obs=[]
+            for side in (1,-1):
+                d=smc_observation(rows,side,mode);x=d.pop('x',None);d['p']=sigmoid(sum(v*z for v,z in zip(w,x))) if x is not None and n else None;obs.append(d)
+            models.append(dict(mode=mode,train=n,obs=obs,stats=[dict(r) for r in self.db.execute('SELECT cohort,count(*) candidates,count(y) settled,avg(net) net,avg(y) tp,avg((p-y)*(p-y)) brier,avg((base-y)*(base-y)) baseline FROM sample904 WHERE mode=? GROUP BY cohort',(mode,))]))
+        return dict(models=models,quality=[dict(r) for r in self.db.execute('SELECT * FROM quality904 ORDER BY s DESC LIMIT 16')],reasons=[list(r) for r in self.db.execute('SELECT reason,count(*) FROM quality904 GROUP BY reason ORDER BY count(*) DESC')],recent=[dict(r) for r in self.db.execute('SELECT s,mode,side,cohort,status,p,entry,tp,sl,net FROM sample904 ORDER BY s DESC LIMIT 20')],archive=self.archive_status,archive_replay=json.loads(self.db.execute("SELECT v FROM meta904 WHERE k='archive_report'").fetchone()[0]) if self.db.execute("SELECT 1 FROM meta904 WHERE k='archive_report'").fetchone() else None)
     def import_prices(self,path):
         # Read only price/volume, never copy prior signals, models or flow.
         if not path.is_file():return
@@ -231,7 +308,8 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
             if x is None:continue
             if self.db.execute("SELECT 1 FROM research903 WHERE side=? AND (status IN ('waiting','open') OR s>?)",(side,s-5*STEP)).fetchone():continue
             w,n,win=self.research_model();p=sigmoid(sum(a*b for a,b in zip(w,x)));base=(win+1)/(n+2)
-            self.db.execute("INSERT OR IGNORE INTO research903(s,side,cohort,x,p,base,due,tp,sl,status) VALUES(?,?,?,?,?,?,?,?,?,'waiting')",(s,side,cohort,json.dumps(x),p,base,s+2*STEP,d['tp'],d['sl']))
+            if self.db.execute("INSERT OR IGNORE INTO research903(s,side,cohort,x,p,base,due,tp,sl,status) VALUES(?,?,?,?,?,?,?,?,?,'waiting')",(s,side,cohort,json.dumps(x),p,base,s+2*STEP,d['tp'],d['sl'])).rowcount and cohort=='live':
+                self.queue(f'SMC 전체 수급 연구 · {"LONG" if side==1 else "SHORT"}\n기준가 {d["ref"]:,.2f} / TP {d["tp"]:,.2f} / SL {d["sl"]:,.2f}\n'+(f'연구 TP 추정 {p:.1%} · 학습 {n}회' if n else 'AI 미학습 · 확률 미검증')+'\n모의매매 · 자동 주문 없음')
     def research_settle(self,cut):
         for rr in self.db.execute("SELECT * FROM research903 WHERE status IN ('waiting','open') AND due<=? ORDER BY s,side",(cut,)).fetchall():
             r=dict(rr);side=r['side'];start=r['due'] if r['last'] is None else r['last']+STEP
@@ -252,7 +330,9 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
                 self.db.execute('UPDATE research903 SET last=? WHERE s=? AND side=?',(s,r['s'],side))
                 if px is not None:
                     y=int(status=='TP');net=side*(px/e-1)-COST;w,n,win=self.research_model();x=json.loads(r['x']);p=sigmoid(sum(a*b for a,b in zip(w,x)));w=[max(-8,min(8,a+.035*(y-p)*b)) for a,b in zip(w,x)]
-                    self.db.execute('UPDATE model903 SET w=?,n=?,win=? WHERE id=1',(json.dumps(w),n+1,win+y));self.db.execute('UPDATE research903 SET status=?,net=?,y=? WHERE s=? AND side=?',(status,net,y,r['s'],side));break
+                    self.db.execute('UPDATE model903 SET w=?,n=?,win=? WHERE id=1',(json.dumps(w),n+1,win+y));self.db.execute('UPDATE research903 SET status=?,net=?,y=? WHERE s=? AND side=?',(status,net,y,r['s'],side))
+                    if r['cohort']=='live':self.queue(f'SMC 전체 수급 연구 종료 · {"LONG" if side==1 else "SHORT"} {status}\n진입 {e:,.2f} / 종료 {px:,.2f} / 순수익 {net:+.3%}\n모의매매 · 자동 주문 없음')
+                    break
     def aggregate_prices(self,t):
         # Only exact, complete confirmed constituent groups; never synthesize flow.
         for tf,src in ((3,1),(5,1),(15,3),(60,3),(240,3)):
@@ -283,7 +363,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         i=len(rs)-1
         while i>0 and rs[i]['s']-rs[i-1]['s']==step:i-=1
         return rs[i:]
-    def flow(self,s):return self.flows.setdefault(s,dict(buy=0.,sell=0.,lb=0.,ls=0.,books={},bad=False))
+    def flow(self,s):return self.flows.setdefault(s,dict(buy=0.,sell=0.,lb=0.,ls=0.,books={},bad=False,rejected=0,duplicate=0))
     def begin(self,t):
         self.connected=True;self.ack=False;self.since=t;self.last=t;self.flows={};self.bids={};self.asks={};self.u=self.seq=None;self.book_last=0;self.ticker={};self.live={}
     def feed(self,m,t):
@@ -294,8 +374,12 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         if topic==f'publicTrade.{SYMBOL}':
             for x in d:
                 ts=int(x['T']);p=float(x['p']);q=float(x['v']);side=x['S'];ident=str(x['i'])
-                if abs(ts-t)>60000 or not (math.isfinite(p) and math.isfinite(q) and p>0 and q>0 and side in ('Buy','Sell')):continue
-                if ident in self.seen:continue
+                if abs(ts-t)>60000 or not (math.isfinite(p) and math.isfinite(q) and p>0 and q>0 and side in ('Buy','Sell')):
+                    if bucket(t)-4*STEP<=bucket(ts)<=bucket(t):self.flow(bucket(ts))['rejected']+=1
+                    continue
+                if ident in self.seen:
+                    if bucket(t)-4*STEP<=bucket(ts)<=bucket(t):self.flow(bucket(ts))['duplicate']+=1
+                    continue
                 self.seen[ident]=1
                 if len(self.seen)>100000:self.seen.popitem(last=False)
                 if ts>=self.since:
@@ -349,14 +433,16 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         for s,vals in sorted(list(self.pending.items())):
             if t<s+STEP+15000:continue
             a=self.flows.pop(s,{});v=vals[-1];flow=None;imb=None
-            if a and self.connected and self.ack and self.since<=s and v>0 and abs(a['buy']+a['sell']-v)<=max(1e-5,v*.001):flow=a
-            if flow and not a['bad']:
-                keys=sorted(a['books']);
-                if len(keys)>=120 and keys[0]<=s//1000+5 and keys[-1]>=(s+STEP)//1000-6 and all(y-x<=10 for x,y in zip(keys,keys[1:])):imb=avg(list(a['books'].values()))
+            total=a.get('buy',0)+a.get('sell',0);session=bool(self.connected and self.ack and self.since<=s);ratio=abs(total-v)/v if v>0 else None
+            reason='session_partial' if not session else 'no_trades' if not a or total<=0 else 'zero_volume' if v<=0 else 'volume_mismatch' if abs(total-v)>max(1e-5,v*.001) else 'ok'
+            if reason=='ok':flow=a
+            keys=sorted(a.get('books',{}));book_reason='session_partial' if not session else 'book_reset' if a.get('bad') else 'book_sparse' if len(keys)<120 else 'book_boundary_gap' if keys[0]>s//1000+5 or keys[-1]<(s+STEP)//1000-6 else 'book_internal_gap' if any(y-x>10 for x,y in zip(keys,keys[1:])) else 'ok'
+            if book_reason=='ok':imb=avg(list(a['books'].values()))
+            self.db.execute('INSERT OR IGNORE INTO quality904 VALUES(?,?,?,?,?,?,?,?,?,?)',(s,reason,book_reason,v,total,ratio,len(keys),a.get('rejected',0),a.get('duplicate',0),int(session)))
             def observed(k):
                 q=self.ticker.get(k);return q[0] if q and s<=q[1]<=s+STEP else None
             self.insert(3,s,vals,'ws',flow,imb,observed('openInterest'),observed('fundingRate'))
-            self.research_settle(s);self.advance(s,t,live=True);self.pending.pop(s,None);self.db.commit()
+            self.research_settle(s);self.settle904(s);self.advance(s,t,live=True);self.pending.pop(s,None);self.db.commit()
         for s in list(self.flows):
             if s<t-4*STEP:self.flows.pop(s,None)
         self.db.commit()
@@ -396,7 +482,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         if not live or not(self.connected and self.ack and s+STEP<=t<s+2*STEP and 0<=t-self.last<30000):return
         self.last_scan=s
         rows=self.contiguous(3,s+STEP,180)
-        if len(rows)>=40:self.research_scan(rows,'live')
+        if len(rows)>=40:self.research_scan(rows,'live');self.scan904(rows,'live')
         if self.db.execute("SELECT 1 FROM trades WHERE status IN ('waiting','open')").fetchone():self.note('모의 포지션 진행 중');return
         if len(rows)<40:self.note(f'연속 3분봉 {len(rows)}/40개 대기');return
         self.detail=None
@@ -419,7 +505,97 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         t=now();w,n,win=self.model();r=self.db.execute('SELECT * FROM trades ORDER BY s DESC LIMIT 40').fetchall();active=next((dict(x) for x in r if x['status'] in ('waiting','open')),None)
         rows=self.rows(tf,t,350); chart_rows=self.rows(tf,t,450); overlays=chart_structure(chart_rows,tf); first=rows[0]['s'] if rows else t; chart_signals=[dict(x) for x in self.db.execute('SELECT s,side,due,entry,closed,exit,status FROM trades WHERE s>=? OR closed>=? OR status IN (\'waiting\',\'open\') ORDER BY s',(first-STEP,first))]; price=self.live.get('price') if 0<=t-self.live.get('ts',0)<15000 and self.connected else None
         if active and active['status']=='open' and price:active['unrealized']=active['side']*(price/active['entry']-1)-COST
-        return dict(version=VERSION,research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t,350)),structure=structure(self.contiguous(f,t,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
+        return dict(version=VERSION,research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t,350)),structure=structure(self.contiguous(f,t,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
+
+def archive_read904(day, targets, opener=urllib.request.urlopen):
+    # Official completed UTC daily trade export, not a substitute exchange or fabricated flow.
+    url=f'https://public.bybit.com/trading/{SYMBOL}/{SYMBOL}{day}.csv.gz'
+    start=int(datetime.datetime.fromisoformat(day).replace(tzinfo=datetime.timezone.utc).timestamp()*1000)
+    until=start+86400000;deadline=time.monotonic()+120;seen=set();data={}
+    with tempfile.TemporaryFile() as f:
+        with opener(url,timeout=15) as src:
+            size=0
+            while True:
+                chunk=src.read(1024*1024)
+                if not chunk:break
+                size+=len(chunk)
+                if size>128*1024*1024 or time.monotonic()>deadline:raise ValueError('archive download limit')
+                f.write(chunk)
+        f.seek(0)
+        with gzip.open(f,'rt',encoding='utf-8-sig',newline='') as stream:
+            reader=csv.DictReader(stream)
+            if not {'timestamp','symbol','side','size','price','trdMatchID'}<=set(reader.fieldnames or []):raise ValueError('archive schema')
+            for i,r in enumerate(reader):
+                if i%4096==0 and (i>8000000 or time.monotonic()>deadline):raise ValueError('archive parse limit')
+                ts=float(r['timestamp'])
+                if not math.isfinite(ts):raise ValueError('archive timestamp')
+                ts=math.floor(ts*1000);a=bucket(ts)
+                if not start<=ts<until:raise ValueError('archive day mismatch')
+                if a not in targets:continue
+                px=float(r['price']);q=float(r['size']);side=r['side'];ident=r['trdMatchID']
+                if r['symbol']!=SYMBOL or side not in ('Buy','Sell') or not ident or len(ident)>128 or not all(math.isfinite(v) and v>0 for v in (px,q)):raise ValueError('archive trade invalid')
+                if ident in seen:raise ValueError('archive duplicate trade id')
+                if len(seen)>=300000:raise ValueError('archive selected trade limit')
+                seen.add(ident);b=data.setdefault(a,[0.,0.,0.,0.,px,px]);j=0 if side=='Buy' else 1;b[j]+=q
+                if px*q>=100000:b[j+2]+=q
+                b[4]=min(b[4],px);b[5]=max(b[5],px)
+    return {a:b[:4] for a,b in data.items() if abs(b[0]+b[1]-targets[a][2])<=max(1e-5,targets[a][2]*.001) and abs(b[4]-targets[a][0])<=1e-6 and abs(b[5]-targets[a][1])<=1e-6}
+
+def archive_replay904(rows):
+    # Offline chronological replay only. Fresh weights, no live data/models or alerts.
+    w=[0.]*10;n=win=0;net_sum=brier=base_brier=0.;active={};last_pick={};window=[];candidates=0
+    for b in rows:
+        a=b['s']
+        if window and a!=window[-1]['s']+STEP:window=[];active={}
+        window=(window+[b])[-180:]
+        for side,r in list(active.items()):
+            if a<r['due']:continue
+            if 'entry' not in r:
+                if a!=r['due']:del active[side];continue
+                e=b['o'];risk=side*(e-r['sl'])/e;reward=side*(r['tp']-e)/e
+                if not (.0005<=risk<=.012 and reward>COST and (reward-COST)/(risk+COST)>=.5):del active[side];continue
+                r['entry']=e
+            e=r['entry'];sl=r['sl'];tp=r['tp'];px=None;y=0
+            if (b['l']<=sl if side==1 else b['h']>=sl):px=min(b['o'],sl) if side==1 else max(b['o'],sl)
+            elif (b['h']>=tp if side==1 else b['l']<=tp):px=tp;y=1
+            elif a>=r['due']+(HOLD-1)*STEP:px=b['c']
+            if px is not None:
+                net_sum+=side*(px/e-1)-COST;brier+=(r['p']-y)**2;base_brier+=(r['base']-y)**2;n+=1;win+=y
+                pred=sigmoid(sum(v*z for v,z in zip(w,r['x'])));w=[max(-8,min(8,v+.035*(y-pred)*z)) for v,z in zip(w,r['x'])];del active[side]
+        if len(window)<40:continue
+        for side in (1,-1):
+            if side in active or a-last_pick.get(side,-10*STEP)<5*STEP:continue
+            d=smc_observation(window,side,'full');x=d.get('x')
+            if x is None:continue
+            active[side]=dict(x=x,p=sigmoid(sum(v*z for v,z in zip(w,x))),base=(win+1)/(n+2),due=a+2*STEP,tp=d['tp'],sl=d['sl']);last_pick[side]=a;candidates+=1
+    return dict(candidates=candidates,settled=n,tp=win/n if n else None,net=net_sum/n if n else None,brier=brier/n if n else None,baseline=base_brier/n if n else None,first=rows[0]['s'] if rows else None,last=rows[-1]['s'] if rows else None)
+
+async def archive904(e):
+    # Bounded background recovery of missing flow for previously confirmed candles only.
+    while True:
+        try:
+            if os.getenv('SMC_ARCHIVE','1')!='1':e.archive_status='비활성';await asyncio.sleep(600);continue
+            t=now();day_end=t//86400000*86400000
+            rows=e.db.execute("SELECT s,l,h,v FROM candles WHERE tf=3 AND flow_ok=0 AND v>0 AND s>=? AND s<? ORDER BY s DESC",(day_end-7*86400000,day_end)).fetchall()
+            groups=defaultdict(dict)
+            for a,l,h,v in rows:groups[datetime.datetime.fromtimestamp(a/1000,datetime.timezone.utc).date().isoformat()][a]=(l,h,v)
+            eligible=[]
+            for day,targets in groups.items():
+                key='archive:'+day;old=e.db.execute('SELECT v FROM meta904 WHERE k=?',(key,)).fetchone()
+                if not old or t-int(old[0])>=86400000:eligible.append((day,targets,key))
+            if not eligible:e.archive_status='완료된 UTC 날짜의 복구 대상 대기' if not groups else '과거 CSV 일일 요청 대기'
+            else:
+                day,targets,key=eligible[0];e.db.execute('INSERT OR REPLACE INTO meta904 VALUES(?,?)',(key,str(t)));e.db.commit();e.archive_status=day+' CSV 검증 중'
+                # Limit selected bars per day to 64 to bound memory. No writes from worker thread.
+                targets=dict(list(targets.items())[:64]);result=await asyncio.to_thread(archive_read904,day,targets);n=0
+                for a,b in result.items():
+                    l,h,v=targets[a];n+=e.db.execute("UPDATE candles SET buy=?,sell=?,lb=?,ls=?,flow_ok=1,source='archive_flow' WHERE tf=3 AND s=? AND flow_ok=0 AND l=? AND h=? AND v=?",(*b,a,l,h,v)).rowcount
+                e.db.commit();e.archive_status=f'{day} · 검증 복구 {n}/{len(targets)}봉'
+                if n:
+                    history=e.rows(3,day_end,2000);report=await asyncio.to_thread(archive_replay904,history);e.db.execute("INSERT OR REPLACE INTO meta904 VALUES('archive_report',?)",(json.dumps(report,allow_nan=False),));e.db.commit()
+        except asyncio.CancelledError:raise
+        except Exception as ex:e.archive_status='공식 CSV 복구 실패 · '+type(ex).__name__+(' HTTP '+str(ex.code) if hasattr(ex,'code') else '')
+        await asyncio.sleep(3600)
 
 async def collect(e):
     args=[f'publicTrade.{SYMBOL}',f'orderbook.50.{SYMBOL}',f'tickers.{SYMBOL}']+[f'kline.{tf}.{SYMBOL}' for tf in TFS]
@@ -470,12 +646,12 @@ async def recover(e):
                 await asyncio.sleep(.15)
             e.rest_error=' / '.join(f'{tf}분: {err}' for tf,err in sorted(e.rest_errors.items()))
             if now()-e.last_aggregate>=60000:e.aggregate_prices(now());e.last_aggregate=now()
-            e.settle(bucket(now())-2*STEP);e.research_settle(bucket(now())-2*STEP);e.db.commit()
+            e.settle(bucket(now())-2*STEP);e.research_settle(bucket(now())-2*STEP);e.settle904(bucket(now())-2*STEP);e.db.commit()
             # Retain 90 days of 3m price/flow, 3500 rows of other timeframes. Never delete old V8 DB.
             for tf in TFS:
                 cutoff=bucket(now(),tf)-(43200 if tf==3 else 3500)*tf*60000
                 e.db.execute('DELETE FROM candles WHERE tf=? AND s<?',(tf,cutoff))
-            e.db.execute("DELETE FROM outbox WHERE status!='pending' AND at<?",(now()-7*86400000,));e.db.commit()
+            e.db.execute("DELETE FROM quality904 WHERE s<?",(now()-90*86400000,));e.db.execute("DELETE FROM outbox WHERE status!='pending' AND at<?",(now()-7*86400000,));e.db.commit()
             await asyncio.sleep(30)
 
 async def notify(e):
@@ -496,7 +672,7 @@ async def notify(e):
 
 PAGE=r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartMoney SMC</title><style>
 :root{color-scheme:dark;--bg:#10151e;--panel:#1a2230;--fg:#e9eff8;--mut:#a3afc0;--green:#41d7b4;--red:#ff7482}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:12px}h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 10px}article{background:var(--panel);border-radius:12px;padding:14px;margin:12px 0}small,.muted{color:var(--mut)}button,select{background:#283448;border:1px solid #41516a;color:var(--fg);border-radius:7px;padding:8px;font:inherit}button{cursor:pointer}.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.right{margin-left:auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}.kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid #303b4a}.kv span:last-child{text-align:right;overflow-wrap:anywhere}canvas{width:100%;height:390px;display:block;touch-action:none}#chart.full{position:fixed;inset:0;z-index:10;margin:0;border-radius:0;overflow:auto}#chart.full canvas{height:calc(100dvh - 125px)}.pos{color:var(--green)}.neg{color:var(--red)}table{border-collapse:collapse;width:100%;font-size:12px}td,th{text-align:left;padding:7px 5px;border-bottom:1px solid #303b4a;white-space:nowrap}.scroll{overflow-x:auto}#price{font-size:26px;font-weight:700}label{font-size:12px} @media(max-width:600px){canvas{height:320px}main{padding:8px}article{padding:10px}}
-</style></head><body><main><div class="bar"><h1>SmartMoney SMC</h1><span class="right" id="conn">연결 중</span></div><small id="version"></small><article id="chart"><div class="bar"><span id="price">—</span><span class="right muted">BTCUSDT · Bybit</span></div><div class="bar"><select id="tf"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button id="minus">−</button><button id="plus">+</button><button id="latest">최신</button><button id="full">전체화면</button></div><div class="bar" style="margin-top:8px"><label><input id="structure" type="checkbox" checked>SMC 구조·구역</label><label><input id="signals" type="checkbox" checked>롱·숏 신호</label><label><input id="history" type="checkbox">종료 위치</label></div><canvas id="cv"></canvas><small id="ohlc">드래그 · 핀치 확대 · 확정봉 기반</small><small class="muted" style="display:block">BOS / CHoCH / BREAK · SWEEP · OB 후보 / FVG · 점선: 유동성 후보 · LONG/SHORT: 기록된 연구 신호</small></article><article><h2>SMC 판단 순서</h2><div id="steps"></div><small>스마트머니 의도는 공개 데이터로 확인할 수 없으며, 흡수·유동성 구역은 관측 기반 후보입니다.</small></article><div class="grid"><article><h2>SMC 실시간 진단</h2><div id="research903"></div></article><article><h2>엄격 SMC 후보 AI 독립 검증</h2><div id="ai"></div></article><article><h2>모의 포지션</h2><div id="position"></div></article><article><h2>데이터 수집</h2><div id="data"></div></article><article><h2>신호 차단 통계</h2><div id="blocks"></div></article></div><article><h2>연구 거래 이력</h2><div class="scroll"><table><thead><tr><th>시각</th><th>방향</th><th>AI TP 추정</th><th>상태</th><th>순수익</th></tr></thead><tbody id="trades"></tbody></table></div></article><small>자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></main><script>
+</style></head><body><main><div class="bar"><h1>SmartMoney SMC</h1><span class="right" id="conn">연결 중</span></div><small id="version"></small><article id="chart"><div class="bar"><span id="price">—</span><span class="right muted">BTCUSDT · Bybit</span></div><div class="bar"><select id="tf"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button id="minus">−</button><button id="plus">+</button><button id="latest">최신</button><button id="full">전체화면</button></div><div class="bar" style="margin-top:8px"><label><input id="structure" type="checkbox" checked>SMC 구조·구역</label><label><input id="signals" type="checkbox" checked>롱·숏 신호</label><label><input id="history" type="checkbox">종료 위치</label></div><canvas id="cv"></canvas><small id="ohlc">드래그 · 핀치 확대 · 확정봉 기반</small><small class="muted" style="display:block">BOS / CHoCH / BREAK · SWEEP · OB 후보 / FVG · 점선: 유동성 후보 · LONG/SHORT: 기록된 연구 신호</small></article><article><h2>SMC 판단 순서</h2><div id="steps"></div><small>스마트머니 의도는 공개 데이터로 확인할 수 없으며, 흡수·유동성 구역은 관측 기반 후보입니다.</small></article><div class="grid"><article><h2>SMC 실시간 진단</h2><div id="research903"></div></article><article class="card"><h2>V9.0.4 보조 연구 · 수집 진단</h2><div id="research904"></div><p class="muted">부분 수급·가격 모델은 엄격 SMC와 분리된 모의 연구입니다.</p></article><article><h2>엄격 SMC 후보 AI 독립 검증</h2><div id="ai"></div></article><article><h2>모의 포지션</h2><div id="position"></div></article><article><h2>데이터 수집</h2><div id="data"></div></article><article><h2>신호 차단 통계</h2><div id="blocks"></div></article></div><article><h2>연구 거래 이력</h2><div class="scroll"><table><thead><tr><th>시각</th><th>방향</th><th>AI TP 추정</th><th>상태</th><th>순수익</th></tr></thead><tbody id="trades"></tbody></table></div></article><small>자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></main><script>
 const $=id=>document.getElementById(id),num=(v,n=2)=>v==null?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n}),pct=v=>v==null?'—':num(v*100,2)+'%',esc=v=>String(v??'—').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])),kv=(a,b)=>'<div class="kv"><span>'+esc(a)+'</span><span>'+esc(b)+'</span></div>',date=v=>new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 let state=null,n=80,offset=0,loading=false,points=new Map(),lastX=null,lastDist=null;
 function draw(){
@@ -527,7 +703,8 @@ function draw(){
  if($('history').checked){for(let t of state.chart_signals||[]){if(t.closed==null||t.exit==null)continue;let i=index(t.closed);if(i<0||t.exit<low||t.exit>high)continue;c.fillStyle=t.status==='TP'?'#41d7b4':t.status==='SL'?'#ff7482':'#a3afc0';c.font='bold 10px system-ui';c.fillText('× '+t.status,Math.max(left,Math.min(right-50,x(i)+3)),Math.max(top+10,y(t.exit)-3))}}
  c.restore();r.forEach((a,i)=>{let col=color(a.c>=a.o?1:-1);c.fillStyle=col;c.globalAlpha=.35;c.fillRect(x(i)-dx*.3,h-23-a.v/mv*25,dx*.6,a.v/mv*25);c.globalAlpha=1;if(i%Math.max(1,Math.floor(r.length/4))===0){c.fillStyle='#a3afc0';c.font='10px system-ui';let label=date(a.s).split(' ').slice(-2).join(' ');c.fillText(label,Math.max(left,Math.min(right-c.measureText(label).width,x(i))),h-5)}});
 }
-function render(s){state=s;$('version').textContent=s.version+' · 독립 SMC 연구';$('conn').textContent=s.connected?'Bybit 연결':'연결 대기';$('conn').className=s.connected?'pos':'neg';$('price').textContent=num(s.price);let d=s.detail||{},m=s.metrics||{},a=s.active;let flow=d.cvd==null?'—':pct(d.cvd)+' / 대량 '+pct(d.large)+' / 호가 '+pct(d.book);let z=s.research903||{},obs=z.obs||[];$('research903').innerHTML=kv('확정 가격봉',z.price_n+' / 40 이상')+kv('최근 정상 체결봉',z.flow_n+' / 4')+kv('최근 정상 호가봉',z.book_n+' / 4')+kv('최근 분석',z.last_scan==null?'대기':date(z.last_scan))+kv('연구 AI 학습',z.train+'회')+kv('과거 검증 체결봉 보유',z.legacy_total)+kv('과거 검증 체결봉 복구 (이번 시작)',z.imported)+kv('확정봉 합성 (이번 시작)',z.aggregated)+kv('REST 다음 요청 가능',z.rest_retry>Date.now()?date(z.rest_retry):'가능')+kv('복구 오류',z.error||'없음')+obs.map(q=>kv(q.side===1?'LONG 점수':'SHORT 점수',q.score==null?q.reason:q.score+' / '+q.known+' 관측 ('+q.total+' 전체)')+kv('스윕 / 구조', (q.sweep?date(q.sweep):'없음')+' / '+(q.broken?'확인':'대기'))+kv('흡수 / 수급 동의', (q.absorption==null?'미측정':q.absorption?'확인':'미충족')+' / '+(q.aligned??'—')+'개')+kv('CVD / 대량 / 호가',pct(q.cvd)+' / '+pct(q.large)+' / '+pct(q.book))+kv('목표 / 무효화',num(q.tp)+' / '+num(q.sl))+kv('연구 AI TP 추정',pct(q.p))+kv('연구 상태',q.reason)).join('')+(z.stats||[]).map(q=>kv(q.cohort==='historical'?'과거 연구 (학습용)':'실시간 연구 (비교용)',q.settled+' / '+q.candidates+' 종료 · TP '+pct(q.tp)+' · 순수익 '+pct(q.net))+kv('Brier 연구 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))).join('');$('steps').innerHTML=kv('1 매집·분산/흡수',obs.map(q=>(q.side===1?'L ':'S ')+(q.absorption==null?'미측정':q.absorption?'후보 확인':'미충족')).join(' / '))+kv('2 유동성 스윕',obs.map(q=>(q.side===1?'L ':'S ')+(q.sweep?date(q.sweep):'대기')).join(' / '))+kv('3 구조 돌파',obs.map(q=>(q.side===1?'L ':'S ')+(q.broken?'확인':'대기')).join(' / '))+kv('4 실제 수급',z.flow_n+' / 4 정상 체결봉')+kv('5 AI 판단',a?pct(a.p):'엄격 후보 대기 · 연구 '+z.train+'회')+kv('6 모의 진입',a?a.status:'대기')+kv('7 유동성 TP / SL',a?num(a.tp)+' / '+num(a.sl):'방향별 목표는 진단 카드')+kv('8 정식 후보 학습',s.train+'회')+kv('현재 상태',s.reason);$('ai').innerHTML=kv('온라인 학습',s.train+'회')+kv('최근 검증',m.n+' / 40')+kv('Brier AI / 기준',num(m.brier,4)+' / '+num(m.baseline,4))+kv('TP 도달률',pct(m.tp_rate))+kv('평균 순수익',pct(m.avg_net))+kv('AI 승인 비교',m.approved_n+'회 / '+pct(m.approved_net))+kv('검증 상태',m.ready?'기준 충족':'검증 중');$('position').innerHTML=a?kv('방향',a.side===1?'LONG':'SHORT')+kv('상태',a.status)+kv('AI TP 추정',pct(a.p))+kv('진입',num(a.entry))+kv('TP',num(a.tp))+kv('SL',num(a.sl))+kv('현재 순수익',pct(a.unrealized)):kv('진행 중','없음');$('data').innerHTML=Object.entries(s.frames).map(([k,v])=>kv(k+'분 연속봉',v.n+' / '+(v.structure?.trend===1?'상승':v.structure?.trend===-1?'하락':'혼조/대기'))).join('')+kv('이전 확정 가격봉 복구',s.imported_prices+'개'+(s.import_error?' · '+s.import_error:''))+kv('정상 실제 체결봉',s.flow_count)+kv('정상 호가봉',s.book_count)+kv('REST',s.rest_error||'오류 없음')+kv('WS',s.error||'오류 없음')+kv('텔레그램',s.telegram?'활성':'비활성')+kv('알림 전송',JSON.stringify(s.notifications))+kv('볼륨',s.storage?'마운트 확인':'확인 필요');$('blocks').innerHTML=s.blocks.map(x=>kv(x[0],x[1])).join('')||'대기';$('trades').innerHTML=s.history.map(t=>'<tr>'+[date(t.s),t.side===1?'LONG':'SHORT',pct(t.p),t.status,pct(t.net)].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('');draw()}
+function render904(s){let z=s.research904||{}, el=$('research904');if(!el)return;let out=kv('공식 과거 체결',z.archive||'대기');if(z.archive_replay)out+=kv('CSV 과거 독립 재생 후보 / 종료',z.archive_replay.candidates+' / '+z.archive_replay.settled+' · '+pct(z.archive_replay.net));for(let m of z.models||[]){out+=kv(m.mode==='partial'?'부분 수급 연구 (2/4)':'가격 구조 연구',m.train+'회 학습');for(let d of m.obs||[])out+=kv((d.side===1?'LONG':'SHORT')+' · '+d.reason,(d.p==null?'—':pct(d.p))+(m.mode==='partial'&&d.flow_coverage!=null?' · '+d.flow_coverage+'/4봉':''));for(let r of m.stats||[])out+=kv(r.cohort+' 후보 / 종료',r.candidates+' / '+r.settled+' · '+pct(r.net));}for(let q of z.reasons||[])out+=kv('체결 '+q[0],q[1]+'봉');for(let q of (z.quality||[]).slice(0,8))out+=kv(date(q.s)+' · '+q.reason,q.error_ratio==null?'—':(q.error_ratio*100).toFixed(3)+'% · '+q.observed.toFixed(3)+'/'+q.expected.toFixed(3)+' BTC · '+q.book_reason);for(let r of (z.recent||[]).slice(0,8))out+=kv(date(r.s)+' '+r.mode+' '+(r.side===1?'LONG':'SHORT'),r.status+' · '+pct(r.net));el.innerHTML=out;}
+function render(s){state=s;render904(s);$('version').textContent=s.version+' · 독립 SMC 연구';$('conn').textContent=s.connected?'Bybit 연결':'연결 대기';$('conn').className=s.connected?'pos':'neg';$('price').textContent=num(s.price);let d=s.detail||{},m=s.metrics||{},a=s.active;let flow=d.cvd==null?'—':pct(d.cvd)+' / 대량 '+pct(d.large)+' / 호가 '+pct(d.book);let z=s.research903||{},obs=z.obs||[];$('research903').innerHTML=kv('확정 가격봉',z.price_n+' / 40 이상')+kv('최근 정상 체결봉',z.flow_n+' / 4')+kv('최근 정상 호가봉',z.book_n+' / 4')+kv('최근 분석',z.last_scan==null?'대기':date(z.last_scan))+kv('연구 AI 학습',z.train+'회')+kv('과거 검증 체결봉 보유',z.legacy_total)+kv('과거 검증 체결봉 복구 (이번 시작)',z.imported)+kv('확정봉 합성 (이번 시작)',z.aggregated)+kv('REST 다음 요청 가능',z.rest_retry>Date.now()?date(z.rest_retry):'가능')+kv('복구 오류',z.error||'없음')+obs.map(q=>kv(q.side===1?'LONG 점수':'SHORT 점수',q.score==null?q.reason:q.score+' / '+q.known+' 관측 ('+q.total+' 전체)')+kv('스윕 / 구조', (q.sweep?date(q.sweep):'없음')+' / '+(q.broken?'확인':'대기'))+kv('흡수 / 수급 동의', (q.absorption==null?'미측정':q.absorption?'확인':'미충족')+' / '+(q.aligned??'—')+'개')+kv('CVD / 대량 / 호가',pct(q.cvd)+' / '+pct(q.large)+' / '+pct(q.book))+kv('목표 / 무효화',num(q.tp)+' / '+num(q.sl))+kv('연구 AI TP 추정',pct(q.p))+kv('연구 상태',q.reason)).join('')+(z.stats||[]).map(q=>kv(q.cohort==='historical'?'과거 연구 (학습용)':'실시간 연구 (비교용)',q.settled+' / '+q.candidates+' 종료 · TP '+pct(q.tp)+' · 순수익 '+pct(q.net))+kv('Brier 연구 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))).join('');$('steps').innerHTML=kv('1 매집·분산/흡수',obs.map(q=>(q.side===1?'L ':'S ')+(q.absorption==null?'미측정':q.absorption?'후보 확인':'미충족')).join(' / '))+kv('2 유동성 스윕',obs.map(q=>(q.side===1?'L ':'S ')+(q.sweep?date(q.sweep):'대기')).join(' / '))+kv('3 구조 돌파',obs.map(q=>(q.side===1?'L ':'S ')+(q.broken?'확인':'대기')).join(' / '))+kv('4 실제 수급',z.flow_n+' / 4 정상 체결봉')+kv('5 AI 판단',a?pct(a.p):'엄격 후보 대기 · 연구 '+z.train+'회')+kv('6 모의 진입',a?a.status:'대기')+kv('7 유동성 TP / SL',a?num(a.tp)+' / '+num(a.sl):'방향별 목표는 진단 카드')+kv('8 정식 후보 학습',s.train+'회')+kv('현재 상태',s.reason);$('ai').innerHTML=kv('온라인 학습',s.train+'회')+kv('최근 검증',m.n+' / 40')+kv('Brier AI / 기준',num(m.brier,4)+' / '+num(m.baseline,4))+kv('TP 도달률',pct(m.tp_rate))+kv('평균 순수익',pct(m.avg_net))+kv('AI 승인 비교',m.approved_n+'회 / '+pct(m.approved_net))+kv('검증 상태',m.ready?'기준 충족':'검증 중');$('position').innerHTML=a?kv('방향',a.side===1?'LONG':'SHORT')+kv('상태',a.status)+kv('AI TP 추정',pct(a.p))+kv('진입',num(a.entry))+kv('TP',num(a.tp))+kv('SL',num(a.sl))+kv('현재 순수익',pct(a.unrealized)):kv('진행 중','없음');$('data').innerHTML=Object.entries(s.frames).map(([k,v])=>kv(k+'분 연속봉',v.n+' / '+(v.structure?.trend===1?'상승':v.structure?.trend===-1?'하락':'혼조/대기'))).join('')+kv('이전 확정 가격봉 복구',s.imported_prices+'개'+(s.import_error?' · '+s.import_error:''))+kv('정상 실제 체결봉',s.flow_count)+kv('정상 호가봉',s.book_count)+kv('REST',s.rest_error||'오류 없음')+kv('WS',s.error||'오류 없음')+kv('텔레그램',s.telegram?'활성':'비활성')+kv('알림 전송',JSON.stringify(s.notifications))+kv('볼륨',s.storage?'마운트 확인':'확인 필요');$('blocks').innerHTML=s.blocks.map(x=>kv(x[0],x[1])).join('')||'대기';$('trades').innerHTML=s.history.map(t=>'<tr>'+[date(t.s),t.side===1?'LONG':'SHORT',pct(t.p),t.status,pct(t.net)].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('');draw()}
 async function refresh(){if(loading)return;loading=true;try{let tf=$('tf').value,r=await fetch('/api/state?tf='+tf,{cache:'no-store'});if(!r.ok)throw Error();let s=await r.json();if(tf===$('tf').value)render(s)}catch(e){$('conn').textContent='서버 응답 지연'}finally{loading=false}}$('tf').onchange=()=>{offset=0;refresh()};$('history').onchange=$('structure').onchange=$('signals').onchange=draw;$('minus').onclick=()=>{n=Math.min(350,n+15);draw()};$('plus').onclick=()=>{n=Math.max(15,n-15);draw()};$('latest').onclick=()=>{offset=0;draw()};$('full').onclick=()=>{$('chart').classList.toggle('full');draw()};let cv=$('cv');cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);points.set(e.pointerId,[e.clientX,e.clientY]);lastX=e.clientX;if(points.size===2){let v=[...points.values()];lastDist=Math.hypot(v[0][0]-v[1][0],v[0][1]-v[1][1])}};cv.onpointermove=e=>{if(!points.has(e.pointerId))return;points.set(e.pointerId,[e.clientX,e.clientY]);if(points.size===2){let v=[...points.values()],dist=Math.hypot(v[0][0]-v[1][0],v[0][1]-v[1][1]);if(lastDist>10&&dist>10){n=Math.max(15,Math.min(350,Math.round(n*lastDist/dist)));draw()}lastDist=dist}else if(lastX!=null){let dx=e.clientX-lastX,step=Math.trunc(dx/Math.max(2,(cv.clientWidth-78)/n));if(step){offset=Math.max(0,offset+step);lastX=e.clientX;draw()}}};cv.onpointerup=cv.onpointercancel=e=>{points.delete(e.pointerId);lastX=points.size===1?[...points.values()][0][0]:null;lastDist=null};cv.onwheel=e=>{e.preventDefault();n=Math.max(15,Math.min(350,n+(e.deltaY>0?10:-10)));draw()};window.addEventListener('resize',draw);refresh();setInterval(refresh,3000);
 </script></body></html>'''
 
@@ -547,7 +724,7 @@ def make_app(e,password='',run=True):
         if e.db.execute("SELECT 1 FROM outbox WHERE msg='SMC 연결 테스트' AND at>?",(now()-60000,)).fetchone():raise web.HTTPTooManyRequests()
         e.queue('SMC 연결 테스트');e.db.commit();return web.json_response({'queued':True})
     async def lifecycle(app):
-        tasks=[asyncio.create_task(f(e)) for f in (collect,recover,notify)] if run else []
+        tasks=[asyncio.create_task(f(e)) for f in (collect,recover,notify,archive904)] if run else []
         yield
         for t in tasks:t.cancel()
         await asyncio.gather(*tasks,return_exceptions=True);e.db.close()
