@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
-VERSION='V9.2.0-SMC'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V9.2.1-UI-SMC'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 
@@ -274,6 +274,46 @@ CREATE TABLE IF NOT EXISTS comp920_pick(s INTEGER,tf INTEGER,strategy TEXT,side 
     def state(self,t):
         board=self.board(t);cohorts=[dict(r) for r in self.db.execute("SELECT c.tf,c.tier,c.tag,count(*) candidates,count(m.net) settled,avg(m.net) net,avg(CASE WHEN m.net IS NOT NULL THEN m.net>0 END) win FROM comp920_pick c JOIN multi915 m USING(s,tf,strategy,side) WHERE c.asof<=? AND (m.closed IS NULL OR m.closed+m.tf*60000<=?) GROUP BY c.tf,c.tier,c.tag",(t,t))];return dict(board,cohorts=cohorts)
 
+ALERT_STATUS={'TP':'🎯 익절','SL':'🛑 손절','timeout':'⏱ 시간 종료','AI_EXIT':'🧠 AI 조기 종료','unfilled':'⌛ 미체결','gap':'⚠️ 데이터 누락','invalid_entry':'⚠️ 진입 취소','open':'✅ 모의 체결','candidate':'🔔 신규 신호'}
+ALERT_TIER={'price':'가격 연구','flow':'수급 연구','partial':'부분 수급','full':'전체 수급'}
+ALERT_TAG={'leader':'🏆 우선','challenger':'경쟁','research':'탐색'}
+def alert_time(s,tf):
+    return datetime.datetime.fromtimestamp((s+tf*60000)/1000,datetime.timezone(datetime.timedelta(hours=9))).strftime('%m/%d %H:%M KST')
+def alert_num(x):return '—' if x is None else f'{x:,.2f}'
+def alert_head(status,side,tf,s,source):
+    return f'{ALERT_STATUS.get(status,status)}  |  {"🟢 LONG" if side==1 else "🔴 SHORT"}\nBTCUSDT · {tf}분 · {source}\n{alert_time(s,tf)} (봉 마감)'
+def alert_prices(entry,tp,sl,label='지정가'):
+    return f'📍 {label}  {alert_num(entry)}\n🎯 TP  {alert_num(tp)}\n🛑 SL  {alert_num(sl)}'
+def alert_result(status,entry,exit,net):
+    if net is None:return '평가 제외 · 수익률 미산정'
+    return f'{"🟢" if net>0 else "🔴" if net<0 else "⚪"} 순수익  {net:+.3%}\n진입  {alert_num(entry)} → 종료  {alert_num(exit)}'
+def single_alert(status,side,tf,s,source,entry=None,tp=None,sl=None,exit=None,net=None,extra='',label='기준가'):
+    body=alert_prices(entry,tp,sl,label) if status in ('candidate','open') else alert_result(status,entry,exit,net)
+    return '\n\n'.join(x for x in (alert_head(status,side,tf,s,source),body,extra,'모의매매 · 자동 주문 없음') if x)
+def multi_alerts(events):
+    # Only group identical event candle, timeframe, side, status and exact prices/P&L.
+    # Keep all underlying strategy records and show the originating signal times.
+    groups=defaultdict(list)
+    for a in events:
+        key=tuple(a.get(k) for k in ('status','tf','side','event_s','entry','tp','sl','exit','net','projected'))
+        groups[key].append(a)
+    result=[]
+    for key,items in groups.items():
+        status,tf,side,event_s,entry,tp,sl,exit,net,projected=key
+        header=alert_head(status,side,tf,event_s,'다중 SMC 연구')
+        body=alert_prices(entry,tp,sl,'지정가' if status=='candidate' else '체결가') if status in ('candidate','open') else alert_result(status,entry,exit,net)
+        lines=[]
+        for a in items:
+            label=STRATEGIES915[a['strategy']];tier=ALERT_TIER.get(a['tier'],a['tier'])
+            if status=='candidate':
+                lines.append(f'• {label} · {tier} · {a["score"]}/{a["threshold"]}점 · {ALERT_TAG[a["tag"]]}'+(f' · {a["context"]}' if a['context']!='신규 후보' else ''))
+            else:lines.append(f'• {label} · {tier} · 신호 {alert_time(a["s"],tf)}')
+        foot='다음 전체 봉부터 모의 체결' if status=='candidate' else '봉 기준 모의 체결' if status=='open' else ''
+        if status=='candidate':foot+=' · '+('측정폭 목표' if projected else '미소진 유동성 목표')
+        if len(items)>1:foot=('동일 조건 '+str(len(items))+'개 전략 · 독립 평가\n'+foot).strip()
+        result.append('\n\n'.join(x for x in (header,body,'\n'.join(lines),foot,'모의매매 · 자동 주문 없음') if x))
+    return result
+
 class Multi915:
     def __init__(self,e):
         self.e=e;self.db=e.db;self.mode=os.getenv('SMC915_MODE','active');self.mode=self.mode if self.mode in MODES915 else 'active';self.last_error='';self.detail={}
@@ -293,40 +333,48 @@ CREATE TABLE IF NOT EXISTS config915(k TEXT PRIMARY KEY,v TEXT);''')
         # Adaptive only after 40 settled prospective samples; never lower threshold to force a quota.
         q=self.db.execute('SELECT count(net),avg(net) FROM (SELECT net FROM multi915 WHERE tf=? AND strategy=? AND tier=? AND net IS NOT NULL ORDER BY closed DESC LIMIT 60)',(tf,k,tier)).fetchone()
         return min(100,base+(10 if q[0]>=40 and q[1]<0 else 0))
-    def finish(self,r,status,s,px=None):
+    def finish(self,r,status,s,px=None,alerts=None):
         net=y=None
         if px is not None:
             net=r['side']*(px/r['entry']-1)-COST;y=int(status=='TP');w,n,win=self.model(r['tf'],r['strategy'],r['tier']);x=json.loads(r['x']);p=sigmoid(sum(a*b for a,b in zip(w,x)));w=[max(-8,min(8,a+.035*(y-p)*b)) for a,b in zip(w,x)]
             self.db.execute('INSERT INTO model915 VALUES(?,?,?,?,?,?) ON CONFLICT(tf,strategy,tier) DO UPDATE SET w=excluded.w,n=excluded.n,win=excluded.win',(r['tf'],r['strategy'],r['tier'],json.dumps(w),n+1,win+y))
         self.db.execute('UPDATE multi915 SET status=?,last=?,closed=?,exit=?,net=?,y=? WHERE s=? AND tf=? AND strategy=? AND side=?',(status,s,s,px,net,y,r['s'],r['tf'],r['strategy'],r['side']))
         self.competition.invalidate()
-        if os.getenv('TELEGRAM_SMC915','1')=='1':self.e.queue(f"SMC 다중전략 연구 · {r['tf']}분 · {STRATEGIES915[r['strategy']]} · {'LONG' if r['side']==1 else 'SHORT'} {status}\n"+(f'순수익 {net*100:+.3f}%' if net is not None else '미체결/평가 제외')+'\n모의매매 · 자동 주문 없음')
+        if os.getenv('TELEGRAM_SMC915','1')=='1':
+            event=dict(r,status=status,event_s=s,exit=px,net=net)
+            if alerts is not None:alerts.append(event)
+            else:
+                for msg in multi_alerts([event]):self.e.queue(msg)
     def settle(self,tf,cut):
-        step=tf*60000
+        step=tf*60000;alerts=[]
         for rr in self.db.execute("SELECT * FROM multi915 WHERE tf=? AND status IN ('waiting','open') AND due<=?",(tf,cut)).fetchall():
             r=dict(rr);side=r['side'];start=r['due'] if r['last'] is None else r['last']+step
             for s in range(start,cut+1,step):
                 b=self.db.execute('SELECT * FROM candles WHERE tf=? AND s=?',(tf,s)).fetchone()
                 if not b:
-                    if cut-s>=3*step:self.finish(r,'gap',s)
+                    if cut-s>=3*step:self.finish(r,'gap',s,alerts=alerts)
                     break
                 fresh=False
                 if r['status']=='waiting':
                     # Require price to cross limit (touch alone does not establish a fill).
                     if (b['l']<r['lim'] if side==1 else b['h']>r['lim']):
                         r.update(entry=r['lim'],status='open');fresh=True;self.db.execute('UPDATE multi915 SET entry=?,status=\'open\' WHERE s=? AND tf=? AND strategy=? AND side=?',(r['entry'],r['s'],tf,r['strategy'],side))
-                    elif s>=r['due']+2*step:self.finish(r,'unfilled',s);break
+                        if os.getenv('TELEGRAM_SMC915','1')=='1':alerts.append(dict(r,status='open',event_s=s,exit=None,net=None))
+                    elif s>=r['due']+2*step:self.finish(r,'unfilled',s,alerts=alerts);break
                 if r['status']=='open':
                     if r['early'] and not fresh:
-                        self.finish(r,'SL' if side*(b['o']-r['sl'])<=0 else 'AI_EXIT',s,b['o']);break
-                    if (b['l']<=r['sl'] if side==1 else b['h']>=r['sl']):self.finish(r,'SL',s,min(b['o'],r['sl']) if side==1 else max(b['o'],r['sl']));break
-                    if not fresh and (b['h']>=r['tp'] if side==1 else b['l']<=r['tp']):self.finish(r,'TP',s,r['tp']);break
-                    if s>=r['due']+max(3,60//tf)*step:self.finish(r,'timeout',s,b['c']);break
+                        self.finish(r,'SL' if side*(b['o']-r['sl'])<=0 else 'AI_EXIT',s,b['o'],alerts=alerts);break
+                    if (b['l']<=r['sl'] if side==1 else b['h']>=r['sl']):self.finish(r,'SL',s,min(b['o'],r['sl']) if side==1 else max(b['o'],r['sl']),alerts=alerts);break
+                    if not fresh and (b['h']>=r['tp'] if side==1 else b['l']<=r['tp']):self.finish(r,'TP',s,r['tp'],alerts=alerts);break
+                    if s>=r['due']+max(3,60//tf)*step:self.finish(r,'timeout',s,b['c'],alerts=alerts);break
                     # Causal early exit flag: only learned model with enough results, and opposite structure.
                     if not fresh:
                         w,n,_=self.model(tf,r['strategy'],r['tier']);hist=self.e.contiguous(tf,s+step,80);op=structure(hist) or {}
                         if n>=40 and op.get('break_side')==-side and sigmoid(sum(a*b for a,b in zip(w,json.loads(r['x']))))<.4:r['early']=1
                 self.db.execute('UPDATE multi915 SET last=?,early=? WHERE s=? AND tf=? AND strategy=? AND side=?',(s,r['early'],r['s'],tf,r['strategy'],side));r['last']=s
+        # If catch-up resolves a just-filled trade, report the final result only.
+        closed={(v['s'],v['strategy'],v['side']) for v in alerts if v['status']!='open'}
+        for msg in multi_alerts([v for v in alerts if v['status']!='open' or (v['s'],v['strategy'],v['side']) not in closed]):self.e.queue(msg)
     def tick(self,t):
         for tf in (1,3,5):
             step=tf*60000;cut=bucket(t-16000,tf)-step;self.settle(tf,cut)
@@ -365,9 +413,9 @@ CREATE TABLE IF NOT EXISTS config915(k TEXT PRIMARY KEY,v TEXT);''')
                     context='손절 후 신규 구조 재진입' if prior and prior[0]=='SL' else '추세 지속 신규 후보' if prior and prior[0]=='TP' and k in ('bos','liquidity','range') else '신규 후보'
                     if self.db.execute('INSERT OR IGNORE INTO multi915(s,tf,strategy,side,tier,score,p,x,ref,lim,tp,sl,projected,due,status,context) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(s,tf,k,side,tier,score,p,json.dumps(d['x']),d['ref'],d['limit'],d['tp'],d['sl'],int(d['projected']),s+2*step,'waiting',context)).rowcount:
                         pick=self.competition.pick(board,tf,k,tier);self.competition.record(s,tf,k,side,tier,pick)
-                        tag={'leader':'🏆 우선 연구','challenger':'경쟁 연구','research':'탐색 연구'}[pick['tag']]
-                        messages.append(f"{tag} · {STRATEGIES915[k]} · {tier} · {score}/{th}점 · {context}\n지정가 {d['limit']:,.2f} / TP {d['tp']:,.2f} / SL {d['sl']:,.2f} · "+('측정폭 목표' if d['projected'] else '미소진 유동성 목표'))
-                if messages and os.getenv('TELEGRAM_SMC915','1')=='1':self.e.queue(f"SMC 다중전략 연구 · {tf}분 · {'LONG' if side==1 else 'SHORT'}\n"+'\n'.join(messages)+'\n다음 전체 봉부터 모의 체결 · 자동 주문 없음')
+                        messages.append(dict(status='candidate',tf=tf,side=side,event_s=s,s=s,strategy=k,tier=tier,entry=d['limit'],tp=d['tp'],sl=d['sl'],projected=bool(d['projected']),score=score,threshold=th,tag=pick['tag'],context=context))
+                if messages and os.getenv('TELEGRAM_SMC915','1')=='1':
+                    for msg in multi_alerts(messages):self.e.queue(msg)
         self.db.commit()
     def state(self):
         t=now();stats=[dict(r) for r in self.db.execute('SELECT tf,strategy,tier,count(*) candidates,count(net) settled,avg(net) net,avg(y) tp_rate,avg(CASE WHEN net IS NOT NULL THEN net>0 END) win,count(CASE WHEN y IS NOT NULL AND p IS NOT NULL THEN 1 END) evaluated,avg((p-y)*(p-y)) brier FROM multi915 GROUP BY tf,strategy,tier')];recent=[dict(r) for r in self.db.execute('SELECT m.s,m.tf,m.strategy,m.side,m.tier,m.score,m.p,m.lim,m.entry,m.tp,m.sl,m.status,m.net,m.closed,m.exit,m.projected,m.context,c.tag AS competition_tag FROM multi915 m LEFT JOIN comp920_pick c USING(s,tf,strategy,side) ORDER BY m.s DESC LIMIT 30')]
@@ -425,7 +473,7 @@ CREATE TABLE IF NOT EXISTS meta904(k TEXT PRIMARY KEY,v TEXT);""")
                 if self.db.execute("SELECT 1 FROM sample904 WHERE mode=? AND side=? AND (status IN ('waiting','open') OR s>?)",(mode,side,s-5*STEP)).fetchone():continue
                 w,n,win=self.weights904(mode);p=sigmoid(sum(a*b for a,b in zip(w,x)));base=(win+1)/(n+2)
                 if self.db.execute("INSERT OR IGNORE INTO sample904(s,mode,side,cohort,x,p,base,due,tp,sl,status) VALUES(?,?,?,?,?,?,?,?,?,?,'waiting')",(s,mode,side,cohort,json.dumps(x),p,base,s+2*STEP,d['tp'],d['sl'])).rowcount and cohort=='live':
-                    self.queue(f'SMC 보조 연구 · {mode} · {"LONG" if side==1 else "SHORT"}\n기준가 {d["ref"]:,.2f} / TP {d["tp"]:,.2f} / SL {d["sl"]:,.2f}\n'+(f'연구 TP 추정 {p:.1%} · 학습 {n}회' if n else 'AI 미학습 · 확률 미검증')+'\n다음 전체 봉 시가 모의평가 · 자동 주문 없음')
+                    self.queue(single_alert('candidate',side,3,s,'보조 · '+ALERT_TIER[mode],d['ref'],d['tp'],d['sl'],extra=(f'AI TP 추정 {p:.1%} · 학습 {n}회' if n else 'AI 미학습')+'\n다음 전체 봉 시가 모의평가'))
     def settle904(self,cut):
         for rr in self.db.execute("SELECT * FROM sample904 WHERE status IN ('waiting','open') AND due<=? ORDER BY s,mode,side",(cut,)).fetchall():
             r=dict(rr);side=r['side'];mode=r['mode'];key=(r['s'],mode,side)
@@ -448,7 +496,7 @@ CREATE TABLE IF NOT EXISTS meta904(k TEXT PRIMARY KEY,v TEXT);""")
                     y=int(status=='TP');net=side*(px/e-1)-COST;w,n,win=self.weights904(mode);x=json.loads(r['x']);p=sigmoid(sum(v*z for v,z in zip(w,x)));w=[max(-8,min(8,v+.035*(y-p)*z)) for v,z in zip(w,x)]
                     self.db.execute('UPDATE model904 SET w=?,n=?,win=? WHERE mode=?',(json.dumps(w),n+1,win+y,mode))
                     self.db.execute('UPDATE sample904 SET status=?,net=?,y=? WHERE s=? AND mode=? AND side=?',(status,net,y,*key))
-                    if r['cohort']=='live':self.queue(f'SMC 보조 연구 종료 · {mode} · {"LONG" if side==1 else "SHORT"} {status}\n진입 {e:,.2f} / 종료 {px:,.2f} / 순수익 {net:+.3%}\n모의매매 · 자동 주문 없음')
+                    if r['cohort']=='live':self.queue(single_alert(status,side,3,a,'보조 · '+ALERT_TIER[mode],e,exit=px,net=net))
                     break
     def state904(self,t):
         rows=self.contiguous(3,t-15000,180);models=[]
@@ -522,7 +570,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
             if self.db.execute("SELECT 1 FROM research903 WHERE side=? AND (status IN ('waiting','open') OR s>?)",(side,s-5*STEP)).fetchone():continue
             w,n,win=self.research_model();p=sigmoid(sum(a*b for a,b in zip(w,x)));base=(win+1)/(n+2)
             if self.db.execute("INSERT OR IGNORE INTO research903(s,side,cohort,x,p,base,due,tp,sl,status) VALUES(?,?,?,?,?,?,?,?,?,'waiting')",(s,side,cohort,json.dumps(x),p,base,s+2*STEP,d['tp'],d['sl'])).rowcount and cohort=='live':
-                self.queue(f'SMC 전체 수급 연구 · {"LONG" if side==1 else "SHORT"}\n기준가 {d["ref"]:,.2f} / TP {d["tp"]:,.2f} / SL {d["sl"]:,.2f}\n'+(f'연구 TP 추정 {p:.1%} · 학습 {n}회' if n else 'AI 미학습 · 확률 미검증')+'\n모의매매 · 자동 주문 없음')
+                self.queue(single_alert('candidate',side,3,s,'전체 수급 연구',d['ref'],d['tp'],d['sl'],extra=(f'AI TP 추정 {p:.1%} · 학습 {n}회' if n else 'AI 미학습')+'\n다음 전체 봉 시가 모의평가'))
     def research_settle(self,cut):
         for rr in self.db.execute("SELECT * FROM research903 WHERE status IN ('waiting','open') AND due<=? ORDER BY s,side",(cut,)).fetchall():
             r=dict(rr);side=r['side'];start=r['due'] if r['last'] is None else r['last']+STEP
@@ -544,7 +592,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
                 if px is not None:
                     y=int(status=='TP');net=side*(px/e-1)-COST;w,n,win=self.research_model();x=json.loads(r['x']);p=sigmoid(sum(a*b for a,b in zip(w,x)));w=[max(-8,min(8,a+.035*(y-p)*b)) for a,b in zip(w,x)]
                     self.db.execute('UPDATE model903 SET w=?,n=?,win=? WHERE id=1',(json.dumps(w),n+1,win+y));self.db.execute('UPDATE research903 SET status=?,net=?,y=? WHERE s=? AND side=?',(status,net,y,r['s'],side))
-                    if r['cohort']=='live':self.queue(f'SMC 전체 수급 연구 종료 · {"LONG" if side==1 else "SHORT"} {status}\n진입 {e:,.2f} / 종료 {px:,.2f} / 순수익 {net:+.3%}\n모의매매 · 자동 주문 없음')
+                    if r['cohort']=='live':self.queue(single_alert(status,side,3,s,'전체 수급 연구',e,exit=px,net=net))
                     break
     def aggregate_prices(self,t):
         # Only exact, complete confirmed constituent groups; never synthesize flow.
@@ -670,7 +718,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         if px is not None:
             net=r['side']*(px/r['entry']-1)-COST;y=int(status=='TP');w,n,win=self.model();x=json.loads(r['x']);p=sigmoid(sum(a*b for a,b in zip(w,x)));w=[max(-8,min(8,a+.035*(y-p)*b)) for a,b in zip(w,x)];self.db.execute('UPDATE model SET w=?,n=?,win=? WHERE id=1',(json.dumps(w),n+1,win+y))
         self.db.execute('UPDATE trades SET status=?,net=?,y=?,closed=?,exit=?,last=? WHERE s=?',(status,net,y,s,px,s,r['s']))
-        self.queue(f'SmartMoney SMC 연구 · {"LONG" if r["side"]==1 else "SHORT"} {status}\n'+(f'순수익률 {net*100:+.3f}% · 50배 단순 환산 {net*5000:+.2f}%' if net is not None else '평가 제외')+'\n모의매매 · 자동 주문 없음')
+        self.queue(single_alert(status,r['side'],3,s,'엄격 SMC 연구',r['entry'],exit=px,net=net))
     def settle(self,cut):
         r=self.db.execute("SELECT * FROM trades WHERE status IN ('waiting','open') ORDER BY s LIMIT 1").fetchone()
         if not r:return
@@ -684,7 +732,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
                 e=b['o'];risk=r['side']*(e-r['sl'])/e;reward=r['side']*(r['tp']-e)/e
                 if not (.0005<=risk<=.012 and reward>COST and (reward-COST)/(risk+COST)>=1.2):self.finish(r,'invalid_entry',s);break
                 r.update(entry=e,status='open');self.db.execute("UPDATE trades SET entry=?,status='open' WHERE s=?",(e,r['s']))
-                self.queue(f'SMC 연구 모의진입 {"LONG" if r["side"]==1 else "SHORT"}\n진입 {e:,.2f} / TP {r["tp"]:,.2f} / SL {r["sl"]:,.2f}')
+                self.queue(single_alert('open',r['side'],3,s,'엄격 SMC 연구',e,r['tp'],r['sl'],label='체결가'))
             side=r['side'];sl=r['sl'];tp=r['tp'];e=r['entry']
             if (b['l']<=sl if side==1 else b['h']>=sl):self.finish(r,'SL',s,min(b['o'],sl) if side==1 else max(b['o'],sl));break
             if (b['h']>=tp if side==1 else b['l']<=tp):self.finish(r,'TP',s,tp);break
@@ -711,7 +759,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
             x=[1.,clip(d['cvd']*3),clip(d['large']*8),clip(d['book'] or 0),float(d['book'] is not None),clip((reward-COST)/(risk+COST)/3),avg([side*x for x in trends]) if trends else 0.,len(trends)/3,float(d['kind']=='CHoCH')]
             w,n,win=self.model();p=sigmoid(sum(a*b for a,b in zip(w,x)));base=(win+1)/(n+2);approved=int(p>=.55 and p>(risk+COST)/(risk+reward))
             if self.db.execute('INSERT OR IGNORE INTO trades(s,side,sweep,detail,x,p,base,approved,due,tp,sl,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,\'waiting\')',(s,side,d['sweep'],json.dumps(d),json.dumps(x),p,base,approved,s+2*STEP,d['tp'],d['sl'])).rowcount:
-                self.note('스마트머니 연구 후보 등록');m=self.metrics();label='AI 검증 기준 충족 후보' if m['ready'] and approved else '연구용 (검증 전 또는 AI 미승인)';self.queue(f'SmartMoney {label}\nBTCUSDT {"LONG" if side==1 else "SHORT"} · {d["kind"]}\n스윕 {d["level"]:,.2f} · 기준가 {d["ref"]:,.2f}\nTP {d["tp"]:,.2f} / SL {d["sl"]:,.2f}\nAI TP 확률 추정 {p*100:.1f}% · 학습 {n}회\n다음 전체 3분봉 시가 모의평가 · 자동 주문 없음');return
+                self.note('스마트머니 연구 후보 등록');m=self.metrics();label='AI 검증 기준 충족 후보' if m['ready'] and approved else '연구용 · 검증 전 또는 AI 미승인';self.queue(single_alert('candidate',side,3,s,'엄격 SMC · '+d['kind'],d['ref'],d['tp'],d['sl'],extra=label+'\n'+(f'AI TP 추정 {p:.1%} · 학습 {n}회' if n else 'AI 미학습')+'\n다음 전체 봉 시가 모의평가'));return
             self.note('동일 스윕 중복 제외');return
         if not self.detail or self.detail.get('reason')=='후보':self.note('스윕 후 구조 돌파 대기')
     def state(self,tf=3):
