@@ -303,6 +303,148 @@ class Notify519:
                 self.db.execute('UPDATE notify519 SET status=?,attempts=?,next_at=? WHERE id=?',('sent' if ok else 'failed' if a>=2 else 'pending',a+1,now()+wait*1000,i)); self.db.commit()
                 await asyncio.sleep(2)
 
+# V5.30: paper-only decisions, causal feature memory and observed depth history.
+TP530=.0015; SL530=.0045; COST530=.00095; HOLD530=120
+OFFSETS530=(0.0005,0.001,0.0015)
+class Research530:
+    names=('short','medium','long'); rates=(.12,.04,.012); dim=34
+    def __init__(self,c):
+        self.c=c; self.db=c.db
+        self.db.executescript('''CREATE TABLE IF NOT EXISTS paper530(id INTEGER PRIMARY KEY, event TEXT NOT NULL, strategy TEXT NOT NULL, source TEXT, at INTEGER, side INTEGER, ref REAL, due INTEGER, limit_px REAL, entry REAL, entered INTEGER, last_bar INTEGER, status TEXT, exit_px REAL, ended INTEGER, net REAL, UNIQUE(event,strategy));
+        CREATE INDEX IF NOT EXISTS paper530_active ON paper530(status,strategy);
+        CREATE TABLE IF NOT EXISTS memory530(event TEXT PRIMARY KEY, at INTEGER, source TEXT, side INTEGER, x TEXT, tv_p REAL, probs TEXT, pick INTEGER, accepted INTEGER, audit INTEGER, outcome INTEGER, net REAL, ended INTEGER);
+        CREATE TABLE IF NOT EXISTS model530(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT);
+        CREATE TABLE IF NOT EXISTS heat530(at INTEGER PRIMARY KEY, mid REAL, lo REAL, hi REAL, levels TEXT);''')
+        row=self.db.execute('SELECT payload FROM model530 WHERE id=1').fetchone()
+        self.m=json.loads(row[0]) if row else dict(n=0,w=[[0.]*self.dim for _ in self.names])
+        self.heat_last=self.db.execute("SELECT max(at) FROM heat530").fetchone()[0]
+    def heat(self,t):
+        d=self.c.depth519; at=t//60000*60000
+        if not self.c.acks or not d.bids or not d.asks or not 0<=t-d.ts<=3000 or len(d.bids)<50 or len(d.asks)<50: return
+        if self.heat_last is not None and at<=self.heat_last: return
+        levels={}
+        for book,side in ((d.bids,0),(d.asks,1)):
+            for p,q in book.items():
+                k=math.floor(p/5)*5; a=levels.setdefault(k,[0.,0.]); a[side]+=q
+        self.db.execute('INSERT OR IGNORE INTO heat530 VALUES(?,?,?,?,?)',(at,(max(d.bids)+min(d.asks))/2,min(d.bids),max(d.asks),json.dumps([[k,*v] for k,v in sorted(levels.items())])))
+        self.db.execute('DELETE FROM heat530 WHERE at<?',(at-7*86400000,)); self.db.commit(); self.heat_last=at
+    def features(self,t,side,p):
+        # All sources are observed before the alert. Missing inputs use explicit masks.
+        s=self.db.execute('SELECT max(start) FROM bars WHERE start+?<=?',(STEP,t)).fetchone()[0]
+        ff=self.c.flow510.features(s) if s is not None and t-(s+STEP)<2*STEP else None
+        dd=self.c.path519.features(s) if ff else None
+        x=[1.,side,(p-.5)*2, float(ff is not None),float(dd is not None)]
+        vals=dd[1][2][1:] if dd else ff[1][1:]+[0.]*8 if ff else [0.]*21
+        paths=self.c.path519.state(t,self.c.connected and self.c.acks and 0<=t-self.c.last<30000)
+        pathx=[v for r in paths for v in (0. if r["p_up"] is None else (r["p_up"]-.5)*2, float(r["p_up"] is not None))]
+        return x+[clip519(v) for v in vals]+pathx
+    def probs(self,x):
+        return [1/(1+math.exp(-max(-12,min(12,sum(a*b for a,b in zip(w,x)))))) for w in self.m['w']]
+    def comparison(self):
+        # Frozen forecasts, identical TV candidate outcomes; last 500 audited cases.
+        rows=self.db.execute("SELECT tv_p,probs,outcome,net,accepted,pick FROM memory530 WHERE audit=1 AND outcome IS NOT NULL AND json_extract(x,'$[3]')=1 ORDER BY ended DESC LIMIT 500").fetchall()
+        n=len(rows); out=[]; recent=rows[:50]
+        for i in range(3):
+            pp=[(r[0],json.loads(r[1])[i],r[2],r[3]) for r in rows]; rr=pp[:50]
+            chosen=[r for r in pp if r[1]>=.70]; rc=[r for r in rr if r[1]>=.70]
+            avg=lambda a,j:sum(v[j] for v in a)/len(a) if a else None
+            bs=lambda a,j:sum((v[j]-v[2])**2 for v in a)/len(a) if a else None
+            b=bs(pp,1); base=bs(pp,0); rb=bs(rr,1); rbase=bs(rr,0)
+            ok=n>=100 and len(chosen)>=max(40,math.ceil(.7*n)) and len(rc)>=35 and b<base and rb<rbase and avg(chosen,2)>=avg(pp,2) and avg(chosen,3)>=avg(pp,3) and avg(rc,3)>=avg(rr,3)
+            out.append(dict(name=self.names[i],n=n,kept=len(chosen),brier=b,base_brier=base,recent_brier=rb,win=avg(chosen,2),net=avg(chosen,3),ready=bool(ok)))
+        return out
+    def add(self,event,strategy,source,t,side,ref,limit=None):
+        if self.db.execute("SELECT 1 FROM paper530 WHERE strategy=? AND status IN ('waiting','open')",(strategy,)).fetchone(): return False
+        # Strictly future full bar, not the already elapsed signal candle.
+        due=bucket(t)+STEP
+        return bool(self.db.execute('INSERT OR IGNORE INTO paper530(event,strategy,source,at,side,ref,due,limit_px,status) VALUES(?,?,?,?,?,?,?,?,?)',(event,strategy,source,t,side,ref,due,limit,'waiting')).rowcount)
+    def receive(self,raw,t):
+        b=re.fullmatch(r'V4\.26 (LONG|SHORT) \| (BTCUSDT(?:\.P)?|BYBIT:BTCUSDT(?:\.P)?) \| ([0-9.]+) \| P ([0-9.]+)% \| ([^\r\n]{1,80})',raw)
+        a=re.fullmatch(r'(반전|추세) (롱|숏) \| AI 승리 확률 추정 ([0-9.]+)% \| (BTCUSDT(?:\.P)?|BYBIT:BTCUSDT(?:\.P)?) \| 신호가 ([0-9.]+) \| TP ([0-9.]+)% SL ([0-9.]+)%',raw)
+        try:
+            if b: side=1 if b[1]=='LONG' else -1; ref=finite(b[3]); p=finite(b[4])/100; source='A_relay' if b[5]=='A 기본 대체' else 'B_verified'
+            elif a and abs(float(a[6])-.15)<1e-9 and abs(float(a[7])-.45)<1e-9: side=1 if a[2]=='롱' else -1; ref=finite(a[5]); p=finite(a[3])/100; source='A_direct'
+            else: return None
+        except ValueError: return None
+        if not (ref>0 and 0<=p<=1): return None
+        event=f'{source}:{bucket(t)}:{side}'
+        self.add(event,source,source,t,side,ref)
+        # One pooled baseline to avoid overlapping labels or duplicated A relay/direct signals.
+        if not self.add(event,'TV_pool',source,t,side,ref): return dict(source=source,decision='기존 모의 포지션 추적 중')
+        x=self.features(t,side,p); pp=self.probs(x); stats=self.comparison(); choices=[i for i,v in enumerate(stats) if v['ready']]
+        pick=min(choices,key=lambda i:stats[i]['recent_brier']) if choices else -1
+        accepted=pick>=0 and pp[pick]>=.70 and self.m['n']>=200 and x[3]==1 and self.c.connected and self.c.acks and 0<=t-self.c.last<30000
+        self.db.execute('INSERT INTO memory530 VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)',(event,t,source,side,json.dumps(x),p,json.dumps(pp),pick,int(accepted),int(self.m['n']>=200)))
+        if accepted: self.add(event,'integrated',source,t,side,ref)
+        if not self.db.execute("SELECT 1 FROM paper530 WHERE strategy LIKE 'limit_%' AND status IN ('waiting','open')").fetchone():
+            self.add(event,'limit_market',source,t,side,ref)
+            for off in OFFSETS530: self.add(event,f'limit_{off*10000:.0f}bp',source,t,side,ref,ref*(1-side*off))
+        return dict(source=source,decision='통합 모의 후보' if accepted else '통합 검증 대기/보류',p=pp[pick] if pick>=0 else None,model=self.names[pick] if pick>=0 else None)
+    def settle(self,s):
+        row=self.db.execute('SELECT o,h,l,c,usable FROM bars WHERE start=?',(s,)).fetchone()
+        if not row: return
+        o,h,l,c,usable=row
+        for id,event,strategy,side,due,limit,entry,entered,last,status in self.db.execute("SELECT id,event,strategy,side,due,limit_px,entry,entered,last_bar,status FROM paper530 WHERE status IN ('waiting','open') AND due<=?",(s,)).fetchall():
+            if last is not None and s<=last: continue
+            reason=None; px=None; net=None; new_entry=False
+            if not usable or (last is None and s!=due) or (last is not None and s!=last+STEP): reason='gap'
+            elif status=='waiting':
+                if limit is None or (l<limit if side==1 else h>limit):
+                    entry=o if limit is None else limit; entered=s; status='open'; new_entry=True
+                elif s>=due+4*STEP: reason='unfilled'
+            if status=='open' and reason is None:
+                tp=entry*(1+side*TP530); sl=entry*(1-side*SL530)
+                stop=l<=sl if side==1 else h>=sl; target=h>=tp if side==1 else l<=tp
+                # Stop first if both; limit fill bar cannot take profit unless later bar.
+                if stop: reason='SL'; px=min(sl,o) if side==1 else max(sl,o)
+                elif target and not(new_entry and limit is not None): reason='TP'; px=tp
+                elif s>=entered+(HOLD530-1)*STEP: reason='timeout'; px=c
+                if px is not None: net=side*(px/entry-1)-COST530
+            self.db.execute('UPDATE paper530 SET entry=?,entered=?,last_bar=?,status=?,exit_px=?,ended=?,net=? WHERE id=?',(entry,entered,s,reason or status,px,s+STEP if reason else None,net,id))
+            if strategy=='TV_pool' and reason:
+                if net is not None:
+                    mem=self.db.execute('SELECT x FROM memory530 WHERE event=? AND outcome IS NULL',(event,)).fetchone()
+                    if mem:
+                        y=int(net>0); x=json.loads(mem[0]); pp=self.probs(x)
+                        for i,lr in enumerate(self.rates): self.m['w'][i]=[max(-8,min(8,w+lr*((y-pp[i])*v-.001*w))) for w,v in zip(self.m['w'][i],x)]
+                        self.m['n']+=1; self.db.execute('UPDATE memory530 SET outcome=?,net=?,ended=? WHERE event=?',(y,net,s+STEP,event)); self.db.execute('INSERT OR REPLACE INTO model530 VALUES(1,?)',(json.dumps(self.m),))
+                else: self.db.execute('UPDATE memory530 SET ended=? WHERE event=?',(s+STEP,event))
+    def external(self,t,s):
+        if not self.c.connected or not self.c.acks or not 0<=t-self.c.last<30000: return
+        r=self.c.path519.state(t,True)[0]
+        if r['start']!=s+STEP or r['p_up'] is None or max(r['p_up'],1-r['p_up'])<.70: return
+        side=1 if r['p_up']>=.5 else -1
+        self.add(f'ext:{s}','external','external',t,side,r['origin'])
+    def state(self,t):
+        stats={}
+        for strategy in ('A_direct','A_relay','B_verified','TV_pool','external','integrated','limit_market','limit_5bp','limit_10bp','limit_15bp'):
+            rows=self.db.execute('SELECT status,net,entry,ended FROM paper530 WHERE strategy=? ORDER BY ended,id',(strategy,)).fetchall(); valid=[r[1] for r in rows if r[1] is not None]; counts={k:sum(r[0]==k for r in rows) for k in ('waiting','open','TP','SL','timeout','gap','unfilled')}
+            eq=peak=dd=0.; streak=maxstreak=0
+            for v in valid:
+                eq+=v; peak=max(peak,eq); dd=max(dd,peak-eq); streak=streak+1 if v<=0 else 0; maxstreak=max(maxstreak,streak)
+            resolved=len(valid)+counts['unfilled']; stats[strategy]=dict(n=len(rows),settled=len(valid),win=sum(v>0 for v in valid)/len(valid) if valid else None,avg=sum(valid)/len(valid) if valid else None,net=eq,drawdown=dd,max_loss_streak=maxstreak,fill=len(valid)/resolved if resolved else None,per_intent=eq/resolved if resolved else None,**counts)
+        # Only compare fully resolved common intents; do not silently drop missed fills.
+        groups={}
+        for event,k,status,net in self.db.execute("SELECT event,strategy,status,net FROM paper530 WHERE strategy LIKE 'limit_%'"):
+            groups.setdefault(event,{})[k]=(status,net)
+        paired=[g for g in groups.values() if len(g)==4 and all(st=='unfilled' or v is not None for st,v in g.values())]
+        lc={}
+        for k in ('limit_market','limit_5bp','limit_10bp','limit_15bp'):
+            vals=[g[k][1] for g in paired]; filled=[v for v in vals if v is not None]; n=len(vals)
+            lc[k]=dict(n=n,fill=len(filled)/n if n else None,win=sum(v>0 for v in filled)/len(filled) if filled else None,net=sum(filled)/n if n else None)
+        eligible=[k for k,v in lc.items() if k!='limit_market' and v['n']>=40 and v['fill']>=.5 and v['net']>lc['limit_market']['net'] and v['win'] is not None and v['win']>=lc['limit_market']['win']]
+        limit_pick=max(eligible,key=lambda k:lc[k]['net']) if eligible else None
+        heat=self.db.execute('SELECT at,mid,lo,hi,levels FROM heat530 ORDER BY at DESC LIMIT 90').fetchall()
+        memory={}
+        for key,duration in [('24h',86400000),('30d',30*86400000),('all',None)]:
+            n,w,loss=self.db.execute('SELECT count(*),coalesce(sum(outcome),0),coalesce(sum(1-outcome),0) FROM memory530 WHERE outcome IS NOT NULL AND (? IS NULL OR ended>=?)',(duration,t-duration if duration else 0)).fetchone(); memory[key]=dict(n=n,win=w,loss=loss)
+        failure=self.db.execute("SELECT source,side,CASE WHEN json_extract(x,'$[3]')=0 THEN 'missing' WHEN json_extract(x,'$[6]')>.15 THEN 'up' WHEN json_extract(x,'$[6]')<-.15 THEN 'down' ELSE 'flat' END AS regime,count(*),sum(outcome) FROM memory530 WHERE outcome IS NOT NULL GROUP BY source,side,regime").fetchall()
+        recent=self.db.execute('SELECT strategy,source,side,at,entry,status,net FROM paper530 ORDER BY id DESC LIMIT 15').fetchall()
+        last=self.db.execute('SELECT at,source,probs,pick,accepted FROM memory530 ORDER BY at DESC LIMIT 1').fetchone()
+        lr=self.db.execute("SELECT at,side,ref FROM paper530 WHERE strategy='limit_market' ORDER BY id DESC LIMIT 1").fetchone()
+        limit_levels=dict(at=lr[0],side=lr[1],ref=lr[2],prices={f'limit_{off*10000:.0f}bp':lr[2]*(1-lr[1]*off) for off in OFFSETS530},expires=bucket(lr[0])+6*STEP) if lr else None
+        return dict(stats=stats,limit_compare=lc,limit_pick=limit_pick,limit_levels=limit_levels,heat=[[a,m,l,h,json.loads(v)] for a,m,l,h,v in reversed(heat)],memory=memory,models=self.comparison(),trained=self.m['n'],failure=failure,recent=recent,last=dict(at=last[0],source=last[1],probs=json.loads(last[2]),pick=last[3],accepted=bool(last[4])) if last else None)
+
 class Collector:
     def __init__(self, path):
         self.db=sqlite3.connect(path)
@@ -316,6 +458,7 @@ class Collector:
         self.depth519=Depth519(self.db); self.path519=Path519(self.db,self.flow510); self.notify519=Notify519(self.db); self.db.commit()
         self.storage_mounted=bool(os.path.ismount(Path(path).parent))
         self.bars={}; self.klines={}; self.book={}; self.seen=OrderedDict(); self.live={}; self.connected=False; self.start=0; self.last=0; self.error=''; self.alerts=[dict(at=a,text=x) for a,x in reversed(self.db.execute('SELECT at,text FROM tv58_alerts ORDER BY id DESC LIMIT 50').fetchall())]; self.acks=False
+        self.research530=Research530(self); self.db.commit()
     def begin(self,t):
         self.depth519.reset(); self.connected=True; self.start=t; self.last=t; self.acks=False; self.live={}; self.bars.clear(); self.klines.clear(); self.book.clear()
     def end(self): self.depth519.reset(); self.connected=False; self.acks=False; self.bars.clear(); self.klines.clear(); self.book.clear()
@@ -326,7 +469,9 @@ class Collector:
             self.acks=True; self.start=t
         topic=m.get('topic',''); data=m.get('data')
         if topic in (DEPTH,TICKER,LIQ):
-            self.depth519.feed(m,t,self.start); return
+            self.depth519.feed(m,t,self.start)
+            if topic==DEPTH: self.research530.heat(t)
+            return
         if topic==TOPICS[0]:
             for d in data:
                 ts=int(d['T']); ident=str(d['i']); qty=float(d['v']); price=float(d['p']); side=d['S']
@@ -368,6 +513,7 @@ class Collector:
                 self.depth519.settle(s,not reasons)
                 if old is None or s>old:
                     self.ai.step(s); self.flow510.step(s); self.price510.step(s); self.path519.step(s)
+                    self.research530.settle(s); self.research530.external(t,s)
                     if self.notify519.enabled and self.notify519.research:
                         r=self.path519.state(t,self.connected and self.acks and t-self.last<30000)[0]
                         if r['start']==s+STEP and r['p_up'] is not None:
@@ -399,7 +545,7 @@ class Collector:
         depth=self.depth519.state(t); paths=self.path519.state(t,connected)
         candles=self.db.execute('SELECT start,o,h,l,c,usable FROM bars ORDER BY start DESC LIMIT 80').fetchall()
         context=self.db.execute('SELECT at,text,context FROM tv519_context ORDER BY id DESC LIMIT 1').fetchone()
-        return {'depth519':depth,'path519':paths,'candles519':candles,'tv519':dict(at=context[0],text=context[1],context=json.loads(context[2])) if context else None,'telegram519':self.notify519.state(),'flow510':f,'cvd510':cvd,'connected':self.connected and self.acks and t-self.last<30000,'last_ms':self.last,'error':self.error,'live':self.live,'bar':dict(a,delta=a['buy']-a['sell'],buy_pct=100*a['buy']/total if total else None,partial=self.start>start or not self.connected),'stored':n,'checks_passed':u,'rows':rows,'alerts':self.alerts[-10:],'ai':ai,'storage_mounted':self.storage_mounted,'volume_env':os.environ.get('RAILWAY_VOLUME_MOUNT_PATH','')}
+        return {'research530':self.research530.state(t),'depth519':depth,'path519':paths,'candles519':candles,'tv519':dict(at=context[0],text=context[1],context=json.loads(context[2])) if context else None,'telegram519':self.notify519.state(),'flow510':f,'cvd510':cvd,'connected':self.connected and self.acks and t-self.last<30000,'last_ms':self.last,'error':self.error,'live':self.live,'bar':dict(a,delta=a['buy']-a['sell'],buy_pct=100*a['buy']/total if total else None,partial=self.start>start or not self.connected),'stored':n,'checks_passed':u,'rows':rows,'alerts':self.alerts[-10:],'ai':ai,'storage_mounted':self.storage_mounted,'volume_env':os.environ.get('RAILWAY_VOLUME_MOUNT_PATH','')}
 
 async def collect(c):
     delay=1
@@ -424,7 +570,7 @@ async def collect(c):
             finally: c.end()
             await asyncio.sleep(delay); delay=min(60,delay*2)
 
-PAGE='''<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartMoney V5.19</title><style>body{font:16px system-ui;background:#10151d;color:#e9edf5;margin:16px}section{background:#1a2331;padding:14px;border-radius:12px;margin:12px 0}h1{font-size:23px}h2{font-size:17px}small{color:#aab6c6}pre{white-space:pre-wrap;overflow-wrap:anywhere}canvas{width:100%;height:180px}p{margin:8px 0}.num{font-size:28px}</style><h1>SmartMoney V5.19 Live AI</h1><small>BYBIT BTCUSDT perpetual · 3분봉 · 모의 연구 전용</small><section><div id="status">연결 확인 중</div><div class="num" id="price">—</div><small id="age"></small><p id="flow"></p><p id="book"></p><small>현재 봉 수치는 진행 중 집계이며 최종 학습값이 아닙니다.</small></section><section><h2>확정 3분봉</h2><canvas id="chart" width="720" height="360"></canvas><p id="counts"></p><small>품질 검사 통과는 무손실 보장이 아닙니다.</small></section><section><h2>실시간 수급 AI · 15분 뒤 방향</h2><p id="aistatus"></p><p id="aiprob"></p><p id="aimetrics"></p><small>상승 대 비상승 확률 연구용 · TP/SL 승률 아님 · 자동 주문 없음</small></section><section><h2>V5.10 실제 체결 수급 AI</h2><p id="cvd510"></p><p id="large510"></p><p id="model510"></p><p id="score510"></p><p id="prob510"></p><small>대량 체결: 개별 공개 체결 메시지 10만 USDT 이상 (고래 신원·주문 전체 크기 아님). CVD는 연속 확정봉 구간 합계. 기존 V5.8과 별도 학습.</small></section><section><h2>저장 및 백업</h2><p id="storage"></p><p><a style="color:#59d5bd" href="/export/bars.csv">확정봉 CSV</a> · <a style="color:#59d5bd" href="/export/forecasts.csv">AI 예측 기록 CSV</a> · <a style="color:#59d5bd" href="/export/flow510.csv">대량 체결 CSV</a> · <a style="color:#59d5bd" href="/export/flow_forecasts.csv">수급 예측 CSV</a> · <a style="color:#59d5bd" href="/export/price_forecasts.csv">가격 비교 CSV</a></p></section><section><h2>TradingView B 최근 알림</h2><pre id="alerts">수신 대기</pre><small>표시 전용 · DB 저장 · 자동 주문 없음</small></section><script>const $=x=>document.getElementById(x), f=(x,n=2)=>x==null?'—':Number(x).toFixed(n);async function update(){try{let r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error(r.status);let s=await r.json(),l=s.live,b=s.bar;if(typeof draw519==='function')draw519(s);$('status').textContent=s.connected?'거래소 연결됨':'연결 끊김 / 대기 '+s.error;$('price').textContent=f(l.price);$('age').textContent='마지막 체결 '+(l.trade_ts?new Date(l.trade_ts).toLocaleTimeString('ko-KR'):'—');$('flow').textContent='매수 '+f(b.buy)+' BTC / 매도 '+f(b.sell)+' BTC / 델타 '+f(b.delta)+' BTC'+(b.partial?' (부분봉)':'');$('book').textContent='최우선 호가 불균형 '+f(l.imb==null?null:l.imb*100,1)+'% / 스프레드 '+f(l.spread,3)+' bps';$('counts').textContent='저장 '+s.stored+'봉 / 품질검사 통과 '+s.checks_passed+'봉';let a=s.ai;$('aistatus').textContent=a.status+' / 학습 '+a.train+'/'+a.min_train+' / 순차 예측 검증 '+a.audit+'/'+a.min_audit;$('aiprob').textContent=a.p_up==null?'예측 공개 대기':'상승 '+f(a.p_up*100,1)+'% / 비상승 '+f((1-a.p_up)*100,1)+'% · '+new Date(a.target).toLocaleTimeString('ko-KR');$('aimetrics').textContent='Brier AI/기준 '+f(a.brier,4)+' / '+f(a.baseline_brier,4)+' · 방향 적중률 '+f(a.accuracy==null?null:a.accuracy*100,1)+'% · 공백 제외 '+a.gaps;let m=s.flow510,d=s.cvd510;$('cvd510').textContent=[4,12].map(k=>k*3+'분 델타 '+(d[k]?f(d[k].delta)+' BTC / '+d[k].divergence:'데이터 대기')).join(' · ');$('large510').textContent='현재봉 대량 매수 '+f(b.large_buy)+' / 매도 '+f(b.large_sell)+' BTC · '+b.large_n+'건';$('model510').textContent=m.status+' / 학습 '+m.train+'/200 / 검증 '+m.audit+'/100';$('score510').textContent='Brier 수급/가격/기준 '+f(m.brier,4)+' / '+f(m.price_brier,4)+' / '+f(m.baseline_brier,4);$('prob510').textContent=m.p_up==null?'예측 공개 대기':'15분 후 상승 '+f(m.p_up*100,1)+'% · '+new Date(m.target).toLocaleTimeString('ko-KR');$('storage').textContent=s.storage_mounted?'저장 경로 마운트 감지':'영구 저장 확인 안 됨 — 재배포 전 백업 필요';$('alerts').textContent=s.alerts.length?s.alerts.map(a=>new Date(a.at).toLocaleString('ko-KR')+' '+a.text).reverse().join('\\n\\n'):'수신 대기';let c=$('chart'),g=c.getContext('2d'),rows=s.rows.slice().reverse(),p=rows.map(x=>x[1]);g.clearRect(0,0,c.width,c.height);if(p.length){let lo=Math.min(...p),hi=Math.max(...p);g.strokeStyle='#59d5bd';g.lineWidth=3;g.beginPath();p.forEach((v,i)=>{let x=20+i*680/Math.max(1,p.length-1),y=330-(v-lo)/Math.max(hi-lo,1)*300;i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke();g.fillStyle='#aab6c6';g.font='23px system-ui';g.fillText(f(hi),20,24);g.fillText(f(lo),20,350)}}catch(e){$('status').textContent='서버 응답 없음'}}update();setInterval(update,2000)</script><section><h2>V5.11–14 · 50단계 주문장 / 파생상품</h2><p id="d519"></p><canvas id="depthchart519" width="720" height="220"></canvas><p id="walls519"></p><p id="drop519"></p><p id="deriv519"></p><p id="dq519"></p><small>가장 큰 표시 호가 기준. 전체 시장 유동성이나 실제 취소량은 아님. 청산은 수신 메시지 집계이며 무누락 보장 없음.</small></section>
+PAGE='''<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SmartMoney V5.30</title><style>body{font:16px system-ui;background:#10151d;color:#e9edf5;margin:16px}section{background:#1a2331;padding:14px;border-radius:12px;margin:12px 0}h1{font-size:23px}h2{font-size:17px}small{color:#aab6c6}pre{white-space:pre-wrap;overflow-wrap:anywhere}canvas{width:100%;height:180px}p{margin:8px 0}.num{font-size:28px}</style><h1>SmartMoney V5.30 Live AI</h1><small>BYBIT BTCUSDT perpetual · 3분봉 · 모의 연구 전용</small><section><div id="status">연결 확인 중</div><div class="num" id="price">—</div><small id="age"></small><p id="flow"></p><p id="book"></p><small>현재 봉 수치는 진행 중 집계이며 최종 학습값이 아닙니다.</small></section><section><h2>확정 3분봉</h2><canvas id="chart" width="720" height="360"></canvas><p id="counts"></p><small>품질 검사 통과는 무손실 보장이 아닙니다.</small></section><section><h2>실시간 수급 AI · 15분 뒤 방향</h2><p id="aistatus"></p><p id="aiprob"></p><p id="aimetrics"></p><small>상승 대 비상승 확률 연구용 · TP/SL 승률 아님 · 자동 주문 없음</small></section><section><h2>V5.10 실제 체결 수급 AI</h2><p id="cvd510"></p><p id="large510"></p><p id="model510"></p><p id="score510"></p><p id="prob510"></p><small>대량 체결: 개별 공개 체결 메시지 10만 USDT 이상 (고래 신원·주문 전체 크기 아님). CVD는 연속 확정봉 구간 합계. 기존 V5.8과 별도 학습.</small></section><section><h2>저장 및 백업</h2><p id="storage"></p><p><a style="color:#59d5bd" href="/export/bars.csv">확정봉 CSV</a> · <a style="color:#59d5bd" href="/export/forecasts.csv">AI 예측 기록 CSV</a> · <a style="color:#59d5bd" href="/export/flow510.csv">대량 체결 CSV</a> · <a style="color:#59d5bd" href="/export/flow_forecasts.csv">수급 예측 CSV</a> · <a style="color:#59d5bd" href="/export/price_forecasts.csv">가격 비교 CSV</a></p></section><section><h2>TradingView B 최근 알림</h2><pre id="alerts">수신 대기</pre><small>표시 전용 · DB 저장 · 자동 주문 없음</small></section><script>const $=x=>document.getElementById(x), f=(x,n=2)=>x==null?'—':Number(x).toFixed(n);async function update(){try{let r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error(r.status);let s=await r.json(),l=s.live,b=s.bar;if(typeof draw519==='function')draw519(s);if(typeof draw530==='function')draw530(s);$('status').textContent=s.connected?'거래소 연결됨':'연결 끊김 / 대기 '+s.error;$('price').textContent=f(l.price);$('age').textContent='마지막 체결 '+(l.trade_ts?new Date(l.trade_ts).toLocaleTimeString('ko-KR'):'—');$('flow').textContent='매수 '+f(b.buy)+' BTC / 매도 '+f(b.sell)+' BTC / 델타 '+f(b.delta)+' BTC'+(b.partial?' (부분봉)':'');$('book').textContent='최우선 호가 불균형 '+f(l.imb==null?null:l.imb*100,1)+'% / 스프레드 '+f(l.spread,3)+' bps';$('counts').textContent='저장 '+s.stored+'봉 / 품질검사 통과 '+s.checks_passed+'봉';let a=s.ai;$('aistatus').textContent=a.status+' / 학습 '+a.train+'/'+a.min_train+' / 순차 예측 검증 '+a.audit+'/'+a.min_audit;$('aiprob').textContent=a.p_up==null?'예측 공개 대기':'상승 '+f(a.p_up*100,1)+'% / 비상승 '+f((1-a.p_up)*100,1)+'% · '+new Date(a.target).toLocaleTimeString('ko-KR');$('aimetrics').textContent='Brier AI/기준 '+f(a.brier,4)+' / '+f(a.baseline_brier,4)+' · 방향 적중률 '+f(a.accuracy==null?null:a.accuracy*100,1)+'% · 공백 제외 '+a.gaps;let m=s.flow510,d=s.cvd510;$('cvd510').textContent=[4,12].map(k=>k*3+'분 델타 '+(d[k]?f(d[k].delta)+' BTC / '+d[k].divergence:'데이터 대기')).join(' · ');$('large510').textContent='현재봉 대량 매수 '+f(b.large_buy)+' / 매도 '+f(b.large_sell)+' BTC · '+b.large_n+'건';$('model510').textContent=m.status+' / 학습 '+m.train+'/200 / 검증 '+m.audit+'/100';$('score510').textContent='Brier 수급/가격/기준 '+f(m.brier,4)+' / '+f(m.price_brier,4)+' / '+f(m.baseline_brier,4);$('prob510').textContent=m.p_up==null?'예측 공개 대기':'15분 후 상승 '+f(m.p_up*100,1)+'% · '+new Date(m.target).toLocaleTimeString('ko-KR');$('storage').textContent=s.storage_mounted?'저장 경로 마운트 감지':'영구 저장 확인 안 됨 — 재배포 전 백업 필요';$('alerts').textContent=s.alerts.length?s.alerts.map(a=>new Date(a.at).toLocaleString('ko-KR')+' '+a.text).reverse().join('\\n\\n'):'수신 대기';let c=$('chart'),g=c.getContext('2d'),rows=s.rows.slice().reverse(),p=rows.map(x=>x[1]);g.clearRect(0,0,c.width,c.height);if(p.length){let lo=Math.min(...p),hi=Math.max(...p);g.strokeStyle='#59d5bd';g.lineWidth=3;g.beginPath();p.forEach((v,i)=>{let x=20+i*680/Math.max(1,p.length-1),y=330-(v-lo)/Math.max(hi-lo,1)*300;i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke();g.fillStyle='#aab6c6';g.font='23px system-ui';g.fillText(f(hi),20,24);g.fillText(f(lo),20,350)}}catch(e){$('status').textContent='서버 응답 없음'}}update();setInterval(update,2000)</script><section><h2>V5.11–14 · 50단계 주문장 / 파생상품</h2><p id="d519"></p><canvas id="depthchart519" width="720" height="220"></canvas><p id="walls519"></p><p id="drop519"></p><p id="deriv519"></p><p id="dq519"></p><small>가장 큰 표시 호가 기준. 전체 시장 유동성이나 실제 취소량은 아님. 청산은 수신 메시지 집계이며 무누락 보장 없음.</small></section>
 <section><h2>V5.15 · 확정 캔들 및 미래 가격</h2><canvas id="candle519" width="720" height="420" style="height:260px"></canvas><p id="path519"></p><small>검증된 모델의 각각 독립적인 예상 종가만 점으로 표시. 미래 캔들을 생성하지 않음. 각 예측 시작 시각이 다를 수 있음.</small></section>
 <section><h2>V5.17 · AI 경쟁 / 자동 학습</h2><pre id="models519"></pre><small>가격 / 수급 / 주문장 모델의 동일한 비중복 예측 표본 비교. Brier와 가격 오차는 낮을수록 좋음. 최근 50회와 전체 성능이 기준보다 좋은 경우에만 공개. 독립 연구용.</small></section>
 <section><h2>V5.16 · TradingView + 외부 AI</h2><p id="tv519"></p><small>웹훅 수신 시점의 외부 예측과 방향 비교. 외부 AI는 15분 후 종가 방향이며 TP/SL 승률과 다름. 자동 주문 없음.</small></section>
@@ -442,6 +588,15 @@ function draw519(s){let d=s.depth519,l=d.live, g=e519('depthchart519').getContex
 }
 async function update519(){try{let r=await fetch('/api/state',{cache:'no-store'});if(r.ok)draw519(await r.json())}catch(e){e519('d519').textContent='서버 응답 대기'}}e519('tgtest519').onclick=async()=>{try{let r=await fetch('/api/telegram-test',{method:'POST',headers:{'X-SmartMoney-Test':'1'}});e519('tgresult519').textContent=r.ok?'전송 대기열에 등록됨. 성공 여부는 상태 확인.':'요청 실패 '+r.status}catch(e){e519('tgresult519').textContent='연결 실패'}};
 </script>
+<section><h2>V5.30 통합 AI · 모의 연구</h2><p id="decision530"></p><pre id="models530"></pre><small>동일 TV 후보의 순수익 성공 여부를 학습. 200개 학습 및 100개 비교 검증, 70% 후보 유지, 최근/전체 Brier 및 손익 개선 필요. 실제 주문 없음.</small></section>
+<section><h2>실시간 독립 모의매매</h2><pre id="paper530"></pre><small>수신 다음 3분봉 시가 진입, TP 0.15% / SL 0.45% / 비용 0.095% / 최대 120봉. 동일 봉 양쪽 도달 시 SL 우선. 품질 공백은 별도 제외. 동일 금액 단순 누적 손익, 실체결 아님.</small><pre id="recent530"></pre></section>
+<section><h2>지정가 진입 비교 · 15분 유효</h2><pre id="limit530"></pre><small>신호가 대비 5·10·15bp 유리한 가격. 엄격한 관통 기준 모의 체결, 체결 봉 TP 무시/SL 우선. 호가 대기열 미반영. 미체결을 포함한 후보당 손익 비교.</small></section>
+<section><h2>실제 주문장 유동성 히트맵</h2><canvas id="heat530" width="720" height="420" style="height:280px"></canvas><p id="heatinfo530"></p><small>1분 간격 50단계 관측, 5 USDT 구간 합계. 밝을수록 잔량 많음. 미관측 구간은 공백, 숨겨진 주문/청산 지도 아님. 최대 7일 보존.</small></section>
+<section><h2>영구 시장 기억</h2><pre id="memory530"></pre><pre id="fail530"></pre><small>실제 수집 이후 TV 후보 결과. 단기·중기·장기 적응률은 .12/.04/.012이며 1~5년 학습 모델을 의미하지 않음.</small><p><a href="/export/paper530.csv" style="color:#59d5bd">모의매매 CSV</a> · <a href="/export/memory530.csv" style="color:#59d5bd">학습 기억 CSV</a> · <a href="/export/heat530.csv" style="color:#59d5bd">히트맵 CSV</a></p></section>
+<script>
+function draw530(s){const z=s.research530;if(!z)return;let names={A_direct:'A 직접',A_relay:'A 대체',B_verified:'B 검증',TV_pool:'TV 통합 기준',external:'외부 방향 AI',integrated:'통합 AI',limit_market:'다음 시가 기준',limit_5bp:'0.05%',limit_10bp:'0.10%',limit_15bp:'0.15%'};let pct=v=>v==null?'—':(100*v).toFixed(2)+'%';let fmt=(k,v)=>names[k]+' · '+v.settled+'/'+v.n+'회 · 승 '+pct(v.win)+' · 평균 '+pct(v.avg)+' · 누적 '+pct(v.net)+' · 낙폭 '+pct(v.drawdown)+' · 연속손실 '+v.max_loss_streak+' · 대기/진행 '+v.waiting+'/'+v.open+' · 공백 '+v.gap;let rows=Object.entries(z.stats);document.getElementById('paper530').textContent=rows.filter(([k])=>!k.startsWith('limit')).map(([k,v])=>fmt(k,v)).join('\\n');document.getElementById('limit530').textContent=rows.filter(([k])=>k.startsWith('limit')).map(([k,v])=>fmt(k,v)+' · 모의 체결 '+pct(v.fill)+' · 미체결 '+v.unfilled+' · 후보당 '+pct(v.per_intent)).join('\\n');document.getElementById('limit530').textContent+='\\n공통 종료 후보 '+z.limit_compare.limit_market.n+'회 · 우세 지정가 '+(z.limit_pick?names[z.limit_pick]:'검증 대기')+'\\n'+Object.entries(z.limit_compare).map(([k,v])=>names[k]+' · 체결 '+pct(v.fill)+' · 체결 후 승률 '+pct(v.win)+' · 후보당 '+pct(v.net)).join('\\n');if(z.limit_levels){let a=z.limit_levels;document.getElementById('limit530').textContent+='\\n최근 비교 후보 '+time519(a.at)+' · '+(a.side>0?'LONG':'SHORT')+' · 신호가 '+f519(a.ref)+'\\n'+Object.entries(a.prices).map(([k,v])=>names[k]+' '+f519(v)).join(' / ')+' · 만료 '+time519(a.expires)}document.getElementById('decision530').textContent='학습 '+z.trained+'/200 · '+(z.last?(z.last.accepted?'최근 통합 후보 통과':'최근 통합 후보 보류'):'TV 신호 대기');document.getElementById('models530').textContent=z.models.map(m=>m.name+' · 검증 '+m.n+'/100 · 통과 '+m.kept+' · Brier '+f519(m.brier,4)+' / '+f519(m.base_brier,4)+' · 승 '+pct(m.win)+' · 평균 '+pct(m.net)+' · '+(m.ready?'검증 통과':'대기')).join('\\n');document.getElementById('recent530').textContent=z.recent.map(r=>names[r[0]]+' '+(r[2]>0?'LONG':'SHORT')+' '+time519(r[3])+' '+r[5]+' '+pct(r[6])).join('\\n');document.getElementById('memory530').textContent=Object.entries(z.memory).map(([k,v])=>k+' · '+v.n+'회 · 성공 '+v.win+' · 실패 '+v.loss).join('\\n');document.getElementById('fail530').textContent=z.failure.map(r=>names[r[0]]+' '+(r[1]>0?'LONG':'SHORT')+' '+r[2]+' · 실패 '+(r[3]-r[4])+'/'+r[3]).join('\\n');let cv=document.getElementById('heat530'),g=cv.getContext('2d'),h=z.heat;g.clearRect(0,0,720,420);document.getElementById('heatinfo530').textContent=h.length?'최근 '+h.length+'개 관측 · '+time519(h[h.length-1][0]):'실제 50단계 스냅샷 수신 대기';if(!h.length)return;let low=Math.floor(Math.min(...h.map(a=>a[2]))/5)*5,high=Math.ceil(Math.max(...h.map(a=>a[3]))/5)*5+5,first=h[0][0],last=h[h.length-1][0]+60000,dx=610*60000/Math.max(60000,last-first),Y=p=>385-(p-low)/Math.max(5,high-low)*355;let max=Math.max(.001,...h.flatMap(a=>a[4].map(v=>v[1]+v[2])));for(let a of h){let x=8+(a[0]-first)/Math.max(60000,last-first)*610;for(let v of a[4]){let n=Math.log1p(v[1]+v[2])/Math.log1p(max);g.fillStyle=v[1]>=v[2]?'rgba(45,212,191,'+n+')':'rgba(250,150,60,'+n+')';g.fillRect(x,Y(v[0]+5),Math.max(1,dx-1),Math.max(1,Y(v[0])-Y(v[0]+5)))}g.fillStyle='#e9edf5';g.fillRect(x,Y(a[1]),Math.max(1,dx-1),2)}g.fillStyle='#aab6c6';g.font='20px system-ui';for(let i=0;i<=4;i++){let p=low+(high-low)*i/4;g.fillText(f519(p,0),625,Y(p))}g.fillText('매수 청록 / 매도 주황 / 중간가격 흰색',8,412)}
+</script>
+
 </html>'''
 
 def make_app(c,password,token,run_ws=True):
@@ -460,22 +615,24 @@ def make_app(c,password,token,run_ws=True):
     async def hook(req):
         raw=(await req.text()).strip()
         # Existing V4.26 B alert() message. Display only; not an order or training input.
-        if not re.fullmatch(r'V4\.26 (LONG|SHORT) \| [^|\r\n]{1,60} \| [0-9.]+ \| P [^|\r\n]{1,30} \| [^\r\n]{1,80}',raw): raise web.HTTPBadRequest(text='Unexpected B alert format')
+        is_b=bool(re.fullmatch(r'V4\.26 (LONG|SHORT) \| [^|\r\n]{1,60} \| [0-9.]+ \| P [^|\r\n]{1,30} \| [^\r\n]{1,80}',raw))
+        is_a=bool(re.fullmatch(r'(반전|추세) (롱|숏) \| AI 승리 확률 추정 [0-9.]+% \| [^|\r\n]{1,60} \| 신호가 [0-9.]+ \| TP [0-9.]+% SL [0-9.]+%',raw))
+        if not (is_a or is_b): raise web.HTTPBadRequest(text='Unexpected alert format')
         t=now()
         if not any(a['text']==raw and t-a['at']<60000 for a in c.alerts):
             c.db.execute('INSERT INTO tv58_alerts(at,text) VALUES(?,?)',(t,raw))
             c.db.execute('DELETE FROM tv58_alerts WHERE id <= (SELECT COALESCE(MAX(id),0)-1000 FROM tv58_alerts)')
-            side=raw.split()[1]; paths=c.path519.state(t,c.connected and c.acks and t-c.last<30000); ext=next((v for v in paths if v['h']==5),{}); p=ext.get('p_up')
+            side=raw.split()[1] if is_b else ('LONG' if raw.split()[1]=='롱' else 'SHORT'); decision=c.research530.receive(raw,t); paths=c.path519.state(t,c.connected and c.acks and t-c.last<30000); ext=next((v for v in paths if v['h']==5),{}); p=ext.get('p_up')
             agreement='외부 AI 검증 대기' if p is None else '방향 일치' if (p>=.5)==(side=='LONG') else '방향 불일치'
-            context=dict(direction=side,agreement=agreement,p_up=p,target=ext.get('target'),model=ext.get('winner'),kind='15분 종가 방향과 비교 · TP/SL 아님')
+            context=dict(direction=side,agreement=agreement,p_up=p,target=ext.get('target'),model=ext.get('winner'),kind='15분 종가 방향과 비교 · TP/SL 아님',research530=decision)
             c.db.execute('INSERT INTO tv519_context(at,text,context) VALUES(?,?,?)',(t,raw,json.dumps(context,ensure_ascii=False)))
-            c.notify519.enqueue('tv','SmartMoney V5.19 | TradingView 신호 (모의 연구)\n'+raw+'\n'+agreement+((' · 외부 상승 %.1f%%'%(p*100)) if p is not None else '')+'\n자동 주문 없음'); c.db.commit()
+            c.notify519.enqueue('tv','SmartMoney V5.30 | TradingView 신호 (모의 연구)\n'+raw+'\n'+agreement+((' · 외부 상승 %.1f%%'%(p*100)) if p is not None else '')+('\n통합: '+decision['decision'] if decision else '')+'\n자동 주문 없음'); c.db.commit()
             c.alerts.append({'at':t,'text':raw}); c.alerts=c.alerts[-50:]
         return web.json_response({'ok':True})
     async def export(req):
-        table={'bars.csv':'bars','forecasts.csv':'ai58_forecasts','flow510.csv':'flow510_bars','flow_forecasts.csv':'ai510_flow_forecasts','price_forecasts.csv':'ai510_price_forecasts','depth519.csv':'depth519_bars','path519.csv':'path519_forecasts','tv519.csv':'tv519_context','telegram519.csv':'notify519'}.get(req.match_info['filename'])
+        table={'bars.csv':'bars','forecasts.csv':'ai58_forecasts','flow510.csv':'flow510_bars','flow_forecasts.csv':'ai510_flow_forecasts','price_forecasts.csv':'ai510_price_forecasts','depth519.csv':'depth519_bars','path519.csv':'path519_forecasts','tv519.csv':'tv519_context','telegram519.csv':'notify519','paper530.csv':'paper530','memory530.csv':'memory530','heat530.csv':'heat530'}.get(req.match_info['filename'])
         if table is None: raise web.HTTPNotFound()
-        cur=c.db.execute('SELECT * FROM '+table+' ORDER BY '+('id' if table in ('tv519_context','notify519') else 'start'))
+        cur=c.db.execute('SELECT * FROM '+table+' ORDER BY '+('id' if table in ('tv519_context','notify519','paper530') else 'at' if table in ('memory530','heat530') else 'start'))
         buf=io.StringIO(); writer=csv.writer(buf); writer.writerow([d[0] for d in cur.description]); writer.writerows(cur)
         return web.Response(text=buf.getvalue(),content_type='text/csv',headers={'Content-Disposition':'attachment; filename='+req.match_info['filename'],'Cache-Control':'no-store'})
     async def health(req): return web.json_response({'server':'ok'})
