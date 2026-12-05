@@ -1,9 +1,9 @@
 """SmartMoney V9.0 clean research engine; no exchange orders or legacy model use."""
-import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, tempfile, urllib.request, datetime
+import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, tempfile, urllib.request, datetime, html
 from collections import OrderedDict, defaultdict
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
-VERSION='V10.0.0-UI-SMC'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V10.0.1-UI-SMC'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 
@@ -1230,7 +1230,7 @@ CREATE TABLE IF NOT EXISTS webhook1000(event_id TEXT PRIMARY KEY,received INTEGE
                     screened=bool(tier=='flow' and m['flow_n']==4 and p>=max(.60,breakeven+.05))
                     qualified=bool(hist.get('ready') and stat['ready'] and stat['screened']['ready'] and screened)
                     if self.db.execute('INSERT OR IGNORE INTO eval1000 VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?)',(r['s'],tf,r['strategy'],r['side'],tier,r['regime'],t,version,p,(base['win']+1)/(base['n']+2),base['n'],int(qualified),int(screened))).rowcount and qualified and os.getenv('TELEGRAM_VERIFIED1000','1')=='1':
-                        self.e.queue(f'👑 V10 독립 검증 통과 후보 · 모의 연구\nBTCUSDT · {tf}분 · '+('LONG' if r['side']==1 else 'SHORT')+f'\n{STRATEGIES915[r["strategy"]]} · 수익 확률 추정 {p*100:.1f}%\n📍 {r["lim"]:,.2f}\n🎯 {r["tp"]:,.2f}\n🛑 {r["sl"]:,.2f}\n실거래 주문 없음 · 수익 보장 없음')
+                        self.e.queue(f'👑 V10 독립 검증 통과 후보 · 모의 연구\nBTCUSDT · {tf}분 · '+('LONG' if r['side']==1 else 'SHORT')+f'\n{STRATEGIES915[r["strategy"]]} · 수익 확률 추정 {p*100:.1f}%\n📍 지정가  {r["lim"]:,.2f}\n🎯 TP  {r["tp"]:,.2f}\n🛑 SL  {r["sl"]:,.2f}\n실거래 주문 없음 · 수익 보장 없음')
         self.risk=[];price=self.e.live.get('price');fresh=self.e.connected and price and 0<=t-self.e.live.get('ts',0)<15000
         for r in self.db.execute("SELECT tf,strategy,side,entry,tp,sl FROM multi915 WHERE status='open' LIMIT 30"):
             if not fresh:continue
@@ -1891,6 +1891,44 @@ async def recover(e):
             e.db.execute("DELETE FROM quality904 WHERE s<?",(now()-90*86400000,));e.db.execute("DELETE FROM outbox WHERE status!='pending' AND at<?",(now()-7*86400000,));e.db.commit()
             await asyncio.sleep(30)
 
+# V10.0.1: Telegram copy buttons, without changing persisted outbox messages.
+# Recognize the old V10 verified format as well as standard alert_prices lines.
+_COPY_PRICE = re.compile(r'^(?P<icon>📍|🎯|🛑)[ \t]+(?:(?P<label>지정가|기준가|진입가|체결가|TP|SL)[ \t]+)?(?P<price>(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)$')
+def telegram_payload(chat,msg):
+    payload={'chat_id':chat,'text':msg};lines=[];buttons={}
+    for line in msg.split('\n'):
+        m=_COPY_PRICE.fullmatch(line)
+        if not m:
+            lines.append(html.escape(line));continue
+        icon,label,price=m.group('icon','label','price')
+        field={'📍':'entry','🎯':'tp','🛑':'sl'}[icon]
+        allowed={'entry':('지정가','기준가','진입가','체결가'),'tp':('TP',),'sl':('SL',)}[field]
+        if label is not None and label not in allowed:
+            lines.append(html.escape(line));continue
+        label=label or {'entry':'지정가','tp':'TP','sl':'SL'}[field]
+        # Copy precisely the shown price, stripping only thousands separators.
+        plain=price.replace(',','')
+        if len(plain)>256 or field in buttons:
+            lines.append(html.escape(line));continue
+        lines.append(f'{icon} {label}  <code>{plain}</code>')
+        buttons[field]={'text':label+' 복사','copy_text':{'text':plain}}
+    if buttons:
+        payload.update(text='\n'.join(lines),parse_mode='HTML',reply_markup={'inline_keyboard':[[buttons[k] for k in ('entry','tp','sl') if k in buttons]]})
+    return payload
+
+async def telegram_send_copy(sess,url,chat,msg):
+    payload=telegram_payload(chat,msg)
+    async with sess.post(url,json=payload) as res:
+        status=res.status;j=await res.json()
+    # Only retry immediately when Telegram explicitly rejected the keyboard.
+    # Network failures are left to the existing outbox retry policy.
+    desc=str(j.get('description','')).lower()
+    if status==400 and j.get('ok') is False and 'reply_markup' in payload and any(k in desc for k in ('keyboard','button','copy_text','reply markup','reply_markup')):
+        payload.pop('reply_markup')
+        async with sess.post(url,json=payload) as res:
+            status=res.status;j=await res.json()
+    return status,j
+
 async def notify(e):
     if not e.telegram:return
     async with ClientSession(timeout=ClientTimeout(total=12)) as sess:
@@ -1900,8 +1938,8 @@ async def notify(e):
             if r:
                 ok=False;wait=15
                 try:
-                    async with sess.post('https://api.telegram.org/bot'+e.token+'/sendMessage',json={'chat_id':e.chat,'text':r['msg']}) as res:
-                        j=await res.json();ok=res.status==200 and j.get('ok') is True;wait=max(15,min(120,int(j.get('parameters',{}).get('retry_after',15))))
+                    status,j=await telegram_send_copy(sess,'https://api.telegram.org/bot'+e.token+'/sendMessage',e.chat,r['msg'])
+                    ok=status==200 and j.get('ok') is True;wait=max(15,min(120,int(j.get('parameters',{}).get('retry_after',15))))
                 except asyncio.CancelledError:raise
                 except Exception:pass
                 e.db.execute('UPDATE outbox SET status=?,attempt=attempt+1,next=? WHERE id=?',('sent' if ok else 'failed' if r['attempt']>=2 else 'pending',now()+wait*1000,r['id']));e.db.commit()
