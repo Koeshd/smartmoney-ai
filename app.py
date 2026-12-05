@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
-VERSION='V13.1.0-MACRO'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V13.1.1-RECOVERY'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 
@@ -2423,7 +2423,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.connected=False;self.ack=False;self.last=0;self.since=0;self.error='';self.rest_error='';self.rest_retry=0;self.live={};self.pending={};self.flows={};self.seen=OrderedDict();self.bids={};self.asks={};self.u=None;self.seq=None;self.book_last=0;self.ticker={};self.ticker_ts=0;self.reason='확정봉 대기';self.detail=None
         self.imported_prices=0;self.import_error='';self.rest_errors={};self.rest_due={};self.import_prices(Path(path).parent/'live.sqlite3')
         self.init_research(Path(path).parent/'live.sqlite3');self.token=os.getenv('TELEGRAM_BOT_TOKEN','');self.chat=os.getenv('TELEGRAM_CHAT_ID','');self.telegram=bool(re.fullmatch(r'\d+:[A-Za-z0-9_-]+',self.token) and re.fullmatch(r'-?\d+',self.chat)) and os.getenv('TELEGRAM_RESEARCH','1')=='1'
-        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path)
+        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now())
     def init922(self):
         self.db.execute('CREATE TABLE IF NOT EXISTS meta922(k TEXT PRIMARY KEY,v TEXT)')
         self.backup922=False;self.backup_error922='';self.backup_last922=0;self.recovered922=0;self.archive_price922='대기';self.last_fast922=0
@@ -2449,6 +2449,27 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
                 if len(g)!=tf//src or any(r['s']!=a+i*ss for i,r in enumerate(g)):continue
                 self.recovered922+=int(self.insert(tf,a,(g[0]['o'],max(r['h'] for r in g),min(r['l'] for r in g),g[-1]['c'],sum(r['v'] for r in g)),'aggregate'))
         self.db.commit()
+    def restore_local1311(self,t):
+        # Recover only previously verified same-exchange price records. No synthetic candles or flow.
+        self.local_repair_at1311=t
+        path=self.research10.path
+        if not path.exists() or not self.execution11.writable(t):return 0
+        end=bucket(t-20000,1);start=end-24*60*60000
+        try:
+            have={r[0] for r in self.db.execute('SELECT s FROM candles WHERE tf=1 AND s>=? AND s<?',(start,end))}
+            hdb=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=.1)
+            try:
+                rows=hdb.execute("SELECT s,o,h,l,c,v FROM h WHERE s>=? AND s<? AND source IN ('rest10','live10','verified10') ORDER BY s",(start,end)).fetchall()
+            finally:hdb.close()
+            n=0
+            for a,*v in rows:
+                if a in have or a%60000 or not valid(*v):continue
+                n+=int(self.insert(1,a,v,'history_repair'))
+            self.db.commit();self.local_repaired1311+=n;self.local_repair_error1311=''
+            if n:self.fast_repair922(t,force=True)
+            return n
+        except (sqlite3.Error,ValueError,OSError) as ex:
+            self.local_repair_error1311=type(ex).__name__;return 0
     def gap_state922(self,t):
         result={}
         for tf in TFS:
@@ -2464,7 +2485,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
                     if b['s']-a['s']!=step:break
                     tail+=1
             result[str(tf)]=dict(total=total,continuous=n,saved_tail=tail,latest=rows[-1]['s'] if rows else None,expected=last,missing=len(missing),missing_times=missing[-8:],delayed=bool(rows and rows[-1]['s']<last))
-        return dict(frames=result,recovered=self.recovered922,backup=self.backup922 and 0<=t-self.backup_last922<90000,backup_error=self.backup_error922,archive=self.archive_price922)
+        return dict(frames=result,recovered=self.recovered922,backup=self.backup922 and 0<=t-self.backup_last922<90000,backup_error=self.backup_error922,archive=self.archive_price922,local_repaired=self.local_repaired1311,local_repair_error=self.local_repair_error1311)
     def init904(self):
         self.db.executescript("""CREATE TABLE IF NOT EXISTS quality904(s INTEGER PRIMARY KEY, reason TEXT, book_reason TEXT, expected REAL, observed REAL, error_ratio REAL, book_n INTEGER, rejected INTEGER, duplicate INTEGER, session INTEGER);
 CREATE TABLE IF NOT EXISTS sample904(s INTEGER,mode TEXT,side INTEGER,cohort TEXT,x TEXT,p REAL,base REAL,due INTEGER,tp REAL,sl REAL,entry REAL,last INTEGER,status TEXT,net REAL,y INTEGER,PRIMARY KEY(s,mode,side));
@@ -2736,7 +2757,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         if not valid(*vals):return False
         flow=flow or {};ok=int(bool(flow))
         row=(tf,s,*vals,flow.get('buy'),flow.get('sell'),flow.get('lb'),flow.get('ls'),ok,imb,oi,funding,source)
-        return bool(self.db.execute('INSERT INTO candles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tf,s) DO UPDATE SET o=excluded.o,h=excluded.h,l=excluded.l,c=excluded.c,v=excluded.v,buy=excluded.buy,sell=excluded.sell,lb=excluded.lb,ls=excluded.ls,flow_ok=excluded.flow_ok,imb=excluded.imb,oi=excluded.oi,funding=excluded.funding,source=excluded.source WHERE candles.source IN (\'rest\',\'aggregate\',\'ws_price\',\'ws_backup\',\'archive_price\') AND excluded.source=\'ws\'',row).rowcount)
+        return bool(self.db.execute('INSERT INTO candles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tf,s) DO UPDATE SET o=excluded.o,h=excluded.h,l=excluded.l,c=excluded.c,v=excluded.v,buy=excluded.buy,sell=excluded.sell,lb=excluded.lb,ls=excluded.ls,flow_ok=excluded.flow_ok,imb=excluded.imb,oi=excluded.oi,funding=excluded.funding,source=excluded.source WHERE candles.source IN (\'rest\',\'aggregate\',\'ws_price\',\'ws_backup\',\'archive_price\',\'history_repair\') AND excluded.source=\'ws\'',row).rowcount)
     def flush(self,t):
         for s,vals in sorted(list(self.pending.items())):
             if t<s+STEP+15000:continue
@@ -3157,7 +3178,7 @@ async def recover(e):
                         break
                 await asyncio.sleep(.15)
             e.rest_error=' / '.join(f'{tf}분: {err}' for tf,err in sorted(e.rest_errors.items()))
-            if now()-e.last_aggregate>=60000:e.aggregate_prices(now());e.last_aggregate=now()
+            if now()-e.last_aggregate>=60000:e.restore_local1311(now());e.aggregate_prices(now());e.last_aggregate=now()
             e.settle(bucket(now())-2*STEP);e.research_settle(bucket(now())-2*STEP);e.settle904(bucket(now())-2*STEP);e.db.commit()
             # V11: do not prune persisted price/flow candles or training records.
             e.db.execute("DELETE FROM outbox WHERE status!='pending' AND at<?",(now()-7*86400000,));e.db.commit()
@@ -3363,7 +3384,7 @@ function lists916(s){let z=s.multi915||{},r=rows916(s),source=$('signalSource121
 $('signalSource1211').onchange=()=>{if(state)lists916(state)};
 document.querySelectorAll('[data-filter]').forEach(e=>e.onclick=()=>{filter916=e.dataset.filter;document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b===e)));if(state)lists916(state)});
 function render916(s){let z=s.multi915||{},r=s.research903||{},frames=s.frames||{},cand=s.candles||[],f=s.forming,bar=f?{o:f[1],h:f[2],l:f[3],c:f[4]}:cand.at(-1),tail=cand.slice(-30),last=tail.at(-1),base=tail[0],change=base&&last&&base.o?(last.c/base.o-1):null;$('conn').className='pill '+(s.connected?'pos':'neg');$('funding').textContent='펀딩 '+(s.market916?.funding==null?'—':(s.market916.funding*100).toFixed(4)+'%');$('change').textContent=change==null?'—':(change>0?'+':'')+pct(change);$('change').setAttribute('aria-label','최근 '+tail.length+'봉 변동률');$('change').className='change '+(change==null?'muted':change>=0?'pos':'neg');$('change').title='최근 '+tail.length+'개 확정봉 변동률 (24시간 아님)';$('change').dataset.label=tail.length+'봉 변동';$('ohlcs').innerHTML=bar?['시','고','저','종'].map((a,i)=>'<span>'+a+' <b>'+num([bar.o,bar.h,bar.l,bar.c][i],1)+'</b></span>').join('')+'<span>· '+(f?'진행봉':'확정봉')+'</span>':'';let min=Math.min(...tail.map(q=>q.c)),max=Math.max(...tail.map(q=>q.c));$('spark').innerHTML=tail.length>1?'<polyline fill="none" stroke="'+(change>=0?'#27d9b6':'#ff667c')+'" stroke-width="1.8" points="'+tail.map((q,i)=>(i*96/(tail.length-1)+2)+','+(33-(q.c-min)/Math.max(max-min,1)*30)).join(' ')+'"/>':'';
-$('modebadge').textContent=modeNames[z.mode]||'—';let active=z.active||[];let metrics=[['🔥 24시간 후보',z.day??'—'],['📍 모의 진행',active.filter(q=>q.status==='open').length],['🐋 3분 실제 체결',(r.flow_n??'—')+'/4'],['🧠 다중전략 종료',(z.stats||[]).reduce((a,q)=>a+(q.settled||0),0)]];$('summary').innerHTML=metrics.map(([a,b])=>'<div class="metric"><small>'+esc(a)+'</small><strong>'+esc(b)+'</strong></div>').join('');let ready=[1,3,5].map(tf=>{let v=frames[tf]?.n??0;return '<div class="readyrow"><b>'+tf+'분</b><div class="progress"><i style="width:'+Math.min(100,v/30*100)+'%"></i></div><small>'+ (v>=30?'준비 '+v:v+'/30')+'</small></div>'}).join('');$('homeReady').innerHTML=ready;$('scanReady').innerHTML=ready+kv('엄격 3분봉',(r.price_n??'—')+' / 40 이상');$('scanStatus').innerHTML=Object.entries(z.detail||{}).map(([k,v])=>kv(k+'분',v)).join('')+kv('스캔 오류',z.error||'없음');let gaps=s.gaps922||{};$('scanStatus').innerHTML+=kv('가격봉 보조 연결',gaps.backup?'연결':(gaps.backup_error||'대기'))+kv('자동 보완 (이번 실행)',(gaps.recovered??0)+'개')+kv('공식 과거 가격 복구',gaps.archive||'대기')+[1,3,5].map(tf=>{let g=gaps.frames?.[tf]||{};return kv(tf+'분 저장 / 연속 / 누락', (g.total??'—')+' / '+(g.continuous??'—')+' / '+(g.missing??'—'))+(g.missing_times?.length?kv(tf+'분 최근 누락 시각',g.missing_times.map(x=>date(x)).join(' · ')):'')+(g.delayed?kv(tf+'분 최신봉','마감 데이터 수신 대기'):'')}).join('');$('modeinfo').textContent='적용: '+(modeNames[z.mode]||'—')+' · 수급 '+(z.threshold??'—')+'점 / 가격 '+(z.price_threshold??'—')+'점';$('alertStatus').innerHTML=kv('텔레그램',s.telegram?'활성':'비활성')+Object.entries(s.notifications||{}).map(([k,v])=>kv(({sent:'전송 성공',pending:'전송 대기',failed:'전송 실패',expired:'만료'})[k]||k,v+'건')).join('')+(!Object.keys(s.notifications||{}).length?kv('전송 기록','없음'):'');$('systeminfo').innerHTML=kv('WebSocket',s.connected?'연결':'대기')+kv('REST',s.rest_error||'오류 없음')+kv('영구 저장소',s.storage?'마운트 확인':'확인 필요');lists916(s)}
+$('modebadge').textContent=modeNames[z.mode]||'—';let active=z.active||[];let metrics=[['🔥 24시간 후보',z.day??'—'],['📍 모의 진행',active.filter(q=>q.status==='open').length],['🐋 3분 실제 체결',(r.flow_n??'—')+'/4'],['🧠 다중전략 종료',(z.stats||[]).reduce((a,q)=>a+(q.settled||0),0)]];$('summary').innerHTML=metrics.map(([a,b])=>'<div class="metric"><small>'+esc(a)+'</small><strong>'+esc(b)+'</strong></div>').join('');let ready=[1,3,5].map(tf=>{let v=frames[tf]?.n??0,g=s.gaps922?.frames?.[tf]||{};return '<div class="readyrow"><b>'+tf+'분</b><div class="progress"><i style="width:'+Math.min(100,v/30*100)+'%"></i></div><small>'+ (v>=30?'준비 '+v:'연속 '+v+'/30')+'</small></div><div class="muted" style="font-size:12px;text-align:right;margin:0 0 8px">저장 '+esc(g.total??'—')+'봉 · '+(v>=30?'분석 가능':'연속봉 복구 대기')+'</div>'}).join('');$('homeReady').innerHTML=ready;$('scanReady').innerHTML=ready+kv('엄격 3분봉',(r.price_n??'—')+' / 40 이상');$('scanStatus').innerHTML=Object.entries(z.detail||{}).map(([k,v])=>kv(k+'분',v)).join('')+kv('스캔 오류',z.error||'없음');let gaps=s.gaps922||{};$('scanStatus').innerHTML+=kv('가격봉 보조 연결',gaps.backup?'연결':(gaps.backup_error||'대기'))+kv('자동 보완 (이번 실행)',(gaps.recovered??0)+'개')+kv('공식 과거 가격 복구',gaps.archive||'대기')+kv('기존 검증 DB 복구',(gaps.local_repaired??0)+'개'+(gaps.local_repair_error?' · '+gaps.local_repair_error:''))+[1,3,5].map(tf=>{let g=gaps.frames?.[tf]||{};return kv(tf+'분 저장 / 연속 / 누락', (g.total??'—')+' / '+(g.continuous??'—')+' / '+(g.missing??'—'))+(g.missing_times?.length?kv(tf+'분 최근 누락 시각',g.missing_times.map(x=>date(x)).join(' · ')):'')+(g.delayed?kv(tf+'분 최신봉','마감 데이터 수신 대기'):'')}).join('');$('modeinfo').textContent='적용: '+(modeNames[z.mode]||'—')+' · 수급 '+(z.threshold??'—')+'점 / 가격 '+(z.price_threshold??'—')+'점';$('alertStatus').innerHTML=kv('텔레그램',s.telegram?'활성':'비활성')+Object.entries(s.notifications||{}).map(([k,v])=>kv(({sent:'전송 성공',pending:'전송 대기',failed:'전송 실패',expired:'만료'})[k]||k,v+'건')).join('')+(!Object.keys(s.notifications||{}).length?kv('전송 기록','없음'):'');$('systeminfo').innerHTML=kv('WebSocket',s.connected?'연결':'대기')+kv('REST',s.rest_error||'오류 없음')+kv('영구 저장소',s.storage?'마운트 확인':'확인 필요');lists916(s)}
 
 $('telegramCopyTest').onclick=async()=>{
   const btn=$('telegramCopyTest'),out=$('telegramCopyStatus');
