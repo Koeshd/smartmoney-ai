@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
-VERSION='V12.1.2-LIVE-SMC'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V12.2.0-PERFORMANCE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 
@@ -1325,6 +1325,7 @@ def env11(name,default,lo,hi):
 class Execution11:
     def __init__(self,e,path):
         self.e=e;self.db=e.db;self.path=Path(path);self.buff={};self.session=0;self.last_tick=0;self.last_clean=0;self.error='';self.storage_ok=True;self.cache=None;self.funding={};self.last_funding_write=0;self.funding_ts=0
+        self.links={'main':None,'backup':None};self.intervals=[];self.tape_done=set();self.tape_first=now();self.tape_diag=defaultdict(int)
         self.maker=env11('SMC11_MAKER_FEE',.0002,0,.01);self.taker=env11('SMC11_TAKER_FEE',.00055,0,.01);self.slip=env11('SMC11_SLIPPAGE',.0002,0,.01)
         self.db.executescript('''CREATE TABLE IF NOT EXISTS tape1100(s INTEGER PRIMARY KEY,n INTEGER,v REAL,status TEXT,blob BLOB);
 CREATE TABLE IF NOT EXISTS funding1100(s INTEGER PRIMARY KEY,rate REAL,mark REAL,next INTEGER,observed INTEGER);
@@ -1346,24 +1347,46 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
             free=shutil.disk_usage(self.path.parent).free;self.halt=free<8*1024**2;self.disk_mode="critical" if self.halt else "price_priority" if free<48*1024**2 else "normal";self.storage_ok=self.storage_ok and self.disk_mode=="normal";self.space_at=t
             if not self.storage_ok:self.buff.clear()
         return not self.halt
+    def tape_link(self,source,t,up):
+        start=self.links[source]
+        if start is not None:
+            if t>start:self.intervals.append((start,t))
+        self.links[source]=t if up else None
+        self.intervals=[(a,b) for a,b in self.intervals if b>=t-360000]
+    def tape_full(self,s,t):
+        # Union of subscribed intervals; exact OHLCV must ALSO agree.
+        end=s+60000;reach=s
+        intervals=self.intervals+[(a,t) for a in self.links.values() if a is not None]
+        for a,b in sorted(intervals):
+            if a>reach:break
+            if b>reach:reach=b
+            if reach>=end:return True
+        return False
     def reset(self,t):
-        # Any partly collected minute is unusable after reconnect. Do not erase persisted tape.
-        self.buff.clear();self.session=t;self.funding={};self.last_funding_write=0;self.funding_ts=0
+        # Keep already received ticks across reconnect; only end the main coverage interval.
+        self.tape_link('main',t,False);self.session=t;self.funding={};self.last_funding_write=0;self.funding_ts=0
+    def tape_feed(self,m,t,source):
+        if self.links[source] is None or not self.storage_ok:return
+        for a in m.get('data',[]):
+            try:ts=int(a['T']);p,q=float(a['p']),float(a['v']);ident=str(a['i']);side=a['S']
+            except (KeyError,TypeError,ValueError):continue
+            s=bucket(ts,1)
+            if ts<self.links[source] or not t-60000<=ts<=t+5000 or s in self.tape_done:continue
+            if not (a.get('s',SYMBOL)==SYMBOL and ident and len(ident)<=128 and math.isfinite(p) and math.isfinite(q) and p>0 and q>0 and side in ('Buy','Sell')):continue
+            b=self.buff.setdefault(s,{'seen':{},'rows':[],'overflow':False,'conflict':False,'primary':0,'backup':0,'retry':False})
+            if b['overflow']:continue
+            row=(ts,p,q,side);old=b['seen'].get(ident)
+            if old is not None:
+                if old!=row:b['conflict']=True
+                continue
+            if len(b['rows'])>=60000:b['overflow']=True;b['rows'].clear();b['seen'].clear();continue
+            b['seen'][ident]=row;b['rows'].append(row[:3]);b['primary' if source=='main' else 'backup']+=1
     def feed(self,m,t):
         topic=m.get('topic','')
-        if m.get('op')=='subscribe' and m.get('success'):self.reset(t);return
-        if not self.storage_ok and topic!=f'tickers.{SYMBOL}':return
+        if m.get('op')=='subscribe' and m.get('success'):
+            self.reset(t);self.tape_link('main',t,True);return
         if topic==f'publicTrade.{SYMBOL}':
-            if not self.e.ack:return
-            for a in m.get('data',[]):
-                ts=int(a['T']);s=bucket(ts,1)
-                if ts<self.session or not t-60000<=ts<=t+5000:continue
-                p,q=float(a['p']),float(a['v']);ident=str(a['i']);side=a['S']
-                if not (math.isfinite(p) and math.isfinite(q) and p>0 and q>0 and side in ('Buy','Sell')):continue
-                b=self.buff.setdefault(s,{'seen':set(),'rows':[],'overflow':False})
-                if b['overflow'] or ident in b['seen']:continue
-                if len(b['rows'])>=30000:b['overflow']=True;b['rows'].clear();b['seen'].clear();continue
-                b['seen'].add(ident);b['rows'].append((ts,p,q))
+            if self.e.ack:self.tape_feed(m,t,'main')
         elif topic==f'tickers.{SYMBOL}':
             a=m.get('data',{});ts=int(m.get('ts',t))
             if abs(t-ts)>10000 or ts<self.funding_ts:return
@@ -1377,17 +1400,34 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
                     # Latest observed estimate before the announced funding time. Not settled exchange funding.
                     self.db.execute('INSERT INTO funding1100 VALUES(?,?,?,?,?) ON CONFLICT(s) DO UPDATE SET rate=excluded.rate,mark=excluded.mark,next=excluded.next,observed=excluded.observed WHERE excluded.observed>funding1100.observed',(s,rate,mark,nxt,ts));self.last_funding_write=ts
     def finalize(self,t):
+        if not self.storage_ok:return
+        self.tape_done={s for s in self.tape_done if s>=t-360000}
+        # A minute with no received trades is also explicitly diagnosed.
+        for s in range(max(bucket(self.tape_first,1),bucket(t,1)-4*60000),bucket(t,1),60000):
+            if s not in self.buff and s not in self.tape_done and not self.db.execute('SELECT 1 FROM tape1100 WHERE s=?',(s,)).fetchone():
+                self.buff[s]={'seen':{},'rows':[],'overflow':False,'conflict':False,'primary':0,'backup':0,'retry':False}
         for s,b in sorted(list(self.buff.items())):
-            if t<s+V11_MIN+16000:continue
+            if t<s+90000:continue
+            if t<s+210000 and b.get('checked_n')==len(b['rows']) and t-b.get('checked_at',0)<10000:continue
+            b['checked_n']=len(b['rows']);b['checked_at']=t
             r=self.db.execute('SELECT * FROM candles WHERE tf=1 AND s=?',(s,)).fetchone()
-            if not r and t<s+3*V11_MIN:continue
-            self.buff.pop(s,None);rows=sorted(b['rows'],key=lambda x:x[0]);v=sum(x[2] for x in rows)
+            rows=sorted(b['rows'],key=lambda x:x[0]);v=math.fsum(x[2] for x in rows)
             first={x[1] for x in rows if x[0]==rows[0][0]} if rows else set();last={x[1] for x in rows if x[0]==rows[-1][0]} if rows else set();lo=min((x[1] for x in rows),default=None);hi=max((x[1] for x in rows),default=None);prev=previous1210(self.db,s)
-            grade=minute_check1210(r,v,lo,hi,first,last,prev,self.session<=s,b['overflow'])
+            grade=minute_check1210(r,v,lo,hi,first,last,prev,self.tape_full(s,t),b['overflow'])
+            if b['conflict']:grade='trade_id_conflict'
+            ok=grade in ('strict','anchored_open')
+            # Retain mismatched minutes for late packets/independent candle confirmation.
+            if not ok and t<s+210000:b['retry']=True;continue
+            self.buff.pop(s,None);self.tape_done.add(s)
             record1210(self.db,'tape',s,grade,r,v,lo,hi,first,last,prev)
             status='ok' if grade=='strict' else grade
-            blob=zlib.compress(json.dumps(rows,separators=(',',':')).encode(),3) if grade in ('strict','anchored_open') else None
-            self.db.execute('INSERT OR IGNORE INTO tape1100 VALUES(?,?,?,?,?)',(s,len(rows),v,status,blob))
+            blob=zlib.compress(json.dumps(rows,separators=(',',':')).encode(),3) if ok else None
+            if self.db.execute('INSERT OR IGNORE INTO tape1100 VALUES(?,?,?,?,?)',(s,len(rows),v,status,blob)).rowcount:
+                self.tape_diag[grade]+=1
+                if ok and b['backup']:self.tape_diag['backup_contributed']+=1
+                if ok and b['retry']:self.tape_diag['retry_recovered']+=1
+    def tape_state1213(self):
+        return dict(backup=self.links['backup'] is not None,buffered=len(self.buff),retry=sum(b['retry'] for b in self.buff.values()),counts=dict(self.tape_diag))
     def cost(self,entry,exit,side,market_entry,stop_exit,funding=0.):
         fees=(self.taker if market_entry else self.maker)+(exit/entry)*(self.taker if stop_exit else self.maker)
         slip=(self.slip if market_entry else 0.)+(exit/entry)*(self.slip if stop_exit else 0.)
@@ -1527,7 +1567,7 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
                     a=self.db.execute('SELECT status,blob FROM tape1100 WHERE s=?',(s,)).fetchone();cache[s]=json.loads(zlib.decompress(a[1])) if a and a[0] in ('ok','anchored_open') and a[1] else None
                 rows=cache[s]
                 if rows is None:
-                    if t>=s+3*V11_MIN:self.finish(r,'gap',t,s)
+                    if t>=s+5*V11_MIN:self.finish(r,'gap',t,s)
                     break
                 self.step(r,rows,s,t)
                 st=self.db.execute('SELECT status FROM trade1100 WHERE s=? AND tf=? AND strategy=? AND side=? AND policy=?',(r['s'],r['tf'],r['strategy'],r['side'],r['policy'])).fetchone()[0]
@@ -1538,10 +1578,10 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
         if t-self.last_clean>=60000:
             # Delete only V11 transient trade tape (not candles or learned outcomes). SQLite reuses freed pages.
             self.db.execute('DELETE FROM tape1100 WHERE s<?',(t-6*3600000,));self.db.execute('DELETE FROM funding1100 WHERE s<?',(t-2*DAY10,));n=self.db.execute('SELECT coalesce(sum(length(blob)),0) FROM tape1100').fetchone()[0]
-            if n>20*1024**2:self.db.execute('DELETE FROM tape1100 WHERE s IN (SELECT s FROM tape1100 WHERE s<? ORDER BY s LIMIT 60)',(t-2*3600000,))
+            if n>20*1024**2:self.db.execute("DELETE FROM tape1100 WHERE s IN (SELECT s FROM tape1100 WHERE s<? AND NOT EXISTS (SELECT 1 FROM live1212 l WHERE l.vstatus IN ('waiting','open') AND tape1100.s>=coalesce(l.vlast+60000,(l.created/60000)*60000)) ORDER BY s LIMIT 60)",(t-2*3600000,))
             free=shutil.disk_usage(self.path.parent).free
             if free<48*1024**2 or n>=24*1024**2:
-                self.db.execute("DELETE FROM tape1100 WHERE s<? AND NOT EXISTS (SELECT 1 FROM trade1100 a JOIN signal1100 b USING(s,tf,strategy,side) WHERE a.status IN ('waiting','open') AND tape1100.s>=coalesce(a.last+60000,b.due))",(t-3*V11_MIN,))
+                self.db.execute("DELETE FROM tape1100 WHERE s<? AND NOT EXISTS (SELECT 1 FROM trade1100 a JOIN signal1100 b USING(s,tf,strategy,side) WHERE a.status IN ('waiting','open') AND tape1100.s>=coalesce(a.last+60000,b.due)) AND NOT EXISTS (SELECT 1 FROM live1212 l WHERE l.vstatus IN ('waiting','open') AND tape1100.s>=coalesce(l.vlast+60000,(l.created/60000)*60000))",(t-3*V11_MIN,))
                 n=self.db.execute('SELECT coalesce(sum(length(blob)),0) FROM tape1100').fetchone()[0]
             self.storage_ok=free>=48*1024**2 and n<24*1024**2
             if not self.storage_ok:self.buff.clear()
@@ -1791,7 +1831,8 @@ class Live1212:
         self.e=e;self.db=e.db;self.active={};self.error='';self.seen=OrderedDict();self.watermark=0;self.pending={}
         self.db.executescript('''CREATE TABLE IF NOT EXISTS live1212(s INTEGER,tf INTEGER,strategy TEXT,side INTEGER,tier TEXT,created INTEGER,expiry INTEGER,deadline INTEGER,lim REAL,tp REAL,sl REAL,p REAL,n INTEGER,notify INTEGER,status TEXT,entry REAL,fill_ms INTEGER,closed INTEGER,exit REAL,vstatus TEXT DEFAULT 'waiting',ventry REAL,vfill INTEGER,vclosed INTEGER,vexit REAL,vlast INTEGER,vnet REAL,available INTEGER,PRIMARY KEY(s,tf,strategy,side));
 CREATE INDEX IF NOT EXISTS live1212_pending ON live1212(vstatus,created);
-CREATE INDEX IF NOT EXISTS live1212_stats ON live1212(tf,strategy,tier,available);''')
+CREATE INDEX IF NOT EXISTS live1212_stats ON live1212(tf,strategy,tier,available);
+CREATE TABLE IF NOT EXISTS live_gap1213(s INTEGER,tf INTEGER,strategy TEXT,side INTEGER,minute INTEGER,reason TEXT,PRIMARY KEY(s,tf,strategy,side));''')
         # A restart cannot certify the missing live interval. Tape replay remains independent.
         self.db.execute("UPDATE live1212 SET status='gap' WHERE status IN ('waiting','open')");self.db.commit()
     def key(self,r):return tuple(r[k] for k in ('s','tf','strategy','side'))
@@ -1877,15 +1918,16 @@ CREATE INDEX IF NOT EXISTS live1212_stats ON live1212(tf,strategy,tier,available
             self.announce(changed,t);self.db.commit()
     def verify(self,t):
         from itertools import groupby
-        cut=bucket(t-16000,1)-60000;cache={};finished=[]
+        cut=bucket(t-30000,1)-60000;cache={};finished=[];reasons={}
         for rr in self.db.execute("SELECT * FROM live1212 WHERE vstatus IN ('waiting','open') ORDER BY created LIMIT 300").fetchall():
             a=dict(rr);r=dict(a,status=a['vstatus'],entry=a['ventry'],fill_ms=a['vfill'],closed=a['vclosed'],exit=a['vexit']);start=bucket(a['created'],1) if a['vlast'] is None else a['vlast']+60000
             for s in range(start,min(cut,start+70*60000)+1,60000):
                 if s not in cache:
-                    b=self.db.execute('SELECT status,blob FROM tape1100 WHERE s=?',(s,)).fetchone();cache[s]=json.loads(zlib.decompress(b[1])) if b and b[0] in ('ok','anchored_open') and b[1] else None
+                    b=self.db.execute('SELECT status,blob FROM tape1100 WHERE s=?',(s,)).fetchone();cache[s]=json.loads(zlib.decompress(b[1])) if b and b[0] in ('ok','anchored_open') and b[1] else None;reasons[s]=b[0] if b else 'tape_missing'
                 rows=cache[s]
                 if rows is None:
-                    if t>=s+180000:r.update(status='gap',closed=s+60000)
+                    if t>=s+300000:
+                        r.update(status='gap',closed=s+60000);self.db.execute('INSERT OR IGNORE INTO live_gap1213 VALUES(?,?,?,?,?,?)',(*self.key(r),s,reasons[s]))
                     else:break
                 else:
                     for ts,g in groupby(rows,key=lambda x:x[0]):
@@ -1906,14 +1948,83 @@ CREATE INDEX IF NOT EXISTS live1212_stats ON live1212(tf,strategy,tier,available
         for key,g in groups.items():
             a,r=g[0];net=key[-1];names=' / '.join(STRATEGIES915.get(x[0]['strategy'],x[0]['strategy']) for x in g)
             status={'TP':'익절','SL':'손절','timeout':'시간 종료','unfilled':'미체결','gap':'데이터 공백','ambiguous':'순서 불명'}.get(r['status'],r['status'])
-            self.e.queue(f'확정 틱 연구 검증 | {status} | {"LONG" if r["side"]==1 else "SHORT"}\nBTCUSDT · {a["tf"]}분 · {names}\n신호 {alert_time(a["s"],a["tf"])}\n'+(f'비용 반영 모의 순수익 {net:+.3%}' if net is not None else '순수익 미산정 · 학습 표본 제외' if r['status']!='unfilled' else '미체결 · 수익률 미산정')+'\n기존 봉 AI 평가와 별도 · 자동 주문 없음')
+            gap=self.db.execute('SELECT reason FROM live_gap1213 WHERE s=? AND tf=? AND strategy=? AND side=?',self.key(r)).fetchone()
+            gap_names={'session_partial':'연결 공백','volume_mismatch':'거래량 불일치','overflow':'틱 저장 한도 초과','missing':'확정봉 또는 체결 누락','tape_missing':'틱 기록 없음','trade_id_conflict':'체결 ID 충돌'}
+            extra='\n검증 제외 사유: '+gap_names.get(gap[0], 'OHLC 불일치' if gap[0].startswith('ohlc_') else gap[0])+' ('+gap[0]+')' if gap else '\n검증 제외 사유: 펀딩 관측 부족' if net is None and r['exit'] is not None else ''
+            self.e.queue(f'확정 틱 연구 검증 | {status} | {"LONG" if r["side"]==1 else "SHORT"}\nBTCUSDT · {a["tf"]}분 · {names}\n신호 {alert_time(a["s"],a["tf"])}\n'+(f'비용 반영 모의 순수익 {net:+.3%}' if net is not None else '순수익 미산정 · 학습 표본 제외' if r['status']!='unfilled' else '미체결 · 수익률 미산정')+extra+'\n기존 봉 AI 평가와 별도 · 자동 주문 없음')
         self.db.commit()
     def project(self,r):
         a=self.db.execute('SELECT * FROM live1212 WHERE s=? AND tf=? AND strategy=? AND side=?',self.key(r)).fetchone()
         if not a:return
-        a=dict(a);r['legacy_status']=r['status'];r['legacy_p']=r['p'];r['live1212']=True;r['live_p']=a['p'];r['live_n']=a['n'];r['live_created']=a['created'];r['live_expiry']=a['expiry'];r['verified_status']=a['vstatus'];r['live_status']=a['status'];r['live_net']=a['vnet'];terminal=a['vstatus'] not in ('waiting','open')
+        a=dict(a);gap=self.db.execute('SELECT reason FROM live_gap1213 WHERE s=? AND tf=? AND strategy=? AND side=?',self.key(r)).fetchone();r['gap_reason1213']=gap[0] if gap else None;r['legacy_status']=r['status'];r['legacy_p']=r['p'];r['live1212']=True;r['live_p']=a['p'];r['live_n']=a['n'];r['live_created']=a['created'];r['live_expiry']=a['expiry'];r['verified_status']=a['vstatus'];r['live_status']=a['status'];r['live_net']=a['vnet'];terminal=a['vstatus'] not in ('waiting','open')
         use_verified=terminal
         r['status']=a['vstatus'] if use_verified else a['status'];r['entry']=a['ventry'] if use_verified else a['entry'];r['exit']=a['vexit'] if use_verified else a['exit'];r['closed_at']=a['vclosed'] if use_verified else a['closed'];r['net']=a['vnet'] if terminal else None;r['live_verified']=terminal and a['vstatus'] not in ('gap','ambiguous');r['fill_at']=a['vfill'] if use_verified else a['fill_ms']
+
+
+# V12.2: read-only performance dashboard. No changes to execution or training labels.
+PERF1220_LIMIT=2000
+PERF1220_MIN=20
+
+def performance1220(e,t):
+    cache=getattr(e,'perf1220_cache',None)
+    if cache and 0<=t-cache['at']<30000:return cache
+    db=e.db;cut=t-30*86400000;paths={};groups=[]
+    def direction(r,h):
+        step=r['tf']*60000
+        # Legacy records have no actual issue timestamp: use a conservative nominal next full bar.
+        start=max(r['s']+2*step, (int(r.get('created') or 0)//step+1)*step)
+        k=(r['tf'],start,h)
+        if k not in paths:
+            if start+h*step>t-16000:paths[k]=None
+            else:
+                bars=db.execute('SELECT s,o,c FROM candles WHERE tf=? AND s>=? AND s<? ORDER BY s',(r['tf'],start,start+h*step)).fetchall()
+                paths[k]=(bars[-1]['c']/bars[0]['o']-1) if len(bars)==h and all(b['s']==start+i*step for i,b in enumerate(bars)) and bars[0]['o']>0 else None
+        x=paths[k]
+        return None if x is None else int(r['side']*x>0)
+    def fetch(sql,params=()):
+        # Fixed query templates only; chronological selection never depends on results.
+        return [dict(r) for r in db.execute('SELECT * FROM ('+sql+') WHERE s>=? AND s+tf*60000<=? ORDER BY s DESC,tf,side,strategy LIMIT ?',(*params,cut,t,PERF1220_LIMIT+1))]
+    def summary(rows):
+        truncated=len(rows)>PERF1220_LIMIT;rows=rows[:PERF1220_LIMIT];unique={};directions={}
+        for r in rows:
+            key=(r['s'],r['tf'],r['side'],r.get('lim'),r.get('tp'),r.get('sl'))
+            unique.setdefault(key,r)
+            d=(r['s'],r['tf'],r['side']);old=directions.get(d)
+            if old is None or (r.get('created') or 0)>(old.get('created') or 0):directions[d]=r
+        a=list(unique.values());wins=[r for r in a if r.get('entry') is not None and r.get('net') is not None and r.get('status') not in ('waiting','open','gap','ambiguous','unfilled','invalid_entry','funding_unknown') and (r.get('available') is None or r['available']<=t)]
+        ns=[r['net'] for r in wins];early=[v for r in directions.values() if (v:=direction(r,1)) is not None];mid=[v for r in directions.values() if (v:=direction(r,3)) is not None]
+        return dict(n=len(ns),win=avg([int(v>0) for v in ns]),tp=avg([int(r['status']=='TP') for r in wins]),net=avg(ns),early=avg(early),early_n=len(early),mid=avg(mid),mid_n=len(mid),candidates=len(a),pending=sum(r['status'] in ('waiting','open') for r in a),excluded=len(a)-len(wins)-sum(r['status'] in ('waiting','open') for r in a),truncated=truncated,duplicates=len(rows)-len(a))
+    def add(key,name,desc,sql,params=(),split=None):
+        rows=fetch(sql,params);g=dict(key=key,name=name,desc=desc,**summary(rows));g['frames']={str(tf):summary([r for r in rows if r['tf']==tf]) for tf in (1,3,5)}
+        if split:g['details']=[dict(name=label,**summary([r for r in rows if r.get(split[0])==value])) for value,label in split[1]]
+        groups.append(g)
+    try:
+        add('multi','다중 SMC · 기존 봉','가격·수급 분리',"SELECT s,tf,side,strategy,tier,lim,tp,sl,entry,status,net FROM multi915",split=('tier',[('price','가격 연구'),('flow','수급 연구')]))
+        add('live','다중 SMC · 실시간 틱','최종 검증된 틱 손익만',"SELECT s,tf,side,strategy,tier,created,lim,tp,sl,ventry entry,vstatus status,vnet net,available FROM live1212",split=('tier',[('price','가격 연구'),('flow','수급 연구')]))
+        add('full','전체 수급 연구','3분 · 기존 봉',"SELECT s,3 tf,side,'' strategy,NULL lim,tp,sl,entry,status,net FROM research903 WHERE cohort='live'")
+        for mode,name in [('partial','보조 수급 연구'),('price','보조 가격 연구')]:
+            add('aux_'+mode,name,'3분 · 기존 봉',"SELECT s,3 tf,side,mode strategy,NULL lim,tp,sl,entry,status,net FROM sample904 WHERE cohort='live' AND mode=?",(mode,))
+        add('strict','엄격 SMC','3분 · 기존 봉',"SELECT s,3 tf,side,'' strategy,NULL lim,tp,sl,entry,status,net FROM trades")
+        for policy,name in LAB940_POLICIES.items():
+            add('lab_'+policy,'전략 실험 · '+name,'V9.4 · 모의 정책',"SELECT a.s,a.tf,a.side,a.strategy,a.tier,a.asof created,a.lim,a.tp,a.sl,b.entry,b.status,b.net,b.available FROM lab940_signal a JOIN lab940_trade b USING(s,tf,strategy,side) WHERE b.policy=?",(policy,))
+        for key,name,where in [('all','V10 장기 AI · 전체','1'),('screened','V10 장기 AI · 선별','a.screened=1'),('qualified','V10 장기 AI · 검증 통과','a.qualified=1')]:
+            add('v10_'+key,name,'기준 모의 거래 · 예측 시점 기록',"SELECT a.s,a.tf,a.side,a.strategy,a.asof created,b.lim,b.tp,b.sl,b.entry,b.status,a.net,a.available FROM eval1000 a JOIN lab940_trade b USING(s,tf,strategy,side) WHERE b.policy='reference' AND "+where)
+        for key,name,where in [('reference','V11 틱 검증 · 기준',"b.policy='reference'"),('adaptive','V11 틱 검증 · 적응',"b.policy='adaptive'"),('qualified','V11 틱 검증 · 통과',"a.qualified=1 AND b.policy=a.selected")]:
+            add('v11_'+key,name,'검증된 체결 순서 · 비용 반영',"SELECT a.s,a.tf,a.side,a.strategy,a.tier,a.created,b.lim,b.tp,b.sl,b.entry,b.status,b.net,b.available FROM signal1100 a JOIN trade1100 b USING(s,tf,strategy,side) WHERE "+where)
+        for col,name in [('pp','가격 AI'),('pf','수급 AI'),('pc','종합 AI')]:
+            add('v12_'+col,'V12 '+name,'수익확률 55% 이상 선별 후보',f"SELECT a.s,a.tf,a.side,a.strategy,a.created,b.lim,b.tp,b.sl,b.entry,b.status,a.net,a.available FROM compare1200 a JOIN multi915 b USING(s,tf,strategy,side) WHERE a.{col}>=0.55")
+            g=groups[-1];r=db.execute(f"SELECT count(*) n,avg(CASE WHEN ({col}>=.55)=y THEN 1.0 ELSE 0.0 END) accuracy,avg(({col}-y)*({col}-y)) brier FROM compare1200 WHERE s>=? AND available<=? AND y IN (0,1)",(cut,t)).fetchone();g['classification']=dict(r)
+        forecasts=[]
+        for h in H930:
+            rows=db.execute("SELECT probs,y FROM forecast930 WHERE h=? AND s>=? AND s+(h+1)*60000<=? AND y IN (0,1,2) AND probs!='null' ORDER BY s DESC LIMIT 2000",(h,cut,t)).fetchall();hits=[]
+            for r in rows:
+                p=json.loads(r['probs']);
+                if isinstance(p,list) and len(p)==3 and p.count(max(p))==1:hits.append(int(p.index(max(p))==r['y']))
+            forecasts.append(dict(h=h,n=len(hits),accuracy=avg(hits)))
+        out=dict(at=t,days=30,minimum=PERF1220_MIN,limit=PERF1220_LIMIT,groups=groups,forecasts=forecasts,error='')
+    except Exception as ex:
+        out=dict(at=t,days=30,minimum=PERF1220_MIN,limit=PERF1220_LIMIT,groups=groups,forecasts=[],error=type(ex).__name__+' · '+str(ex)[:160])
+    e.perf1220_cache=out;return out
 
 
 class Engine:
@@ -2353,7 +2464,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         rows=self.rows(tf,t,350); chart_rows=self.rows(tf,t,450); overlays=chart_structure(chart_rows,tf); first=rows[0]['s'] if rows else t; chart_signals=[dict(x) for x in self.db.execute('SELECT s,side,due,entry,closed,exit,status FROM trades WHERE s>=? OR closed>=? OR status IN (\'waiting\',\'open\') ORDER BY s',(first-STEP,first))]; price=self.live.get('price') if 0<=t-self.live.get('ts',0)<15000 and self.connected else None
         if active and active['status']=='open' and price:active['unrealized']=active['side']*(price/active['entry']-1)-COST
         chart_signals += self.multi915.chart(first,tf)
-        return dict(version=VERSION,signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
+        return dict(version=VERSION,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
 
 def archive_read904(day, targets, opener=urllib.request.urlopen):
     # Official completed UTC daily trade export, not a substitute exchange or fabricated flow.
@@ -2523,43 +2634,44 @@ async def archive_gap922(e):
         await asyncio.sleep(1800)
 
 async def backup922(e):
-    # Independent confirmed-kline subscription; never feeds trade or orderbook features.
-    args=[f'kline.{tf}.{SYMBOL}' for tf in TFS]
-    async with ClientSession() as sess:
-        delay=1
-        while True:
-            if not e.execution11.writable(now()):await asyncio.sleep(10);continue
-            try:
-                async with sess.ws_connect(WS,heartbeat=20,max_msg_size=1024*1024) as ws:
-                    await ws.send_json({'op':'subscribe','args':args});ping=time.monotonic();last=now();ack=False;ack_since=None
-                    while True:
-                        if not e.execution11.writable(now()):raise ConnectionError('저장 공간 보호 중지')
-                        try:m=await asyncio.wait_for(ws.receive(),timeout=5)
-                        except asyncio.TimeoutError:m=None
-                        t=now()
-                        if m is not None:
-                            if m.type!=WSMsgType.TEXT:raise ConnectionError('가격 연결 종료')
-                            p=json.loads(m.data);last=t
-                            if p.get('op')=='subscribe':
-                                if not p.get('success'):raise ValueError('가격 구독 실패')
-                                ack=True;e.backup922=True;ack_since=ack_since or time.monotonic()
-                            topic=p.get('topic','')
-                            if ack and topic in args:
-                                tf=int(topic.split('.')[1]);step=tf*60000
-                                for x in p.get('data',[]):
-                                    if x.get('confirm') is not True:continue
-                                    a=int(x['start']);v=tuple(float(x[k]) for k in ('open','high','low','close','volume'))
-                                    if a%step==0 and a+step<=t+5000 and valid(*v):e.recovered922+=int(e.price922(tf,a,v,'ws_backup'))
-                            if ack:
-                                e.backup_last922=t;e.backup_error922=''
-                                if time.monotonic()-ack_since>=60:delay=1
-                        if time.monotonic()-ping>=20:await ws.send_json({'op':'ping'});ping=time.monotonic()
-                        if t-last>60000:raise ConnectionError('가격 연결 지연')
-            except asyncio.CancelledError:raise
-            except Exception as ex:e.backup_error922=type(ex).__name__+' · '+str(ex)[:90]
-            finally:e.backup922=False
-            e.stability111.backup_reconnects+=1;e.stability111.backup_backoff=delay
-            await asyncio.sleep(delay+random.uniform(0,delay*.15));delay=min(60,delay*2)
+    args=[f'kline.{tf}.{SYMBOL}' for tf in TFS]+[f'publicTrade.{SYMBOL}'];delay=1
+    while True:
+        if not e.execution11.writable(now()):await asyncio.sleep(10);continue
+        receiver=Receiver111(args);ack=False;ack_since=None;started_connect=time.monotonic()
+        try:
+            receiver.thread.start()
+            while True:
+                if not e.execution11.writable(now()):raise ConnectionError('저장 공간 보호 중지')
+                if receiver.overflow or receiver.done.is_set():raise ConnectionError(receiver.error or '보조 수신 종료')
+                started=time.monotonic()
+                while time.monotonic()-started<.012:
+                    item=receiver.pop()
+                    if item is None:break
+                    t,raw=item
+                    if now()-t>10000:raise ConnectionError('보조 수신 처리 지연')
+                    p=json.loads(raw)
+                    if p.get('op')=='subscribe':
+                        if not p.get('success'):raise ValueError('보조 구독 실패')
+                        ack=True;e.backup922=True;ack_since=time.monotonic();e.execution11.tape_link('backup',t,True)
+                    topic=p.get('topic','')
+                    if ack and topic==f'publicTrade.{SYMBOL}':e.execution11.tape_feed(p,t,'backup')
+                    elif ack and topic in args and topic.startswith('kline.'):
+                        tf=int(topic.split('.')[1]);step=tf*60000
+                        for x in p.get('data',[]):
+                            if x.get('confirm') is not True:continue
+                            a=int(x['start']);v=tuple(float(x[k]) for k in ('open','high','low','close','volume'))
+                            if a%step==0 and a+step<=t+5000 and valid(*v):e.recovered922+=int(e.price922(tf,a,v,'ws_backup'))
+                    if ack:e.backup_last922=t;e.backup_error922=''
+                if ack and time.monotonic()-ack_since>=60:delay=1
+                if not ack and time.monotonic()-started_connect>30:raise ConnectionError('보조 구독 응답 지연')
+                await asyncio.sleep(.01 if not receiver.q.empty() else .025)
+        except asyncio.CancelledError:raise
+        except Exception as ex:e.backup_error922=type(ex).__name__+' · '+str(ex)[:90]
+        finally:
+            receiver.stop.set();e.backup922=False;e.execution11.tape_link('backup',now(),False)
+            if receiver.thread.is_alive():await asyncio.to_thread(receiver.thread.join,17)
+        e.stability111.backup_reconnects+=1;e.stability111.backup_backoff=delay
+        await asyncio.sleep(delay+random.uniform(0,delay*.15));delay=min(60,delay*2)
 
 class Receiver111:
     """Socket owns its own event loop. The engine remains the sole live SQLite writer."""
@@ -2733,13 +2845,15 @@ PAGE=r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="
 
 .d931bar{height:7px;background:#253344;border-radius:8px;overflow:hidden;margin:5px 0}.d931bar i{display:block;height:100%;border-radius:8px}.d931card{border:1px solid #283546;border-radius:12px;padding:11px;margin:9px 0;background:#0e1723}.d931row{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}.d931muted{color:#9caec1;font-size:12px}.d931checks{display:flex;flex-wrap:wrap;gap:5px;margin:7px 0}.d931chip{font-size:11px;padding:3px 6px;border:1px solid #283546;border-radius:5px}.d931warn{color:#efbf70}.d931num{font-size:25px;font-weight:750}.d931side{min-width:0}.d931strength{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}.d931strength>div{border:1px solid #283546;border-radius:6px;padding:6px 3px;text-align:center;font-size:11px}.d931head{margin:12px 0 5px;font-weight:700}.d931card details{margin:5px 0}.d931card summary{font-size:13px}
 #tv112{width:100%;height:clamp(340px,49dvh,640px);position:relative;overflow:hidden;background:#0b111b}#tv112 canvas{height:auto;touch-action:auto}#chart.full #tv112{height:calc(100dvh - 155px)}#tvStatus112{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:var(--mut);padding-top:4px}.tv-credit{font-size:10px;color:#91a0b6;text-decoration:none}
+
+.perfcontrols1220{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.perfcontrols1220 select{width:100%;min-width:0}.perfcard1220{border:1px solid var(--border);background:#0e1723;border-radius:12px;margin:9px 0;padding:12px}.perfcard1220 h3{font-size:14px;margin:0;line-height:1.4}.perfgrid1220{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:10px 0}.perfgrid1220>div{background:#152131;border-radius:8px;padding:9px 6px;min-width:0}.perfgrid1220 small{display:block;font-size:11px;white-space:normal}.perfgrid1220 b{display:block;font-size:clamp(16px,4.7vw,22px);font-variant-numeric:tabular-nums;margin:3px 0;color:var(--fg)}.perfgrid1220 .low1220{color:var(--mut)}.perfsub1220{font-size:11px;color:var(--mut);line-height:1.7}.perfcard1220 details{margin-top:7px}.perfcard1220 details .perfgrid1220 b{font-size:16px}.perfpanel1220 #perfAt1220{font-size:11px}#perfDiagnostics1220>article{margin:9px 0;padding:10px}#perfDiagnostics1220>summary{font-weight:600}.perfgroup1220{font-size:12px;color:var(--mut);margin:16px 0 6px}.perfSig1220{margin-top:8px;border-top:1px solid var(--border);padding-top:7px;font-size:11px;color:var(--mut)}
 </style><script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script></head><body><main><header><span class="logo" aria-hidden="true">◈</span><h1>SmartMoney <b>SMC</b></h1><span class="right pill" id="conn">연결 중</span></header>
 <section id="page-chart" class="page"><div class="instrument"><span class="coin">₿</span><b>BTC</b><span class="muted">· Bybit 무기한</span><span class="right" id="funding">펀딩 —</span></div><div class="priceRow"><span id="price">—</span><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><div class="ohlcs" id="ohlcs"></div><article id="chart"><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div class="toolrow"><label><input id="structure" type="checkbox" checked>SMC</label><label><input id="signals" type="checkbox" checked>신호</label><label><input id="history" type="checkbox">종료</label><label><input id="whales" type="checkbox">🐋 대량</label><label><input id="walls12" type="checkbox">💧 호가벽</label><div class="zoom"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신</button></div></div><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvStatus112">차트 로딩 중</div><a class="tv-credit" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charting by TradingView</a><small class="charthelp" id="ohlc">드래그 · 핀치 확대 · 확정봉 기반 · R: 연구 신호</small><small class="charthelp">🐋 검증된 대량 체결 합계(BTC) · 주체 식별 불가</small></article><article><div class="titlebar"><h2>🎯 최근 신호</h2><button class="linkbtn" data-go="signals">전체 보기 ›</button></div><div id="latestSignal"></div></article><article><div class="titlebar"><h2>📊 실시간 상태</h2><span id="modebadge" class="pill">—</span></div><div id="summary" class="summary" style="margin-top:12px"></div><div id="homeReady"></div><div id="compHome" class="statusline"></div><div id="marketHome930" class="statusline"></div><button class="linkbtn" data-go="scan">상세 진단 ›</button></article></section>
 <section id="page-signals" class="page" hidden><h2>🔥 연구 신호</h2><small>모의매매 전용 · 전체 엔진 · KST 봉 마감 기준</small><div class="compsel" style="margin:10px 0"><select id="signalSource1211" aria-label="신호 엔진"><option value="all">모든 연구 엔진</option><option value="multi">다중 SMC 연구</option><option value="full">전체 수급 연구</option><option value="aux">보조 연구</option><option value="strict">엄격 SMC 연구</option><option value="v10">V10 독립 검증</option><option value="v11">V11 독립 검증</option></select></div><div class="filters" id="filters"><button data-filter="all" aria-pressed="true">전체</button><button data-filter="open">진행</button><button data-filter="waiting">대기</button><button data-filter="closed">종료</button></div><small id="signalCount1211"></small><div id="signalList"></div><article><h2>엄격 SMC 모의 포지션</h2><div id="position"></div><details><summary>엄격 SMC 거래 이력</summary><div class="scroll"><table><thead><tr><th>시각</th><th>방향</th><th>AI TP</th><th>상태</th><th>순수익</th></tr></thead><tbody id="trades"></tbody></table></div></details></article></section>
-<section id="page-scan" class="page" hidden><h2>🔎 SMC 스캔</h2><article><div class="titlebar"><h2>🧠 AI 시장 판단</h2><span class="tag">독립 연구</span></div><div class="compsel"><select id="marketTf930" aria-label="분석 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="marketTier930" aria-label="국면 경쟁 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="diag931"></div><details open><summary>🐋 V12 실제 수급 · AI 비교</summary><div id="flow1200"></div></details><details open><summary>👑 V11 체결 순서 · 독립 검증</summary><div id="v1100"></div></details><details><summary>🧠 V10 장기 학습 · 검증 센터</summary><div id="v1000"></div></details><details open><summary>🧪 V9.4.0 전략 개선 실험실</summary><div id="lab940"></div></details><details><summary>📋 기존 시장·수급 상세</summary><div id="market930"></div></details><details><summary>국면별 전략 경쟁</summary><div id="rank930"></div></details><details><summary>신호 등급 성적</summary><div id="grades930"></div></details></article><article><h2>🔮 5·15·30분 방향 연구</h2><div id="forecast930"></div><details><summary>💧 유동성 첫 도달 연구 (30분)</summary><div id="route930"></div></details><small>1분 확정봉 기반 · ±0.05% 중립 · 수익 확률 아님 · 유사 사례 20개 이상에서만 표시 · 실제 예측 검증 전 연구용</small></article><article><div class="titlebar"><h2>🏆 AI 전략 경쟁</h2><span class="tag">모의 검증</span></div><div class="compsel"><select id="compTf" aria-label="경쟁 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="compTier" aria-label="연구 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="compBoard"></div><details><summary>신규 신호 우선순위 검증</summary><div id="compCohorts"></div></details><small>신호는 차단하지 않음 · 선두는 최근 30일, 종료 40건 및 5일 이상, 평균 순수익과 일별 보수 점수가 모두 양수일 때만 선정 · 모의 결과</small></article><article><h2>시간봉 준비 상태</h2><div id="scanReady"></div><div id="scanStatus"></div></article><article><details><summary>SMC 판단 순서</summary><div id="steps"></div></details><details><summary>실시간 SMC 진단</summary><div id="research903"></div></details><details><summary>보조 AI · 수집 품질</summary><div id="research904"></div></details><details><summary>다중 전략 성적표</summary><div id="multi915"></div></details><details><summary>엄격 AI 독립 검증</summary><div id="ai"></div></details><details><summary>데이터 수집</summary><div id="data"></div></details><details><summary>신호 차단 통계</summary><div id="blocks"></div></details><small>스마트머니 의도는 공개 데이터로 확인할 수 없음 · 관측 기반 후보</small></article></section>
+<section id="page-scan" class="page" hidden><div class="titlebar"><h2>연구 성과</h2><span class="tag">최근 30일</span></div><article class="perfpanel1220"><div class="titlebar"><h2>엔진별 성적표</h2><span class="muted" id="perfAt1220">대기</span></div><div class="perfcontrols1220"><select id="perfTf1220" aria-label="성과 시간봉"><option value="all">전체 시간봉</option><option value="1">1분봉</option><option value="3">3분봉</option><option value="5">5분봉</option></select><select id="perfGroup1220" aria-label="연구 엔진"><option value="main">주요 연구</option><option value="all">모든 엔진</option><option value="lab">전략 실험</option><option value="validation">독립 검증</option><option value="ai">AI 비교</option></select></div><div id="perfBoard1220"></div><details><summary>성과 계산 기준</summary><p class="muted">승률은 비용 반영 순수익 양수 / 유효 종료 체결. TP율과 다릅니다. 방향은 신호 마감 뒤 한 봉을 건너뛴 다음 전체 봉 시가(실제 등록 시각이 더 늦으면 그 이후 첫 전체 봉) 대비 1봉·3봉 종가의 방향 일치율입니다. 보합은 미적중, 미체결도 방향 평가 가능, 공백·미완료 봉 제외. 등록 시각 없는 기존 기록은 봉 기준 근사. 같은 시간·방향의 방향 표본 및 동일 매매 계획은 중복 제거. 엔진끼리 표본이 겹치므로 합산하지 않습니다. 최근 30일, 엔진당 최신 최대 2,000후보. 20건 미만은 잠정 표본입니다.</p></details></article><article><h2>시장 방향 AI</h2><div id="perfForecast1220"></div><small>기존 5·15·30분 상승·중립·하락 분류의 과거 사전 예측 적중률. 매매 승률과 별개.</small></article><article><details id="perfDiagnostics1220"><summary>상세 분석 · 데이터 상태 · 기존 성적표</summary><article><div class="titlebar"><h2>🧠 AI 시장 판단</h2><span class="tag">독립 연구</span></div><div class="compsel"><select id="marketTf930" aria-label="분석 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="marketTier930" aria-label="국면 경쟁 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="diag931"></div><details><summary>🐋 V12 실제 수급 · AI 비교</summary><div id="flow1200"></div></details><details><summary>👑 V11 체결 순서 · 독립 검증</summary><div id="v1100"></div></details><details><summary>🧠 V10 장기 학습 · 검증 센터</summary><div id="v1000"></div></details><details><summary>🧪 V9.4.0 전략 개선 실험실</summary><div id="lab940"></div></details><details><summary>📋 기존 시장·수급 상세</summary><div id="market930"></div></details><details><summary>국면별 전략 경쟁</summary><div id="rank930"></div></details><details><summary>신호 등급 성적</summary><div id="grades930"></div></details></article><article><h2>🔮 5·15·30분 방향 연구</h2><div id="forecast930"></div><details><summary>💧 유동성 첫 도달 연구 (30분)</summary><div id="route930"></div></details><small>1분 확정봉 기반 · ±0.05% 중립 · 수익 확률 아님 · 유사 사례 20개 이상에서만 표시 · 실제 예측 검증 전 연구용</small></article><article><div class="titlebar"><h2>🏆 AI 전략 경쟁</h2><span class="tag">모의 검증</span></div><div class="compsel"><select id="compTf" aria-label="경쟁 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="compTier" aria-label="연구 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="compBoard"></div><details><summary>신규 신호 우선순위 검증</summary><div id="compCohorts"></div></details><small>신호는 차단하지 않음 · 선두는 최근 30일, 종료 40건 및 5일 이상, 평균 순수익과 일별 보수 점수가 모두 양수일 때만 선정 · 모의 결과</small></article><article><h2>시간봉 준비 상태</h2><div id="scanReady"></div><div id="scanStatus"></div></article><article><details><summary>SMC 판단 순서</summary><div id="steps"></div></details><details><summary>실시간 SMC 진단</summary><div id="research903"></div></details><details><summary>보조 AI · 수집 품질</summary><div id="research904"></div></details><details><summary>다중 전략 성적표</summary><div id="multi915"></div></details><details><summary>엄격 AI 독립 검증</summary><div id="ai"></div></details><details><summary>데이터 수집</summary><div id="data"></div></details><details><summary>신호 차단 통계</summary><div id="blocks"></div></details><small>스마트머니 의도는 공개 데이터로 확인할 수 없음 · 관측 기반 후보</small></article></details></article></section>
 <section id="page-alerts" class="page" hidden><h2>🔔 알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>🧪 복사 버튼 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
 <section id="page-menu" class="page" hidden><h2>☰ 설정</h2><article><h2>🔔 다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></section>
-</main><nav class="nav" aria-label="메인 메뉴"><button data-go="chart" aria-selected="true"><span>▥</span>차트</button><button data-go="signals" aria-selected="false"><span>🔥</span>시그널</button><button data-go="scan" aria-selected="false"><span>⌕</span>스캔</button><button data-go="alerts" aria-selected="false"><span>🔔</span>알림</button><button data-go="menu" aria-selected="false"><span>☰</span>메뉴</button></nav><script>
+</main><nav class="nav" aria-label="메인 메뉴"><button data-go="chart" aria-selected="true"><span>▥</span>차트</button><button data-go="signals" aria-selected="false"><span>🔥</span>시그널</button><button data-go="scan" aria-selected="false"><span>⌕</span>성과</button><button data-go="alerts" aria-selected="false"><span>🔔</span>알림</button><button data-go="menu" aria-selected="false"><span>☰</span>메뉴</button></nav><script>
 const $=id=>document.getElementById(id),num=(v,n=2)=>v==null?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n}),pct=v=>v==null?'—':num(v*100,2)+'%',esc=v=>String(v??'—').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])),kv=(a,b)=>'<div class="kv"><span>'+esc(a)+'</span><span>'+esc(b)+'</span></div>',date=v=>new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 let state=null,n=60,offset=0,loading=false,points=new Map(),lastX=null,lastDist=null;
 function drawLegacy112(){
@@ -2773,7 +2887,7 @@ function drawLegacy112(){
 function render904(s){let z=s.research904||{}, el=$('research904');if(!el)return;let out=kv('공식 과거 체결',z.archive||'대기');if(z.archive_replay)out+=kv('CSV 과거 독립 재생 후보 / 종료',z.archive_replay.candidates+' / '+z.archive_replay.settled+' · '+pct(z.archive_replay.net));for(let m of z.models||[]){out+=kv(m.mode==='partial'?'부분 수급 연구 (2/4)':'가격 구조 연구',m.train+'회 학습');for(let d of m.obs||[])out+=kv((d.side===1?'LONG':'SHORT')+' · '+d.reason,(d.p==null?'—':pct(d.p))+(m.mode==='partial'&&d.flow_coverage!=null?' · '+d.flow_coverage+'/4봉':''));for(let r of m.stats||[])out+=kv(r.cohort+' 후보 / 종료',r.candidates+' / '+r.settled+' · '+pct(r.net));}for(let q of z.reasons||[])out+=kv('체결 '+q[0],q[1]+'봉');for(let q of (z.quality||[]).slice(0,8))out+=kv(date(q.s)+' · '+q.reason,q.error_ratio==null?'—':(q.error_ratio*100).toFixed(3)+'% · '+q.observed.toFixed(3)+'/'+q.expected.toFixed(3)+' BTC · '+q.book_reason);for(let r of (z.recent||[]).slice(0,8))out+=kv(date(r.s)+' '+r.mode+' '+(r.side===1?'LONG':'SHORT'),r.status+' · '+pct(r.net));el.innerHTML=out;}
 function render915(s){let z=s.multi915||{},el=$('multi915');if(!el)return;let mode=$('mode915');if(!mode.dataset.dirty)mode.value=z.mode||'active';el.innerHTML=kv('최근 24시간 연구 후보',z.day)+kv('수급 / 가격 기준 점수',z.threshold+' / '+z.price_threshold)+kv('모의 대기 / 진행',(z.active||[]).filter(q=>q.status==='waiting').length+' / '+(z.active||[]).filter(q=>q.status==='open').length)+kv('상태',z.error||Object.entries(z.detail||{}).map(([k,v])=>k+'분: '+v).join(' / '))+(z.stats||[]).map(r=>kv(r.tf+'분 '+z.strategies[r.strategy]+' · '+r.tier,r.settled+'/'+r.candidates+' · TP '+pct(r.tp_rate)+' · 순수익 '+pct(r.net)+' · Brier '+num(r.brier,4))).join('')+(z.recent||[]).slice(0,12).map(r=>kv(date(r.s)+' '+r.tf+'분 '+(r.side===1?'LONG':'SHORT')+' · '+z.strategies[r.strategy],r.status+' · '+r.score+'점 · '+num(r.lim)+' / '+num(r.tp)+' / '+num(r.sl)+' · '+pct(r.net))).join('');}
 $('mode915').onchange=()=>{$('mode915').dataset.dirty='1'};$('save915').onclick=async()=>{let pw=prompt('관리자 비밀번호');if(pw===null)return;try{let r=await fetch('/api/mode915',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Basic '+btoa(unescape(encodeURIComponent('admin:'+pw)))},body:JSON.stringify({mode:$('mode915').value})});if(!r.ok)throw Error();delete $('mode915').dataset.dirty;refresh()}catch(e){alert('설정 저장 실패')}};
-function render(s){state=s;render1200(s);render111(s);render1100(s);render1000(s);render940(s);render915(s);render904(s);$('version').textContent=s.version+' · 독립 SMC 연구';$('conn').textContent=s.connected?'● 연결':'연결 대기';$('conn').className=s.connected?'pos':'neg';$('price').textContent=num(s.price);let d=s.detail||{},m=s.metrics||{},a=s.active;let flow=d.cvd==null?'—':pct(d.cvd)+' / 대량 '+pct(d.large)+' / 호가 '+pct(d.book);let z=s.research903||{},obs=z.obs||[];$('research903').innerHTML=kv('확정 가격봉',z.price_n+' / 40 이상')+kv('최근 정상 체결봉',z.flow_n+' / 4')+kv('최근 정상 호가봉',z.book_n+' / 4')+kv('최근 분석',z.last_scan==null?'대기':date(z.last_scan))+kv('연구 AI 학습',z.train+'회')+kv('과거 검증 체결봉 보유',z.legacy_total)+kv('과거 검증 체결봉 복구 (이번 시작)',z.imported)+kv('확정봉 합성 (이번 시작)',z.aggregated)+kv('REST 다음 요청 가능',z.rest_retry>Date.now()?date(z.rest_retry):'가능')+kv('복구 오류',z.error||'없음')+obs.map(q=>kv(q.side===1?'LONG 점수':'SHORT 점수',q.score==null?q.reason:q.score+' / '+q.known+' 관측 ('+q.total+' 전체)')+kv('스윕 / 구조', (q.sweep?date(q.sweep):'없음')+' / '+(q.broken?'확인':'대기'))+kv('흡수 / 수급 동의', (q.absorption==null?'미측정':q.absorption?'확인':'미충족')+' / '+(q.aligned??'—')+'개')+kv('CVD / 대량 / 호가',pct(q.cvd)+' / '+pct(q.large)+' / '+pct(q.book))+kv('목표 / 무효화',num(q.tp)+' / '+num(q.sl))+kv('연구 AI TP 추정',pct(q.p))+kv('연구 상태',q.reason)).join('')+(z.stats||[]).map(q=>kv(q.cohort==='historical'?'과거 연구 (학습용)':'실시간 연구 (비교용)',q.settled+' / '+q.candidates+' 종료 · TP '+pct(q.tp)+' · 순수익 '+pct(q.net))+kv('Brier 연구 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))).join('');$('steps').innerHTML=kv('1 매집·분산/흡수',obs.map(q=>(q.side===1?'L ':'S ')+(q.absorption==null?'미측정':q.absorption?'후보 확인':'미충족')).join(' / '))+kv('2 유동성 스윕',obs.map(q=>(q.side===1?'L ':'S ')+(q.sweep?date(q.sweep):'대기')).join(' / '))+kv('3 구조 돌파',obs.map(q=>(q.side===1?'L ':'S ')+(q.broken?'확인':'대기')).join(' / '))+kv('4 실제 수급',z.flow_n+' / 4 정상 체결봉')+kv('5 AI 판단',a?pct(a.p):'엄격 후보 대기 · 연구 '+z.train+'회')+kv('6 모의 진입',a?a.status:'대기')+kv('7 유동성 TP / SL',a?num(a.tp)+' / '+num(a.sl):'방향별 목표는 진단 카드')+kv('8 정식 후보 학습',s.train+'회')+kv('현재 상태',s.reason);$('ai').innerHTML=kv('온라인 학습',s.train+'회')+kv('최근 검증',m.n+' / 40')+kv('Brier AI / 기준',num(m.brier,4)+' / '+num(m.baseline,4))+kv('TP 도달률',pct(m.tp_rate))+kv('평균 순수익',pct(m.avg_net))+kv('AI 승인 비교',m.approved_n+'회 / '+pct(m.approved_net))+kv('검증 상태',m.ready?'기준 충족':'검증 중');$('position').innerHTML=a?kv('방향',a.side===1?'LONG':'SHORT')+kv('상태',a.status)+kv('AI TP 추정',pct(a.p))+kv('진입',num(a.entry))+kv('TP',num(a.tp))+kv('SL',num(a.sl))+kv('현재 순수익',pct(a.unrealized)):kv('진행 중','없음');$('data').innerHTML=Object.entries(s.frames).map(([k,v])=>kv(k+'분 연속봉',v.n+' / '+(v.structure?.trend===1?'상승':v.structure?.trend===-1?'하락':'혼조/대기'))).join('')+kv('이전 확정 가격봉 복구',s.imported_prices+'개'+(s.import_error?' · '+s.import_error:''))+kv('정상 실제 체결봉',s.flow_count)+kv('정상 호가봉',s.book_count)+kv('REST',s.rest_error||'오류 없음')+kv('WS',s.error||'오류 없음')+kv('텔레그램',s.telegram?'활성':'비활성')+kv('알림 전송',JSON.stringify(s.notifications))+kv('볼륨',s.storage?'마운트 확인':'확인 필요');$('blocks').innerHTML=s.blocks.map(x=>kv(x[0],x[1])).join('')||'대기';$('trades').innerHTML=s.history.map(t=>'<tr>'+[date(t.s),t.side===1?'LONG':'SHORT',pct(t.p),t.status,pct(t.net)].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('');render916(s);render920(s);render930(s);draw()}
+function render(s){state=s;render1220(s);render1200(s);render111(s);render1100(s);render1000(s);render940(s);render915(s);render904(s);$('version').textContent=s.version+' · 독립 SMC 연구';$('conn').textContent=s.connected?'● 연결':'연결 대기';$('conn').className=s.connected?'pos':'neg';$('price').textContent=num(s.price);let d=s.detail||{},m=s.metrics||{},a=s.active;let flow=d.cvd==null?'—':pct(d.cvd)+' / 대량 '+pct(d.large)+' / 호가 '+pct(d.book);let z=s.research903||{},obs=z.obs||[];$('research903').innerHTML=kv('확정 가격봉',z.price_n+' / 40 이상')+kv('최근 정상 체결봉',z.flow_n+' / 4')+kv('최근 정상 호가봉',z.book_n+' / 4')+kv('최근 분석',z.last_scan==null?'대기':date(z.last_scan))+kv('연구 AI 학습',z.train+'회')+kv('과거 검증 체결봉 보유',z.legacy_total)+kv('과거 검증 체결봉 복구 (이번 시작)',z.imported)+kv('확정봉 합성 (이번 시작)',z.aggregated)+kv('REST 다음 요청 가능',z.rest_retry>Date.now()?date(z.rest_retry):'가능')+kv('복구 오류',z.error||'없음')+obs.map(q=>kv(q.side===1?'LONG 점수':'SHORT 점수',q.score==null?q.reason:q.score+' / '+q.known+' 관측 ('+q.total+' 전체)')+kv('스윕 / 구조', (q.sweep?date(q.sweep):'없음')+' / '+(q.broken?'확인':'대기'))+kv('흡수 / 수급 동의', (q.absorption==null?'미측정':q.absorption?'확인':'미충족')+' / '+(q.aligned??'—')+'개')+kv('CVD / 대량 / 호가',pct(q.cvd)+' / '+pct(q.large)+' / '+pct(q.book))+kv('목표 / 무효화',num(q.tp)+' / '+num(q.sl))+kv('연구 AI TP 추정',pct(q.p))+kv('연구 상태',q.reason)).join('')+(z.stats||[]).map(q=>kv(q.cohort==='historical'?'과거 연구 (학습용)':'실시간 연구 (비교용)',q.settled+' / '+q.candidates+' 종료 · TP '+pct(q.tp)+' · 순수익 '+pct(q.net))+kv('Brier 연구 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))).join('');$('steps').innerHTML=kv('1 매집·분산/흡수',obs.map(q=>(q.side===1?'L ':'S ')+(q.absorption==null?'미측정':q.absorption?'후보 확인':'미충족')).join(' / '))+kv('2 유동성 스윕',obs.map(q=>(q.side===1?'L ':'S ')+(q.sweep?date(q.sweep):'대기')).join(' / '))+kv('3 구조 돌파',obs.map(q=>(q.side===1?'L ':'S ')+(q.broken?'확인':'대기')).join(' / '))+kv('4 실제 수급',z.flow_n+' / 4 정상 체결봉')+kv('5 AI 판단',a?pct(a.p):'엄격 후보 대기 · 연구 '+z.train+'회')+kv('6 모의 진입',a?a.status:'대기')+kv('7 유동성 TP / SL',a?num(a.tp)+' / '+num(a.sl):'방향별 목표는 진단 카드')+kv('8 정식 후보 학습',s.train+'회')+kv('현재 상태',s.reason);$('ai').innerHTML=kv('온라인 학습',s.train+'회')+kv('최근 검증',m.n+' / 40')+kv('Brier AI / 기준',num(m.brier,4)+' / '+num(m.baseline,4))+kv('TP 도달률',pct(m.tp_rate))+kv('평균 순수익',pct(m.avg_net))+kv('AI 승인 비교',m.approved_n+'회 / '+pct(m.approved_net))+kv('검증 상태',m.ready?'기준 충족':'검증 중');$('position').innerHTML=a?kv('방향',a.side===1?'LONG':'SHORT')+kv('상태',a.status)+kv('AI TP 추정',pct(a.p))+kv('진입',num(a.entry))+kv('TP',num(a.tp))+kv('SL',num(a.sl))+kv('현재 순수익',pct(a.unrealized)):kv('진행 중','없음');$('data').innerHTML=Object.entries(s.frames).map(([k,v])=>kv(k+'분 연속봉',v.n+' / '+(v.structure?.trend===1?'상승':v.structure?.trend===-1?'하락':'혼조/대기'))).join('')+kv('이전 확정 가격봉 복구',s.imported_prices+'개'+(s.import_error?' · '+s.import_error:''))+kv('정상 실제 체결봉',s.flow_count)+kv('정상 호가봉',s.book_count)+kv('REST',s.rest_error||'오류 없음')+kv('WS',s.error||'오류 없음')+kv('텔레그램',s.telegram?'활성':'비활성')+kv('알림 전송',JSON.stringify(s.notifications))+kv('볼륨',s.storage?'마운트 확인':'확인 필요');$('blocks').innerHTML=s.blocks.map(x=>kv(x[0],x[1])).join('')||'대기';$('trades').innerHTML=s.history.map(t=>'<tr>'+[date(t.s),t.side===1?'LONG':'SHORT',pct(t.p),t.status,pct(t.net)].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('');render916(s);render920(s);render930(s);draw()}
 // TradingView Lightweight Charts v5 adapter. Existing canvas remains an offline fallback.
 const tv112={chart:null,series:null,volume:null,markers:null,primitive:null,tf:null,rows:new Map(),history:[],current:[],rangeLoading:false,done:false,lines:[],lineKey:'',dataKey:'',generation:0,restore:null,hover:false,disabled:false,markKey:'',prevVol:[]};
 const tvColor=s=>s===1?'#27d9b6':'#ff667c';
@@ -2834,14 +2948,22 @@ document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>go916(e.dataset.
 document.querySelectorAll('[data-tf]').forEach(e=>e.onclick=()=>{$('tf').value=e.dataset.tf;document.querySelectorAll('[data-tf]').forEach(b=>b.setAttribute('aria-pressed',String(b===e)));$('tf').dispatchEvent(new Event('change'))});
 const sources1211={multi:'다중 SMC 연구',full:'전체 수급 연구',aux:'보조 연구',strict:'엄격 SMC 연구',v10:'V10 독립 검증',v11:'V11 독립 검증'};
 const time1211=v=>{if(v==null)return '—';const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(v)).map(x=>[x.type,x.value]));return p.month+'/'+p.day+' '+p.hour+':'+p.minute};
+
+let perfKey1220='';
+function perfCell1220(label,v,n,min=20){return '<div><small>'+esc(label)+'</small><b class="'+(n<min?'low1220':'')+'">'+(v==null?'—':(100*v).toFixed(1)+'%')+'</b><small>'+esc(n)+'건'+(n<min?' · 잠정':'')+'</small></div>'}
+function perfGrid1220(a,min){return '<div class="perfgrid1220">'+perfCell1220('순수익 승률',a.win,a.n,min)+perfCell1220('초반 · 1봉',a.early,a.early_n,min)+perfCell1220('중반 · 3봉',a.mid,a.mid_n,min)+'</div>'}
+function render1220(s){let p=s.performance1220||{},el=$('perfBoard1220'),tf=$('perfTf1220').value,kind=$('perfGroup1220').value,min=p.minimum||20,key=[p.at,tf,kind].join(':');if(perfKey1220===key)return;perfKey1220=key;let open=new Set([...el.querySelectorAll('details[open][data-perf]')].map(x=>x.dataset.perf));let main=['multi','live','full','aux_partial','aux_price','strict'];let groups=(p.groups||[]).filter(g=>kind==='all'||(kind==='main'&&main.includes(g.key))||(kind==='lab'&&g.key.startsWith('lab_'))||(kind==='validation'&&/^v1[01]_/.test(g.key))||(kind==='ai'&&g.key.startsWith('v12_')));$('perfAt1220').textContent=p.at?'30초 갱신':'대기';el.innerHTML=groups.map(g=>{let a=tf==='all'?g:g.frames?.[tf];if(!a)return '';let detail=(tf==='all'?(g.details||[]):[]).map(d=>'<div class="perfsub1220">'+esc(d.name)+'</div>'+perfGrid1220(d,min)).join('');let cls=g.classification&&tf==='all'?'<div class="perfsub1220">전체 수익 분류 적중률 '+pct(g.classification.accuracy)+' · '+g.classification.n+'건 · Brier '+num(g.classification.brier,4)+'</div>':'';return '<div class="perfcard1220"><h3>'+esc(g.name)+'</h3><div class="perfsub1220">'+esc(g.desc)+'</div>'+perfGrid1220(a,min)+'<div class="perfsub1220">평균 순수익 '+pct(a.net)+' · TP '+pct(a.tp)+' · 대기 '+a.pending+' / 제외 '+a.excluded+(a.truncated?' · 최근 표본 제한':'')+'</div>'+ (detail?'<details data-perf="'+esc(g.key)+'"><summary>가격·수급 분리</summary>'+detail+'</details>':'')+cls+'</div>'}).join('')+(p.error?'<div class="perfsub1220">성과 계산 오류: '+esc(p.error)+'</div>':'')||'<div class="empty">성과 데이터 대기</div>';for(let d of el.querySelectorAll('details[data-perf]'))d.open=open.has(d.dataset.perf);$('perfForecast1220').innerHTML='<div class="perfgrid1220">'+(p.forecasts||[]).map(a=>perfCell1220(a.h+'분 방향',a.accuracy,a.n,min)).join('')+'</div>'}
+$('perfTf1220').onchange=$('perfGroup1220').onchange=()=>{if(state)render1220(state)};
+function signalPerf1220(r){let k=r.source==='multi'?(r.live1212?'live':'multi'):r.source==='aux'?'aux_'+r.mode:r.source==='v10'?'v10_qualified':r.source==='v11'?'v11_qualified':r.source;let g=state?.performance1220?.groups?.find(x=>x.key===k),a=g?.frames?.[r.tf];if(!a)return '';let f=(v,n)=>v==null?'—':pct(v)+' ('+n+'건)';return '<div class="perfSig1220">엔진 과거 성과 · '+r.tf+'분 전체 전략<br>승률 '+f(a.win,a.n)+' · 초반 '+f(a.early,a.early_n)+' · 중반 '+f(a.mid,a.mid_n)+'</div>'}
+
 function signal916(r,z){
  let col=r.side===1?'pos':'neg',label=sources1211[r.source]||'연구',tier=({flow:'수급 연구',price:'가격 연구',partial:'부분 수급'})[r.tier]||'', members=r.members||[r];
  let title=members.map(q=>z.strategies?.[q.strategy]||q.kind|| (q.source==='aux'?tier:label)).filter((v,i,a)=>a.indexOf(v)===i).join(' / ');
  let detail=members.map(q=>{let info=[];if(q.score!=null)info.push('점수 '+q.score+'/100');info.push((q.live1212?'기존 봉 AI TP':q.prob_kind==='profit'?'수익 확률':'AI TP')+' '+pct(q.p));if(q.live1212)info.push('실시간 TP 통계 '+(q.live_p==null?'표본 부족':pct(q.live_p))+' ('+q.live_n+'회)');if(q.grade)info.push(q.grade+'등급');if(q.competition_tag)info.push(({leader:'우선',challenger:'경쟁',research:'탐색'})[q.competition_tag]||q.competition_tag);return (members.length>1?(z.strategies?.[q.strategy]||label)+' · ':'')+info.join(' · ')}).map(x=>esc(x)).join('<br>');
  let entryLabel=r.entry!=null?'모의 체결가':r.entry_kind==='next_open'?'기준가':'지정가',entry=r.entry??(r.entry_kind==='next_open'?r.ref:r.lim);
- let moves=r.plan1212,moveText=moves?'목표 '+(moves.tp_move>=0?'+':'')+pct(moves.tp_move)+' · 손절 '+(moves.sl_move>=0?'+':'')+pct(moves.sl_move)+' (비용 전)':'';let liveText=r.live1212?'실시간 '+(r.live_verified?'틱 검증 완료':r.verified_status==='gap'||r.verified_status==='ambiguous'?'검증 제외':'잠정 관측 · 틱 검증 대기')+' · 기존 봉 평가: '+statusText(r.legacy_status)+(r.fill_at?' · 체결 '+time1211(r.fill_at):''):'';
+ let moves=r.plan1212,moveText=moves?'목표 '+(moves.tp_move>=0?'+':'')+pct(moves.tp_move)+' · 손절 '+(moves.sl_move>=0?'+':'')+pct(moves.sl_move)+' (비용 전)':'';let liveText=r.live1212?'실시간 '+(r.live_verified?'틱 검증 완료':r.verified_status==='gap'||r.verified_status==='ambiguous'?'검증 제외':'잠정 관측 · 틱 검증 대기')+' · 기존 봉 평가: '+statusText(r.legacy_status)+(r.fill_at?' · 체결 '+time1211(r.fill_at):'')+(r.gap_reason1213?' · 제외 사유 '+r.gap_reason1213:''):'';
  let status=({ambiguous:'체결 순서 불명',AI_EXIT:'AI 종료',defense:'방어 종료',funding_unknown:'펀딩 미확인'})[r.status]||statusText(r.status);
- return '<div class="signal"><div class="sighead"><strong class="'+col+'">'+(r.side===1?'▲ LONG':'▼ SHORT')+'</strong><span class="tag">'+esc(r.tf)+'분</span><span class="tag">'+esc(status)+'</span><span class="right muted">'+esc(time1211(r.signal_close))+'</span></div><div style="margin-top:6px"><strong>'+esc(label)+'</strong>'+(title!==label?' · '+esc(title):'')+(tier&&title!==tier?' <span class="muted">· '+esc(tier)+'</span>':'')+'</div><div class="sigprices"><div><small>'+entryLabel+'</small><b>'+num(entry)+'</b></div><div><small>TP</small><b class="pos">'+num(r.tp)+'</b></div><div><small>'+(r.source==='v11'?'현재 SL':'SL')+'</small><b class="neg">'+num(r.sl)+'</b></div></div><div class="sigfoot">'+esc(moveText)+'</div><div class="sigfoot">'+detail+(r.net!=null?' · 순수익 '+esc(pct(r.net)):'')+(r.projected?' · 측정폭 목표':'')+'</div><div class="sigfoot">신호 봉 마감 KST'+(r.live1212?' · 신호 등록 이후 틱 모의평가':r.entry_kind==='next_open'?' · 다음 전체 봉 시가 모의평가':' · 기존 지정가 봉 평가')+(r.ref_reconstructed&&r.entry==null?' · 기준가: 저장 확정봉 종가':'')+(r.closed_at!=null?' · 종료 '+esc(time1211(r.closed_at)):'')+(r.exit!=null?' · 종료가 '+num(r.exit):'')+(r.selected?' · '+esc(r.selected):'')+(r.entry!=null&&r.entry_kind==='next_open'&&r.ref!=null?' · 기준가 '+num(r.ref):'')+'</div>'+(liveText?'<div class="sigfoot">'+esc(liveText)+'</div>':'')+'</div>';
+ return '<div class="signal"><div class="sighead"><strong class="'+col+'">'+(r.side===1?'▲ LONG':'▼ SHORT')+'</strong><span class="tag">'+esc(r.tf)+'분</span><span class="tag">'+esc(status)+'</span><span class="right muted">'+esc(time1211(r.signal_close))+'</span></div><div style="margin-top:6px"><strong>'+esc(label)+'</strong>'+(title!==label?' · '+esc(title):'')+(tier&&title!==tier?' <span class="muted">· '+esc(tier)+'</span>':'')+'</div><div class="sigprices"><div><small>'+entryLabel+'</small><b>'+num(entry)+'</b></div><div><small>TP</small><b class="pos">'+num(r.tp)+'</b></div><div><small>'+(r.source==='v11'?'현재 SL':'SL')+'</small><b class="neg">'+num(r.sl)+'</b></div></div><div class="sigfoot">'+esc(moveText)+'</div><div class="sigfoot">'+detail+(r.net!=null?' · 순수익 '+esc(pct(r.net)):'')+(r.projected?' · 측정폭 목표':'')+'</div><div class="sigfoot">신호 봉 마감 KST'+(r.live1212?' · 신호 등록 이후 틱 모의평가':r.entry_kind==='next_open'?' · 다음 전체 봉 시가 모의평가':' · 기존 지정가 봉 평가')+(r.ref_reconstructed&&r.entry==null?' · 기준가: 저장 확정봉 종가':'')+(r.closed_at!=null?' · 종료 '+esc(time1211(r.closed_at)):'')+(r.exit!=null?' · 종료가 '+num(r.exit):'')+(r.selected?' · '+esc(r.selected):'')+(r.entry!=null&&r.entry_kind==='next_open'&&r.ref!=null?' · 기준가 '+num(r.ref):'')+'</div>'+(liveText?'<div class="sigfoot">'+esc(liveText)+'</div>':'')+signalPerf1220(r)+'</div>';
 }
 function rows916(s){return s.signals1211||[]}
 function groups1211(rows){let groups=new Map();for(let r of rows){let key=r.source==='multi'?JSON.stringify([r.source,r.s,r.tf,r.side,r.tier,r.status,r.lim,r.entry,r.tp,r.sl,r.net,r.closed_at,r.exit,r.projected,r.live1212,r.live_verified,r.verified_status,r.legacy_status]):r.id;if(!groups.has(key))groups.set(key,{...r,members:[]});groups.get(key).members.push(r)}return [...groups.values()]}
@@ -2881,8 +3003,8 @@ function safe931(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<'
 function bar931(n,color){return '<div class="d931bar"><i style="width:'+Math.max(0,Math.min(100,Number(n)||0))+'%;background:'+color+'"></i></div>'}
 
 function render1200(s){let z=s.flow1200,el=$('flow1200');if(!z||!el)return;let f=z.frames||{},out='<small>V12.1 검증 수급 · 최근 4봉 / 수급 비율은 최근 최대 8개 관측봉</small>';for(let tf of [1,3,5,15,60,240]){let a=f[tf]||{},r=a.latest||{};out+=kv(tf+'분 · 체결 / 호가',(a.valid||0)+'/4 · '+(a.book||0)+'/4')+kv('엄격 / 시가 앵커 / 기존 3분',(a.strict||0)+' / '+(a.anchored||0)+' / '+(a.legacy||0))+kv('CVD 순비율 / OI 변화',pct(a.cvd)+' / '+pct(a.oi_change))+kv('순체결 누적 (BTC) / 펀딩',num(a.delta_total,3)+' / '+pct(r.funding))+kv('수급 관측 / 다이버전스', (a.scenario||'대기')+' / '+(a.divergence||'—'))+kv('대량 군집 매수 / 매도',num(r.cluster_buy,0)+' / '+num(r.cluster_sell,0)+' USDT')+kv('청산 관측 롱 / 숏',num(r.liq_long,0)+' / '+num(r.liq_short,0)+' USDT');}out+='<hr><small>동일 모의 후보 · 순수익 양수 확률 · 사전 예측 비교 (낮은 Brier 우수)</small>';for(let a of z.comparison||[])out+=kv(a.tf+'분 '+({price:'가격 AI',flow:'수급 AI',combined:'종합 AI'}[a.kind]),a.n+'회 · Brier '+num(a.brier,4)+' · 선별 '+(a.selected||0)+'회 / '+pct(a.selected_net));out+=kv('평가 대기 / 제외',z.pending+' / '+(z.comparison_excluded||0))+kv('동일 매매 계획 제외',z.duplicate_plans||0)+kv('사전 예측 없이 기한 종료',z.comparison_skips?.due_elapsed_no_prediction||0)+kv('오류',z.error||'없음');for(let [k,v] of Object.entries(z.comparison_waiting||{}))out+=kv(safe931(k),v+'건');out+='<hr><small>V12.1 체결 검증 사유 · 신규 기록</small>';for(let q of z.quality1210||[])out+=kv(safe931(q.kind)+' · '+safe931(q.grade),q.n+'봉');for(let a of z.active||[])out+=kv(a.tf+'분 '+(a.side===1?'LONG':'SHORT')+' · '+a.strategy,a.warning);el.innerHTML=out;}
-function render111(s){let z=s.stability111;if(!z)return;let el=$('stability111');if(!el){let target=$('page-scan');if(!target)return;let a=document.createElement('article');a.innerHTML='<details><summary>🛡️ V11.1 수집 안정성 · 분리 검증</summary><div id="stability111"></div></details>';target.appendChild(a);el=$('stability111')}let out=kv('저장 모드',z.disk_mode)+kv('메인 / 보조 재접속',z.reconnects+' / '+z.backup_reconnects)+kv('재접속 대기',z.backoff+' / '+z.backup_backoff+'초')+kv('수신 큐 최대 / 초과',z.queue_peak+' / '+z.queue_overflow)+kv('수신 처리 지연',z.delay_ms+'ms')+kv('루프 지연 / 최대',z.loop_lag+' / '+z.loop_peak+'ms')+kv('전략 / API 계산 시간',z.scan_ms+' / '+z.state_ms+'ms')+kv('호가 재동기화',z.book_resets+'회 · '+(z.book_error||'—'));for(let r of z.clusters||[])out+=kv('체결 군집 '+date(r.s),r.status==='ok'?num(r.buy,0)+' / '+num(r.sell,0)+' USDT':r.status);for(let r of z.forecasts||[])out+=kv(r.policy+' · '+r.n+'건 TP / SL / 수익 Brier',[r.tp_brier,r.sl_brier,r.profit_brier].map(v=>num(v,4)).join(' / '));el.innerHTML=out+'<small>동일 ms·방향 체결 합산은 주문자 식별이 아님 · 과거 학습 라벨 유지 · 신규 분리 검증</small>'}
-function render1100(s){let z=s.v1100||{},c=z.counts||{},f=z.fees||{},ex=z.excluded||{},t=z.tape||[],p=v=>v==null?'—':(v*100).toFixed(3)+'%';let a=kv('👑 독립 검증 후보',z.qualified??0)+kv('연구 후보 / 체결 평가', (z.signals??0)+' / '+(Object.values(c).reduce((a,b)=>a+b,0)-(c.open||0)-(c.waiting||0)))+kv('검증 완료 체결 1분봉',t.find(x=>x.status==='ok')?.n??0)+kv('진행 / 대기',(c.open??0)+' / '+(c.waiting??0))+kv('모형 비용 (메이커 / 테이커 / 슬리피지)',p(f.maker)+' / '+p(f.taker)+' / '+p(f.slip))+kv('저장 여유 / 신규 기록', (z.free_mb??'—')+' MB · '+(z.storage_ok?'정상':'공간 보호 중지'))+kv('저장봉 1 / 3 / 5분', [1,3,5].map(i=>z.saved?.[i]??0).join(' / '))+kv('평가 제외',Object.entries(ex).map(([k,v])=>k+' '+v).join(' · ')||'없음')+kv('실패 기억',Object.entries(z.failures||{}).map(([k,v])=>k+' '+v).join(' · ')||'없음')+kv('비용 설정',z.cost_changed?'기존 학습 비용 기준 유지':'고정 학습 기준')+kv('오류',z.error||'없음');a+='<small>실제 공개 체결 순서 · 지정가 교차 체결 가정 · 펀딩 추정 · 실거래 없음</small>';for(let q of z.stats||[]){let st=q.stat||{};a+='<div class="compitem"><div class="sighead"><strong>'+(q.policy==='adaptive'?'ATR 방어 모델':'기준 모델')+'</strong><span class="tag">'+(q.tier==='flow'?'수급':'가격')+'</span><small class="right">'+(q.ready?'검증 가능':'탐색')+'</small></div>'+kv('독립 표본 / 관측일',(st.n??0)+' / '+(st.days??0))+kv('후보당 순수익 / 수익 거래율',p(st.net)+' / '+p(st.win))+kv('확률 오차 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))+kv('최근 성능 저하',q.drift?'감지':'미감지')+'</div>'}for(let [k,v] of Object.entries(z.comparison||{}))a+=kv((k==='flow'?'수급':'가격')+' 개선 모델 비교',p(v.net)+' · '+(v.n??0)+'건 · '+(v.ready?'우위 검증':'검증 중'));for(let q of z.risks||[])a+=kv((q.side===1?'🟢 LONG':'🔴 SHORT')+' · '+q.tf+'분',p(q.net)+' · SL 거리 '+p(q.risk));$('v1100').innerHTML=a}
+function render111(s){let z=s.stability111;if(!z)return;let el=$('stability111');if(!el){let target=$('perfDiagnostics1220')||$('page-scan');if(!target)return;let a=document.createElement('article');a.innerHTML='<details><summary>🛡️ V11.1 수집 안정성 · 분리 검증</summary><div id="stability111"></div></details>';target.appendChild(a);el=$('stability111')}let out=kv('저장 모드',z.disk_mode)+kv('메인 / 보조 재접속',z.reconnects+' / '+z.backup_reconnects)+kv('재접속 대기',z.backoff+' / '+z.backup_backoff+'초')+kv('수신 큐 최대 / 초과',z.queue_peak+' / '+z.queue_overflow)+kv('수신 처리 지연',z.delay_ms+'ms')+kv('루프 지연 / 최대',z.loop_lag+' / '+z.loop_peak+'ms')+kv('전략 / API 계산 시간',z.scan_ms+' / '+z.state_ms+'ms')+kv('호가 재동기화',z.book_resets+'회 · '+(z.book_error||'—'));for(let r of z.clusters||[])out+=kv('체결 군집 '+date(r.s),r.status==='ok'?num(r.buy,0)+' / '+num(r.sell,0)+' USDT':r.status);for(let r of z.forecasts||[])out+=kv(r.policy+' · '+r.n+'건 TP / SL / 수익 Brier',[r.tp_brier,r.sl_brier,r.profit_brier].map(v=>num(v,4)).join(' / '));el.innerHTML=out+'<small>동일 ms·방향 체결 합산은 주문자 식별이 아님 · 과거 학습 라벨 유지 · 신규 분리 검증</small>'}
+function render1100(s){let z=s.v1100||{},c=z.counts||{},f=z.fees||{},ex=z.excluded||{},t=z.tape||[],p=v=>v==null?'—':(v*100).toFixed(3)+'%';let tr=s.tape1213||{},tc=tr.counts||{};let a=kv('V12.1.3 보조 틱 수집',tr.backup?'연결':'대기')+kv('검증 재시도 대기',tr.retry??0)+kv('보조 틱 기여 / 재검증 복구',(tc.backup_contributed??0)+' / '+(tc.retry_recovered??0))+Object.entries(tc).filter(([k])=>!['backup_contributed','retry_recovered'].includes(k)).map(([k,v])=>kv('신규 틱 · '+k,v+'봉')).join('')+kv('👑 독립 검증 후보',z.qualified??0)+kv('연구 후보 / 체결 평가', (z.signals??0)+' / '+(Object.values(c).reduce((a,b)=>a+b,0)-(c.open||0)-(c.waiting||0)))+kv('검증 완료 체결 1분봉',t.find(x=>x.status==='ok')?.n??0)+kv('진행 / 대기',(c.open??0)+' / '+(c.waiting??0))+kv('모형 비용 (메이커 / 테이커 / 슬리피지)',p(f.maker)+' / '+p(f.taker)+' / '+p(f.slip))+kv('저장 여유 / 신규 기록', (z.free_mb??'—')+' MB · '+(z.storage_ok?'정상':'공간 보호 중지'))+kv('저장봉 1 / 3 / 5분', [1,3,5].map(i=>z.saved?.[i]??0).join(' / '))+kv('평가 제외',Object.entries(ex).map(([k,v])=>k+' '+v).join(' · ')||'없음')+kv('실패 기억',Object.entries(z.failures||{}).map(([k,v])=>k+' '+v).join(' · ')||'없음')+kv('비용 설정',z.cost_changed?'기존 학습 비용 기준 유지':'고정 학습 기준')+kv('오류',z.error||'없음');a+='<small>실제 공개 체결 순서 · 지정가 교차 체결 가정 · 펀딩 추정 · 실거래 없음</small>';for(let q of z.stats||[]){let st=q.stat||{};a+='<div class="compitem"><div class="sighead"><strong>'+(q.policy==='adaptive'?'ATR 방어 모델':'기준 모델')+'</strong><span class="tag">'+(q.tier==='flow'?'수급':'가격')+'</span><small class="right">'+(q.ready?'검증 가능':'탐색')+'</small></div>'+kv('독립 표본 / 관측일',(st.n??0)+' / '+(st.days??0))+kv('후보당 순수익 / 수익 거래율',p(st.net)+' / '+p(st.win))+kv('확률 오차 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))+kv('최근 성능 저하',q.drift?'감지':'미감지')+'</div>'}for(let [k,v] of Object.entries(z.comparison||{}))a+=kv((k==='flow'?'수급':'가격')+' 개선 모델 비교',p(v.net)+' · '+(v.n??0)+'건 · '+(v.ready?'우위 검증':'검증 중'));for(let q of z.risks||[])a+=kv((q.side===1?'🟢 LONG':'🔴 SHORT')+' · '+q.tf+'분',p(q.net)+' · SL 거리 '+p(q.risk));$('v1100').innerHTML=a}
 function render1000(s){let el=$('v1000'),z=s.v1000||{},h=z.history||{},f=v=>v==null?'—':(v*100).toFixed(3)+'%',n=v=>v==null?'—':Number(v).toFixed(3);let a=kv('장기 저장봉 / 목표',(h.n??0).toLocaleString()+' / '+(h.target??525600).toLocaleString())+kv('독립 확인 수급 / CSV 단독',(h.flow??0)+' / '+(h.archive_only??0))+kv('데이터 구간',h.first?date(h.first)+' ~ '+date(h.last):'대기')+kv('장기 DB',h.bytes?((h.bytes/1048576).toFixed(1)+' MB / 100 MB'):'대기')+kv('수집 상태',safe931(z.job||'대기'))+kv('수집 오류',safe931(z.error||h.error||'없음'))+kv('REST 재시도',h.rest_retry>Date.now()?date(h.rest_retry):'가능')+kv('CSV 재시도',h.archive_retry>Date.now()?date(h.archive_retry):'가능')+kv('CSV 실패 날짜',Object.keys(h.archive_failures||{}).length+'개')+kv('재생 후보 / 범위',(z.samples??0)+' / '+(z.replay_days??7)+'일')+kv('모델 시점',z.generated?date(z.generated):'학습 대기')+kv('독립 검증 후보 누적',z.qualified??0)+kv('TV 외부 참고 신호',z.webhooks??0)+'<small>365일 수집 목표 · 실제 학습은 최근 7~30일 · 과거/실시간 독립 검증 · 자동 주문 없음</small>';let ds=(k,t,b)=>'<details data-v10="'+k+'"><summary>'+t+'</summary>'+b+'</details>';let b='';for(let q of z.folds||[]){b+='<div class="d931card">'+kv('학습 / 검증 / 테스트',q.train+' / '+q.validation+' / '+q.test)+kv('테스트 종료',date(q.test_end))+kv('Brier / 기준',n(q.brier)+' / '+n(q.baseline))+kv('적응형 평균 순수익',f(q.adaptive?.net));for(let [k,v] of Object.entries(q.policies||{}))b+=kv(safe931(k),f(v.net)+' · '+v.n+'건');b+='</div>'}a+=ds('fold','📊 워크포워드 및 독립 백테스트',b||'과거 표본 수집 중');b='';for(let q of z.experts||[])b+=kv(safe931(q.name),q.n+'회 · 가중치 '+n(q.weight));a+=ds('expert','🤖 전문 모델 및 앙상블',b||'학습 대기');b='';for(let k of ['price','flow']){let q=z.test?.[k]||{},v=z.live?.[k]||{};b+='<div class="d931card"><b>'+safe931(k)+'</b>'+kv('과거 검증',q.ready?'기준 충족':'미충족')+kv('과거 표본 / 순수익',(q.n??0)+' / '+f(q.net))+kv('실시간 검증',v.ready?'기준 충족':'미충족')+kv('실시간 표본 / 일수',(v.n??0)+' / '+(v.days??0))+kv('순수익 / 손익계수',f(v.net)+' / '+n(v.pf))+kv('Brier / 기준',n(v.brier)+' / '+n(v.baseline))+kv('선별군 실시간 표본',(v.screened?.n??0)+'건 · '+(v.screened?.ready?'기준 충족':'미충족'))+kv('성능 저하',v.drift?'경고':'관측 대기 또는 없음')+'</div>'}a+=ds('live','🏆 실시간 독립 검증 및 성능 저하',b);b='';for(let q of z.risk||[])b+=kv(q.tf+'분 '+(q.side===1?'LONG':'SHORT')+' '+safe931(q.strategy),safe931(q.status)+' · '+f(q.net))+kv('SL / TP 거리',f(q.stop_distance)+' / '+f(q.target_distance));a+=ds('risk','🛡️ 모의 포지션 위험 관측',b||'실시간 가격 또는 진행 포지션 없음');let open=new Set([...el.querySelectorAll('details[open][data-v10]')].map(q=>q.dataset.v10));el.innerHTML=a;for(let d of el.querySelectorAll('details[data-v10]'))d.open=open.has(d.dataset.v10)}
 
 function render940(s){let el=$('lab940'),z=s.lab940||{},names=z.policies||{},f=v=>v==null?'—':(v*100).toFixed(2)+'%',n=v=>v==null?'—':Number(v).toFixed(3);let h=kv('연구 후보',z.signals??0)+kv('상태',z.error?safe931(z.error):'독립 모의 검증')+'<p class="muted">동일 후보의 기준 모델과 개선 모델 비교 · 미체결 0% 포함 · 누락 제외 · 실제 주문 없음</p>';for(let a of z.board||[]){h+='<div class="d931card"><b>'+safe931(names[a.policy])+'</b>'+kv('비교 표본 / 관측일',a.n+' / '+a.days)+kv('평균 순수익 / 기준',f(a.net)+' / '+f(a.base))+kv('기준 대비 개선',f(a.delta))+kv('일별 보수 개선값',f(a.delta_lower))+kv('체결률 / 손익계수',f(a.fill)+' / '+n(a.pf))+kv('단순 누적 낙폭',f(a.dd))+kv('검증',a.policy==='reference'?'기준':a.eligible?'개선 후보 · 모의 검증':'표본 또는 성과 부족')+'</div>'}let details=(key,title,body)=>'<details data-lab="'+key+'"><summary>'+title+'</summary>'+body+'</details>';let b='';for(let a of z.reviews||[])b+=kv(safe931(a.tag),a.n+'건 · '+f(a.net))+kv('관측 MFE / MAE',f(a.mfe)+' / '+f(a.mae));h+=details('review','📉 기존 거래 실패 관측',b||'종료 기록 대기');b='';for(let a of z.models||[])b+=kv(a.tf+'분 · '+safe931(a.tier),a.n+'회 학습');for(let a of z.predictions||[])b+=kv(a.tf+'분 Brier / 누적 기준',n(a.brier)+' / '+n(a.baseline)+' ('+a.n+'건)');h+=details('model','🧠 학습 및 예측 검증',b||'학습 대기');b='';for(let a of z.memory||[])b+=kv(a.tf+'분 '+safe931(a.strategy)+' · '+safe931(a.regime),a.n+'건 · 손실 '+f(a.rate));h+=details('memory','🔁 반복 손실 기억',b||'학습 대기');b='';for(let a of z.active||[]){let c=JSON.parse(a.context);b+='<div class="d931card"><b>'+a.tf+'분 · '+(a.side===1?'LONG':'SHORT')+' · '+safe931(a.strategy)+'</b>'+kv('선택 모델',safe931(names[a.actual]||'검증상 제외 실험'))+kv('전략 가중치 / 보정 점수',n(c.strategy_weight)+' / '+n(c.weighted_score))+kv('상태',a.next_exit?'다음 봉 종료 예정':a.status==='open'?'모의 유지':'체결 대기')+kv('진입 / TP / SL',num(a.entry??a.lim)+' / '+num(a.tp)+' / '+num(a.sl))+kv('상위 구조 / 수급 합의',n(c.align)+' / '+n(c.flow_align))+kv('학습 수익 확률',a.prior_n>=40?f(a.p):'표본 부족')+kv('관측 MFE / MAE',f(a.mfe)+' / '+f(a.mae))+'</div>'}h+=details('active','🎯 개선 모델 포지션',b||'진행 없음');let open=new Set([...el.querySelectorAll('details[open][data-lab]')].map(x=>x.dataset.lab));el.innerHTML=h;for(let d of el.querySelectorAll('details[data-lab]'))d.open=open.has(d.dataset.lab)}
