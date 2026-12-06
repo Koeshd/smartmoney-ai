@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.1.7-TREND-FOLLOW'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.8-CHART-PROFILE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -3219,18 +3219,32 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
             else:res={k:v20_policy(b,r['side'],r['td'],r['sd'],k=='managed',json.loads(r['cost'])) for k in ('fixed','managed')}
             self.db.execute('UPDATE policy2000 SET result=?,available=? WHERE tf=? AND slot=?',(json.dumps(res),t,r['tf'],r['slot']))
     def profile(self,t):
-        end=bucket(t-300000,1);rows=self.db.execute('SELECT * FROM profile2000 WHERE s>=? AND s<? ORDER BY s',(end-30*V20_M,end)).fetchall();d=defaultdict(lambda:[0.,0.]);width=None
+        end=bucket(t-300000,1);start=end-30*V20_M
+        rows=self.db.execute("SELECT * FROM profile2000 WHERE s>=? AND s<? AND grade IN ('strict','anchored_open') ORDER BY s",(start,end)).fetchall()
+        d=defaultdict(lambda:[0.,0.]);width=None
         for r in rows:
             if width is None:width=r['bin']
             for px,v in json.loads(r['profile']):
                 k=round(px/width)*width;d[k][0]+=v[0];d[k][1]+=v[1]
-        if not d:return dict(n=len(rows),total=30,levels=[],poc=None,vah=None,val=None)
+        out=dict(n=len(rows),total=30,start=start,end=end,levels=[],chart_levels=[],poc=None,vah=None,val=None)
+        if not d:return out
         allpx=sorted(d);poc=max(allpx,key=lambda p:sum(d[p]));i=allpx.index(poc);lo=hi=i;total=sum(sum(v) for v in d.values());acc=sum(d[poc])
         while acc<.7*total and (lo>0 or hi<len(allpx)-1):
             a=sum(d[allpx[lo-1]]) if lo>0 else -1;b=sum(d[allpx[hi+1]]) if hi<len(allpx)-1 else -1
             if a>=b:lo-=1;acc+=a
             else:hi+=1;acc+=b
-        return dict(n=len(rows),total=30,poc=poc,vah=allpx[hi],val=allpx[lo],levels=[dict(price=p,buy=d[p][0],sell=d[p][1]) for p in sorted(d,key=lambda p:sum(d[p]),reverse=True)[:10]])
+        # 가격 단위를 넓혀 최대 64개 구간으로 표시하되 체결이 없는 그룹은 만들지 않는다.
+        first=round(allpx[0]/width);last=round(allpx[-1]/width)
+        group_size=(last-first+64)//64 if len(allpx)>64 else 1
+        chart={}
+        for p in allpx:
+            key=(round(p/width)-first)//group_size
+            group=chart.setdefault(key,dict(lo=p-width/2,hi=p+width/2,volume=0.))
+            group['hi']=p+width/2
+            group['volume']+=sum(d[p])
+        out.update(poc=poc,vah=allpx[hi],val=allpx[lo],chart_levels=list(chart.values()),
+                   levels=[dict(price=p,buy=d[p][0],sell=d[p][1]) for p in sorted(d,key=lambda p:sum(d[p]),reverse=True)[:10]])
+        return out
     def metrics(self,t):
         out={};models=self.snapshot.get('models',{})
         for tf in V20_TF:
@@ -4818,14 +4832,15 @@ PAGE=r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="
 #macroBanner131{width:100%;text-align:left;color:#b8c7ff;margin:8px 0 0;border-color:#394c76}#macroPopup131{border-color:#5269af;background:#172238;box-shadow:0 12px 28px #0006;position:absolute;z-index:8;top:84px;left:8px;right:8px;margin:0;max-height:80vh;overflow:auto}#macroPopup131[hidden],#macroRisk131[hidden]{display:none}#chart{position:relative}#macroRisk131{background:#402e22;color:#ffd191;padding:8px;border-radius:8px;margin:8px 0}.macring131{width:105px;height:105px;flex:0 0 105px;background:conic-gradient(#6f88ff var(--progress,0%),#344155 0);border-radius:50%;display:grid;place-items:center}.macring131>div{width:91px;height:91px;background:#172238;border-radius:50%;display:grid;align-content:center;text-align:center}.macring131 strong{font-size:30px;line-height:1.2}.macbody131{display:flex;gap:16px;align-items:center;margin:15px 0}.macbody131 strong{font-size:25px;color:#f2c96b}.macstats131{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:10px 0}.macstats131>div{background:#101a2a;border-radius:9px;padding:8px}.macstats131 strong{display:block;font-size:21px}.macstats131 small{display:block;font-size:11px}.macrow131{display:flex;justify-content:space-between;gap:8px;padding:9px 0;border-bottom:1px solid var(--border);font-size:12px}.macrow131>span:last-child{text-align:right;flex-shrink:0}.macrow131 small{display:block}.macmove131{display:flex;gap:8px;flex-wrap:wrap;font-size:12px}.macmove131 span{background:#101a2a;padding:4px 6px;border-radius:6px}#macroScenario131 button{flex:1;padding:6px 3px;font-size:12px}.srtools132{display:flex;gap:12px;align-items:center;margin:4px 0 8px}.srtools132 select{background:#151f2d;color:#dce5f4;border:1px solid #2a3748;border-radius:8px;padding:5px 9px;font-size:12px}.sr132row{display:grid;grid-template-columns:1fr auto;gap:6px 14px;padding:11px 0;border-bottom:1px solid #263344}.sr132row:last-child{border-bottom:0}.sr132row b{font-size:16px;font-variant-numeric:tabular-nums}.sr132meta{font-size:12px;color:#91a0b6}.sr132tag{font-size:12px;font-weight:700}.sr132prob{text-align:right}.sr132prob strong{display:block;font-size:17px}.sr132desc{line-height:1.6;font-size:12px;color:#91a0b6;margin-top:8px}.sr132head{display:flex;justify-content:space-between;gap:10px;align-items:center;margin:8px 0 3px} .v20grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.v20tile{border:1px solid #283548;border-radius:12px;padding:12px;background:#101a28;min-width:0}.v20tile strong{display:block;font-size:22px;margin:5px 0}.v20tile small{display:block;color:#94a3b8}.v20section{margin-top:14px}.v20section h3{font-size:15px;margin:8px 0}.v20table{width:100%;border-collapse:collapse;font-size:12px}.v20table td,.v20table th{padding:8px 3px;text-align:right;border-bottom:1px solid #283548;white-space:nowrap}.v20table td:first-child,.v20table th:first-child{text-align:left}.v20note{font-size:12px;color:#94a3b8;line-height:1.6}.v20scroll{overflow-x:auto}.v20bar{height:5px;background:#283548;border-radius:9px;overflow:hidden;margin-top:7px}.v20bar i{display:block;height:100%;background:#27d9b6}.v20title{display:flex;justify-content:space-between;align-items:center;gap:8px}.v20title h2{margin:0;font-size:19px}.v20sub{font-size:12px;color:#94a3b8;margin:8px 0 10px}.v20badge{font-size:11px;color:#94a3b8}.v20section details{margin-top:8px}.v20section summary{font-weight:600}.v201bar{height:4px;border-radius:4px;background:#263344;overflow:hidden;margin:4px 0}.v201bar i{display:block;height:100%;background:#24d1b4}.v20tile small{overflow-wrap:anywhere}
 
 /* V40.3 mobile chart workspace */
-#chart{--tvbg:#131722;--tvgrid:#242a38;--tvtext:#b2b5be;--tvup:#089981;--tvdown:#f23645;--tvline:#363a45;background:var(--tvbg);border:1px solid var(--tvline);border-radius:8px;overflow:visible;margin-top:8px}
+#chart{--tvbg:#101827;--tvgrid:#202b3d;--tvtext:#b2bfd0;--tvup:#20ad96;--tvdown:#ef657b;--tvline:#2b374b;background:var(--tvbg);border:1px solid var(--tvline);border-radius:8px;overflow:visible;margin-top:8px}
+#tvProfileStatus44{padding:4px 8px 0;color:#bfb3e8;font-size:11px;font-variant-numeric:tabular-nums}
 #chart .tfbar{border:0;border-bottom:1px solid var(--tvline);border-radius:0;padding:3px 4px;gap:1px}#chart .tfbar button{font-size:13px;min-height:36px;color:var(--tvtext)}#chart .tfbar button[aria-pressed=true]{color:#90b4ff;background:#202d48}#chart #full{flex:0 0 40px;font-size:19px;border-left:1px solid var(--tvline);border-radius:0}
 #tvLegend403{padding:7px 9px 4px;font-variant-numeric:tabular-nums;font-size:12px;line-height:1.35;color:var(--tvtext);min-height:50px}#tvLegend403 b{font-size:14px;color:var(--fg)}#tvLegend403 .right{float:right;font-size:11px}#tvOH403{font-size:11px;display:flex;flex-wrap:wrap;gap:3px 8px;padding-top:4px}#tvOH403 span{white-space:nowrap}#tvOH403 b{font-size:11px;font-weight:500}#tvOH403 .pos{color:var(--tvup)}#tvOH403 .neg{color:var(--tvdown)}
 #tvStage403{display:flex;min-width:0;position:relative;border-top:1px solid var(--tvline);border-bottom:1px solid var(--tvline);height:clamp(340px,57dvh,740px);background:var(--tvbg)}#tvRail403{width:35px;flex:0 0 35px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px 2px;border-right:1px solid var(--tvline);background:var(--tvbg)}#tvRail403 button{width:30px;height:36px;padding:3px;border:0;background:transparent;color:var(--tvtext);border-radius:4px;display:grid;place-items:center}#tvRail403 button[aria-pressed=true]{color:#8aafff;background:#253454}#tvRail403 button:disabled{opacity:.35}#tvRail403 svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round}#tvPlot403{flex:1;min-width:0;position:relative;overflow:hidden}#tv112,#tvPlot403 #cv{width:100%;height:100%;background:var(--tvbg)}#tv112[hidden],#tvPlot403 #cv[hidden]{display:none!important}#tvHint403{position:absolute;left:6px;top:6px;max-width:80%;pointer-events:none;background:#1d2535ed;border:1px solid #3a465a;border-radius:4px;padding:4px 7px;font-size:11px;color:#d7e3fa;z-index:3}#tvHint403[hidden]{display:none}
 #tvFooter403{display:flex;align-items:center;gap:3px;min-height:39px;padding:3px 5px;border-bottom:1px solid var(--tvline);overflow-x:auto;scrollbar-width:none}#tvFooter403 button{border:0;background:transparent;border-radius:4px;color:var(--tvtext);font-size:12px;min-height:32px;white-space:nowrap;padding:4px 7px}#tvFooter403 button[aria-pressed=true]{color:#8aafff;background:#253454}#tvFooter403 .right{margin-left:auto}#tvFooter403 button:disabled{opacity:.35}#tvStatus112{padding:4px 8px 0;font-size:10px}#chart .tv-credit{display:inline-block;padding:0 8px 5px}#chart .charthelp{padding:0 8px 5px}#tvOptions403{border-bottom:1px solid var(--tvline);padding:3px 8px;font-size:12px;color:var(--tvtext)}#tvOptions403 summary{cursor:pointer;padding:5px 0;min-height:30px}#tvOptions403 .toolrow{margin:3px 0;gap:9px;flex-wrap:wrap}#tvOptions403 label{white-space:nowrap}#tvOptions403 select{max-width:100%;font-size:12px}#chart.full{display:flex;flex-direction:column;position:fixed;inset:0;z-index:20;margin:0;border:0;border-radius:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);background:var(--tvbg);overflow:hidden;height:100dvh}#chart.full #tvStage403{flex:1;min-height:140px;height:auto}#chart.full #tv112,#chart.full #tvPlot403 #cv{height:100%}#chart.full .charthelp{display:none}body.tvFull403{overflow:hidden}#chart.full #macroPopup131{top:50px;z-index:25}#chart.tvNoGrid403{--tvgrid:var(--tvbg)}
 @media(max-width:480px){#page-chart #chart:not(.full){margin-left:-10px;margin-right:-10px}#tvStage403{height:clamp(340px,55dvh,640px)}#tvLegend403 .right{font-size:10px}#chart .tfbar button{font-size:12px}#tvFooter403 button{padding:4px 5px;font-size:11px}#chart .tv-credit{font-size:10px}}@media(orientation:landscape) and (max-height:500px){#chart.full #tvLegend403{min-height:30px;padding:2px 7px}#chart.full #tvOH403{padding-top:0}#chart.full #tvOptions403{display:none}#chart.full #tvFooter403{min-height:30px}#chart.full #tvRail403{overflow-y:auto}#chart.full #tvStage403{min-height:80px}}
 </style><script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script></head><body><main><header><span class="logo" aria-hidden="true">◈</span><h1>SmartMoney <b>SMC</b></h1><span class="right pill" id="conn">연결 중</span></header>
-<section id="page-chart" class="page"><div class="instrument"><span class="coin">₿</span><b>BTC</b><span class="muted">· Bybit 무기한</span><span class="right" id="funding">펀딩 —</span></div><div class="priceRow"><span id="price">—</span><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><div class="ohlcs" id="ohlcs"></div><button id="macroBanner131">경제지표 · 일정 수집 대기</button><div id="macroRisk131" hidden>경제지표 발표 구간 · 변동성 주의 · 연구 전용</div><article id="chart"><article id="macroPopup131" hidden><div class="bar"><small style="color:#f2c96b">핵심 경제지표</small><b id="macroName131"></b><button id="macroClose131" class="right" aria-label="팝업 닫기">닫기</button></div><small id="macroRaw131"></small><div class="macbody131"><div class="macring131" id="macroRing131"><div><strong id="macroCount131">—</strong><small>발표까지</small></div></div><div><small>시장 예상</small><br><strong id="macroForecast131">—</strong><br><small id="macroPrevious131"></small><br><small id="macroActual131"></small></div></div><div class="bar" id="macroScenario131"><button data-scenario="above" aria-pressed="true">예상 상회</button><button data-scenario="equal">부합</button><button data-scenario="below">예상 하회</button><button data-scenario="all">전체</button></div><div class="macstats131" id="macroStats131"></div><small id="macroSpan131"></small><h2 style="margin-top:10px">발표 후 관측</h2><div id="macroMove131" class="macmove131"></div><small id="macroContext131"></small></article><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>BTCUSDT.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">Vol</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><details id="tvOptions403"><summary>지표 · SMC · 지지저항 설정</summary><div class="toolrow"><label><input id="structure" type="checkbox" checked>SMC</label><label><input id="signals" type="checkbox" checked>신호</label><label><input id="history" type="checkbox">종료</label><label><input id="whales" type="checkbox">🐋 대량</label><label><input id="walls12" type="checkbox">💧 호가벽</label></div><div class="toolrow srtools132"><label><input id="sr132" type="checkbox" checked>지지·저항</label><select id="smcMode132" aria-label="SMC 표시 방식"><option value="clean">핵심 구조</option><option value="detail">상세 구조</option></select></div></details><div id="tvStatus112">차트 로딩 중</div><a class="tv-credit" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charting by TradingView</a><small class="charthelp" id="ohlc">십자선 · 핀치 확대 · 과거봉 조회</small><small class="charthelp">🐋 검증된 대량 체결 합계(BTC) · 주체 식별 불가</small></article><article><h2>AI 방향 합의</h2><div id="direction42">판정 대기</div></article><article><h2>현물·선물 수급</h2><div id="marketFlow42">관측 대기</div></article><article id="srPanel132"><h2>핵심 지지 · 저항</h2><div id="terminal20Home" class="v20section"></div><details><summary>기존 10봉 도달 통계 · 상세</summary><div id="srBody132">분석 대기</div></details></article><article><details><summary>경제지표 일정 · Macro AI</summary><div id="macroList131"></div><h2 style="margin-top:12px">최근 발표 반응</h2><div id="macroHistory131"></div><small id="macroSource131"></small></details></article><article><div class="titlebar"><h2>🎯 최근 전략 후보</h2><button class="linkbtn" data-go="signals">전체 보기 ›</button></div><div id="latestSignal"></div></article><article><div class="titlebar"><h2>📊 실시간 상태</h2><span id="modebadge" class="pill">—</span></div><div id="summary" class="summary" style="margin-top:12px"></div><div id="homeReady"></div><div id="compHome" class="statusline"></div><div id="marketHome930" class="statusline"></div><button class="linkbtn" data-go="scan">상세 진단 ›</button></article></section>
+<section id="page-chart" class="page"><div class="instrument"><span class="coin">₿</span><b>BTC</b><span class="muted">· Bybit 무기한</span><span class="right" id="funding">펀딩 —</span></div><div class="priceRow"><span id="price">—</span><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><div class="ohlcs" id="ohlcs"></div><button id="macroBanner131">경제지표 · 일정 수집 대기</button><div id="macroRisk131" hidden>경제지표 발표 구간 · 변동성 주의 · 연구 전용</div><article id="chart"><article id="macroPopup131" hidden><div class="bar"><small style="color:#f2c96b">핵심 경제지표</small><b id="macroName131"></b><button id="macroClose131" class="right" aria-label="팝업 닫기">닫기</button></div><small id="macroRaw131"></small><div class="macbody131"><div class="macring131" id="macroRing131"><div><strong id="macroCount131">—</strong><small>발표까지</small></div></div><div><small>시장 예상</small><br><strong id="macroForecast131">—</strong><br><small id="macroPrevious131"></small><br><small id="macroActual131"></small></div></div><div class="bar" id="macroScenario131"><button data-scenario="above" aria-pressed="true">예상 상회</button><button data-scenario="equal">부합</button><button data-scenario="below">예상 하회</button><button data-scenario="all">전체</button></div><div class="macstats131" id="macroStats131"></div><small id="macroSpan131"></small><h2 style="margin-top:10px">발표 후 관측</h2><div id="macroMove131" class="macmove131"></div><small id="macroContext131"></small></article><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>BTCUSDT.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">Vol</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><details id="tvOptions403"><summary>지표 · SMC · 지지저항 설정</summary><div class="toolrow"><label><input id="structure" type="checkbox" checked>SMC</label><label><input id="signals" type="checkbox" checked>신호</label><label><input id="history" type="checkbox">종료</label><label><input id="whales" type="checkbox">🐋 대량</label><label><input id="walls12" type="checkbox">💧 호가벽</label></div><div class="toolrow srtools132"><label><input id="sr132" type="checkbox" checked>지지·저항</label><select id="smcMode132" aria-label="SMC 표시 방식"><option value="clean">핵심 구조</option><option value="detail">상세 구조</option></select></div></details><div id="tvProfileStatus44" hidden></div><div id="tvStatus112">차트 로딩 중</div><a class="tv-credit" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charting by TradingView</a><small class="charthelp" id="ohlc">십자선 · 핀치 확대 · 과거봉 조회</small><small class="charthelp">🐋 검증된 대량 체결 합계(BTC) · 주체 식별 불가</small></article><article><h2>AI 방향 합의</h2><div id="direction42">판정 대기</div></article><article><h2>현물·선물 수급</h2><div id="marketFlow42">관측 대기</div></article><article id="srPanel132"><h2>핵심 지지 · 저항</h2><div id="terminal20Home" class="v20section"></div><details><summary>기존 10봉 도달 통계 · 상세</summary><div id="srBody132">분석 대기</div></details></article><article><details><summary>경제지표 일정 · Macro AI</summary><div id="macroList131"></div><h2 style="margin-top:12px">최근 발표 반응</h2><div id="macroHistory131"></div><small id="macroSource131"></small></details></article><article><div class="titlebar"><h2>🎯 최근 전략 후보</h2><button class="linkbtn" data-go="signals">전체 보기 ›</button></div><div id="latestSignal"></div></article><article><div class="titlebar"><h2>📊 실시간 상태</h2><span id="modebadge" class="pill">—</span></div><div id="summary" class="summary" style="margin-top:12px"></div><div id="homeReady"></div><div id="compHome" class="statusline"></div><div id="marketHome930" class="statusline"></div><button class="linkbtn" data-go="scan">상세 진단 ›</button></article></section>
 <section id="page-signals" class="page" hidden><article><h2>현재 AI 진입 판정</h2><div id="finalSignals42">판정 대기</div></article><article><h2>15·60분 방향 연구</h2><div id="horizonResearch42">자료 수신 중</div></article><details><summary>연구 후보와 종료 기록</summary><small>KST 봉 마감 기준</small><div class="compsel" style="margin:10px 0"><select id="signalSource1211" aria-label="신호 엔진"><option value="all">모든 연구 엔진</option><option value="multi">다중 SMC 연구</option><option value="full">전체 수급 연구</option><option value="aux">보조 연구</option><option value="strict">엄격 SMC 연구</option><option value="v10">V10 독립 검증</option><option value="v11">V11 독립 검증</option></select></div><div class="filters" id="filters"><button data-filter="all" aria-pressed="true">전체</button><button data-filter="open">진행</button><button data-filter="waiting">대기</button><button data-filter="closed">종료</button></div><small id="signalCount1211"></small><div id="signalList"></div></details><article><h2>엄격 SMC 모의 포지션</h2><div id="position"></div><details><summary>엄격 SMC 거래 이력</summary><div class="scroll"><table><thead><tr><th>시각</th><th>방향</th><th>AI TP</th><th>상태</th><th>순수익</th></tr></thead><tbody id="trades"></tbody></table></div></details></article></section>
 <section id="page-scan" class="page" hidden><div class="titlebar"><h2>연구 성과</h2><span class="tag">최근 30일</span></div><article><a href="/auto40" style="display:block;padding:10px;color:#49d8b1;font-weight:700">V40 독립 모의 자동매매 관리 →</a><a href="/auto40#accuracy4021" style="display:block;padding:10px;color:#a8c9ff;font-weight:700">적중률 검증 바로가기 →</a></article><article id="terminal20Card"><div class="v20title"><h2>V20.1 통합 연구</h2><span class="v20badge">모의 전용</span></div><div id="terminal20Body">데이터 수집 대기</div></article><article id="fusionCard13" aria-label="통합 AI">통합 AI 수집 대기</article><article id="quality13">데이터 품질 대기</article><article><details><summary>AI 전략 경쟁 · 검증 현황</summary><div id="duel13"></div></details></article><article class="perfpanel1220"><div class="titlebar"><h2>엔진별 성적표</h2><span class="muted" id="perfAt1220">대기</span></div><div class="perfcontrols1220"><select id="perfTf1220" aria-label="성과 시간봉"><option value="all">전체 시간봉</option><option value="1">1분봉</option><option value="3">3분봉</option><option value="5">5분봉</option></select><select id="perfGroup1220" aria-label="연구 엔진"><option value="main">주요 연구</option><option value="all">모든 엔진</option><option value="lab">전략 실험</option><option value="validation">독립 검증</option><option value="ai">AI 비교</option></select></div><a href="/accuracy-v42">3분봉 적중률 비교</a><div id="perfBoard1220"></div><details><summary>성과 계산 기준</summary><p class="muted">승률은 비용 반영 순수익 양수 / 유효 종료 체결. TP율과 다릅니다. 방향은 신호 마감 뒤 한 봉을 건너뛴 다음 전체 봉 시가(실제 등록 시각이 더 늦으면 그 이후 첫 전체 봉) 대비 1봉·3봉 종가의 방향 일치율입니다. 보합은 미적중, 미체결도 방향 평가 가능, 공백·미완료 봉 제외. 등록 시각 없는 기존 기록은 봉 기준 근사. 같은 시간·방향의 방향 표본 및 동일 매매 계획은 중복 제거. 엔진끼리 표본이 겹치므로 합산하지 않습니다. 최근 30일, 엔진당 최신 최대 2,000후보. 20건 미만은 잠정 표본입니다.</p></details></article><article><h2>시장 방향 AI</h2><div id="perfForecast1220"></div><small>기존 5·15·30분 상승·중립·하락 분류의 과거 사전 예측 적중률. 매매 승률과 별개.</small></article><article><details id="perfDiagnostics1220"><summary>상세 분석 · 데이터 상태 · 기존 성적표</summary><article><div class="titlebar"><h2>🧠 AI 시장 판단</h2><span class="tag">독립 연구</span></div><div class="compsel"><select id="marketTf930" aria-label="분석 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="marketTier930" aria-label="국면 경쟁 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="diag931"></div><details><summary>🐋 V12 실제 수급 · AI 비교</summary><div id="flow1200"></div></details><details><summary>👑 V11 체결 순서 · 독립 검증</summary><div id="v1100"></div></details><details><summary>🧠 V10 장기 학습 · 검증 센터</summary><div id="v1000"></div></details><details><summary>🧪 V9.4.0 전략 개선 실험실</summary><div id="lab940"></div></details><details><summary>📋 기존 시장·수급 상세</summary><div id="market930"></div></details><details><summary>국면별 전략 경쟁</summary><div id="rank930"></div></details><details><summary>신호 등급 성적</summary><div id="grades930"></div></details></article><article><h2>🔮 5·15·30분 방향 연구</h2><div id="forecast930"></div><details><summary>💧 유동성 첫 도달 연구 (30분)</summary><div id="route930"></div></details><small>1분 확정봉 기반 · ±0.05% 중립 · 수익 확률 아님 · 유사 사례 20개 이상에서만 표시 · 실제 예측 검증 전 연구용</small></article><article><div class="titlebar"><h2>🏆 AI 전략 경쟁</h2><span class="tag">모의 검증</span></div><div class="compsel"><select id="compTf" aria-label="경쟁 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="compTier" aria-label="연구 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="compBoard"></div><details><summary>신규 신호 우선순위 검증</summary><div id="compCohorts"></div></details><small>신호는 차단하지 않음 · 선두는 최근 30일, 종료 40건 및 5일 이상, 평균 순수익과 일별 보수 점수가 모두 양수일 때만 선정 · 모의 결과</small></article><article><h2>시간봉 준비 상태</h2><div id="scanReady"></div><div id="scanStatus"></div></article><article><details><summary>SMC 판단 순서</summary><div id="steps"></div></details><details><summary>실시간 SMC 진단</summary><div id="research903"></div></details><details><summary>보조 AI · 수집 품질</summary><div id="research904"></div></details><details><summary>다중 전략 성적표</summary><div id="multi915"></div></details><details><summary>엄격 AI 독립 검증</summary><div id="ai"></div></details><details><summary>데이터 수집</summary><div id="data"></div></details><details><summary>신호 차단 통계</summary><div id="blocks"></div></details><small>스마트머니 의도는 공개 데이터로 확인할 수 없음 · 관측 기반 후보</small></article></details></article></section>
 <section id="page-alerts" class="page" hidden><h2>🔔 알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>🧪 복사 버튼 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
@@ -4839,24 +4854,29 @@ function drawLegacy112(){
  let all=state.candles.slice();if(state.forming){let [s,o,hi,l,cl,v]=state.forming;if(!all.some(a=>a.s===s))all.push({s,o,h:hi,l,c:cl,v})}
  offset=Math.max(0,Math.min(offset,Math.max(0,all.length-10)));let end=all.length-offset,r=all.slice(Math.max(0,end-n),end);if(!r.length){c.fillStyle='#a3afc0';c.fillText('캔들 수집 중',20,30);return}
  let left=5,right=w-73,top=24,bottom=h-63,low=Math.min(...r.map(a=>a.l)),high=Math.max(...r.map(a=>a.h)),ms=state.tf*60000;
+ const p=tvCfg403.profile&&!offset?state.terminal20?.profile:null;
+ const profileWidth=p?.chart_levels?.length?profileWidth44(right-left):0;
+ const plotRight=right-profileWidth,labels=[];
+ const sr=!offset&&$('sr132').checked?(state.sr132?.levels||[]):[];
  let a=(state.tf===3&&state.active?.status==='open'?state.active:null)||((state.multi915?.active||[]).find(q=>q.tf===state.tf&&q.status==='open')),showSignals=$('signals').checked,showStructure=$('structure').checked;
  if(!offset&&showSignals&&a?.status==='open'){for(let v of [a.entry,a.tp,a.sl])if(v!=null){low=Math.min(low,v);high=Math.max(high,v)}}
- if(!offset&&Number.isFinite(state.price)){low=Math.min(low,state.price);high=Math.max(high,state.price)} let span=Math.max(high-low,1);low-=span*.12;high+=span*.12;let y=v=>top+(high-v)/(high-low)*(bottom-top),dx=(right-left)/Math.max(15,r.length),x=i=>right-(r.length-i-.5)*dx;
+ if(!offset&&Number.isFinite(state.price)){low=Math.min(low,state.price);high=Math.max(high,state.price)} let span=Math.max(high-low,1);low-=span*.12;high+=span*.12;let y=v=>top+(high-v)/(high-low)*(bottom-top),dx=(plotRight-left)/Math.max(15,r.length),x=i=>plotRight-(r.length-i-.5)*dx;
  const index=t=>r.findIndex(v=>v.s<=t&&t<v.s+ms),first=r[0].s,last=r[r.length-1].s+ms;
- function xp(t){if(t<=first)return Math.max(left,x(0)-dx/2);if(t>=last)return right;let i=index(t);if(i>=0)return x(i)-dx/2+(t-r[i].s)/ms*dx;let j=r.findIndex(v=>v.s>t);return j<0?right:x(j)-dx/2}
+ function xp(t){if(t<=first)return Math.max(left,x(0)-dx/2);if(t>=last)return plotRight;let i=index(t);if(i>=0)return x(i)-dx/2+(t-r[i].s)/ms*dx;let j=r.findIndex(v=>v.s>t);return j<0?plotRight:x(j)-dx/2}
  c.font='11px system-ui';for(let i=0;i<=5;i++){let v=high-(high-low)*i/5,yy=y(v);c.strokeStyle='#202b3a';c.beginPath();c.moveTo(left,yy);c.lineTo(right,yy);c.stroke();c.fillStyle='#a3afc0';c.fillText(num(v,1),right+3,yy+3)}
  if(r.length<15){c.fillStyle='#a3afc0';c.fillText('캔들 부족 · '+r.length+'개',left+4,top+13)}
- const ov=state.overlays||{};const color=side=>side===1?'#089981':'#f23645';
+ const ov=state.overlays||{};const color=side=>side===1?'#20ad96':'#ef657b';
  c.save();c.beginPath();c.rect(left,top,right-left,bottom-top);c.clip();
+ if(profileWidth)paintProfileBars44(c,p,right,top,bottom,profileWidth,y);
  if(showStructure){
-   const zones=pickZones132(ov.zones||[],first,last,low,high);
-   for(let z of zones){let xx=xp(z.start),xe=xp(z.end??last),yy=y(z.hi),yb=y(z.lo);if(xe<=xx)continue;c.fillStyle=color(z.side);c.globalAlpha=z.kind==='FVG'?.09:.14;c.fillRect(xx,yy,xe-xx,yb-yy);c.globalAlpha=.65;c.setLineDash(z.kind==='FVG'?[2,3]:[]);c.strokeStyle=color(z.side);c.strokeRect(xx,yy,xe-xx,yb-yy);c.setLineDash([]);c.globalAlpha=1;if(xe-xx>30)c.fillText(z.kind,xx+2,Math.max(top+10,yy+10))}
-   for(let l of (ov.levels||[]).filter(z=>z.start<last&&(z.end==null||z.end>first)&&z.price>=low&&z.price<=high).filter(z=>z.end==null&&$('smcMode132').value==='detail').slice(-4)){c.strokeStyle=color(-l.side);c.globalAlpha=.5;c.setLineDash([2,4]);c.beginPath();c.moveTo(xp(l.start),y(l.price));c.lineTo(xp(l.end??last),y(l.price));c.stroke();c.setLineDash([]);c.globalAlpha=1}
+   paintZones44(c,ov.zones||[],first,last,low,high,xp,y,left,right,top,bottom,plotRight,labels);
+   paintSwings44(c,ov.levels||[],first,last,xp,y,left,right,top,bottom,plotRight,labels,sr);
  }
  let mv=Math.max(...r.map(a=>a.v),1);r.forEach((a,i)=>{let col=color(a.c>=a.o?1:-1);c.strokeStyle=c.fillStyle=col;c.beginPath();c.moveTo(x(i),y(a.h));c.lineTo(x(i),y(a.l));c.stroke();c.fillRect(x(i)-Math.max(1,dx*.3),Math.min(y(a.o),y(a.c)),Math.max(2,dx*.6),Math.max(1,Math.abs(y(a.o)-y(a.c))))});
  if($('whales').checked){let big=[];r.forEach((q,i)=>{if(q.flow_ok===1){for(let [side,v] of [[1,q.lb],[-1,q.ls]])if(v>0)big.push({i,side,v})}});big.sort((a,b)=>b.v-a.v);for(let q of big.slice(0,6)){let xx=x(q.i),yy=Math.max(top+12,Math.min(bottom-12,y(q.side===1?r[q.i].l:r[q.i].h))),rad=Math.min(15,7+Math.log1p(q.v));c.strokeStyle=color(q.side);c.globalAlpha=.8;c.beginPath();c.arc(xx,yy,rad,0,Math.PI*2);c.stroke();c.globalAlpha=1;c.fillStyle=color(q.side);c.font='10px system-ui';let txt=num(q.v,1)+' BTC';c.fillText(txt,Math.max(left,Math.min(right-c.measureText(txt).width,xx-rad)),Math.max(top+10,yy-rad-3))}} if(showStructure){for(let e of (ov.events||[]).filter(e=>e.s>=first&&e.s<last).slice($('smcMode132').value==='detail'?-7:-2)){let i=index(e.s);if(i<0||e.price<low||e.price>high)continue;let col=e.kind==='SWEEP'?'#f1be75':color(e.side);c.strokeStyle=c.fillStyle=col;c.setLineDash([3,3]);c.beginPath();c.moveTo(xp(e.pivot),y(e.price));c.lineTo(x(i),y(e.price));c.stroke();c.setLineDash([]);c.font='10px system-ui';c.fillText(e.kind,Math.max(left,Math.min(right-42,x(i)-12)),Math.max(top+10,y(e.price)-4))}}
  function line(v,label,col){if(v==null||v<low||v>high)return;c.setLineDash([4,3]);c.strokeStyle=col;c.beginPath();c.moveTo(left,y(v));c.lineTo(right,y(v));c.stroke();c.setLineDash([]);c.fillStyle=col;c.font='11px system-ui';if(label)c.fillText(label+' '+num(v,1),left+4,Math.max(top+11,y(v)-3))}
- if(!offset&&$('sr132').checked)for(const z of state.sr132?.levels||[])line(z.price,srLabel132(z),z.side===1?'#efb66d':'#64aaf4');if(!offset)line(state.price,'','#dce5f4');if(!offset&&showSignals&&a?.status==='open'){line(a.entry,'ENTRY','#86a9ff');line(a.tp,'TP','#27d9b6');line(a.sl,'SL','#ff667c')}
+ for(const z of sr)line(z.price,srLabel132(z),z.side===1?'#efb66d':'#64aaf4');if(!offset)line(state.price,'','#dce5f4');if(!offset&&showSignals&&a?.status==='open'){line(a.entry,'ENTRY','#86a9ff');line(a.tp,'TP','#27d9b6');line(a.sl,'SL','#ff667c')}
+ if(profileWidth)paintProfilePoc44(c,p,left,right,top,bottom,profileWidth,y,labels);
  if(showSignals){const counts=new Map();for(let t of state.chart_signals||[]){if((t.tf||3)!==state.tf)continue;let i=index(t.s+(t.tf||3)*60000-1);if(i<0)continue;let k=i+':'+t.side+':'+(t.strategy?'research':'strict'),j=counts.get(k)||0;if(j)continue;counts.set(k,j+1);let xx=x(i),yy=t.side===1?Math.min(bottom-14,y(r[i].l)+13+j*13):Math.max(top+13,y(r[i].h)-13-j*13);let col=color(t.side);c.fillStyle=col;c.strokeStyle=col;c.beginPath();c.moveTo(xx,yy+(t.side===1?-5:5));c.lineTo(xx-4,yy+(t.side===1?2:-2));c.lineTo(xx+4,yy+(t.side===1?2:-2));c.closePath();c.fill();c.font='bold 10px system-ui';let label=(t.strategy?'R ':'')+(t.side===1?'LONG':'SHORT');c.fillText(label,Math.max(left,Math.min(right-c.measureText(label).width,xx-c.measureText(label).width/2)),yy+(t.side===1?12:-7))}}
  if($('history').checked){for(let t of state.chart_signals||[]){if((t.tf||3)!==state.tf||t.closed==null||t.exit==null)continue;let i=index(t.closed);if(i<0||t.exit<low||t.exit>high)continue;c.fillStyle=t.status==='TP'?'#27d9b6':t.status==='SL'?'#ff667c':'#a3afc0';c.font='bold 10px system-ui';c.fillText('× '+t.status,Math.max(left,Math.min(right-50,x(i)+3)),Math.max(top+10,y(t.exit)-3))}}
  c.restore();if(!offset&&Number.isFinite(state.price)){let yy=y(state.price);c.fillStyle='#1c7669';c.fillRect(right,yy-10,w-right,20);c.fillStyle='#fff';c.font='bold 10px system-ui';c.fillText(num(state.price,1),right+3,yy+4)}let lastLabel=-100;r.forEach((a,i)=>{let col=color(a.c>=a.o?1:-1);c.fillStyle=col;c.globalAlpha=.35;c.fillRect(x(i)-dx*.3,h-23-a.v/mv*25,dx*.6,a.v/mv*25);c.globalAlpha=1;if(i%Math.max(1,Math.floor(r.length/4))===0){c.fillStyle='#a3afc0';c.font='10px system-ui';let label=clock(a.s);let lx=Math.max(left,Math.min(right-c.measureText(label).width,x(i)));if(lx>lastLabel+36){c.fillText(label,lx,h-5);lastLabel=lx}}});
@@ -4903,7 +4923,9 @@ const tvClockFmt=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-
 const tvDateFmt=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});const tvDate=t=>tvDateFmt.format(new Date(t*1000));const tvDayFmt=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit'});const tvYearFmt=new Intl.DateTimeFormat('en',{timeZone:'Asia/Seoul',year:'numeric'});
 function tvStatus(t){$('tvStatus112').textContent=t}
 
-const tvCfg403={mode:'cursor',draft:null,volume:true,grid:true,log:false,auto:true,drawings:{}};
+const tvCfg403={mode:'cursor',draft:null,volume:true,grid:true,log:false,auto:true,profile:true,drawings:{}};
+try{tvCfg403.profile=localStorage.getItem('smc.chart.profile44')!=='off'}catch(_){}
+$('tvProfile44').setAttribute('aria-pressed',String(tvCfg403.profile));
 try{const saved=JSON.parse(localStorage.getItem('smc.chart.draw403')||'{}');for(const tf of [1,3,5,15,60,240])if(Array.isArray(saved[tf]))tvCfg403.drawings[tf]=saved[tf].filter(d=>['trend','hline','measure'].includes(d.kind)&&Number.isFinite(d.a?.t)&&Number.isFinite(d.a?.p)&&d.a.p>0&&(d.kind==='hline'||(Number.isFinite(d.b?.t)&&Number.isFinite(d.b?.p)&&d.b.p>0))).slice(-50)}catch(_){}
 const tvButtons403={cursor:'tvCursor403',trend:'tvTrend403',hline:'tvHline403',measure:'tvMeasure403'};
 function tvCount403(){return Math.max(22,Math.min(80,Math.floor(($('tvPlot403').clientWidth-68)/7)))}
@@ -4924,15 +4946,19 @@ function tvInit112(){
  const L=window.LightweightCharts,host=$('tv112');if(!L?.createChart||!L.CandlestickSeries||!L.createSeriesMarkers)return false;
  try{
   host.hidden=false;$('cv').hidden=true;
-  let chart=L.createChart(host,{autoSize:true,layout:{background:{type:'solid',color:'#131722'},textColor:'#b2b5be',fontSize:12,attributionLogo:true},grid:{vertLines:{color:'#242a38'},horzLines:{color:'#242a38'}},rightPriceScale:{borderColor:'#363a45',scaleMargins:{top:.10,bottom:.20},alignLabels:true,minimumWidth:68},timeScale:{borderColor:'#363a45',timeVisible:true,secondsVisible:false,rightOffset:5,barSpacing:8,minBarSpacing:2,tickMarkFormatter:(t,type)=>typeof t==='number'?(type===0?tvYearFmt.format(new Date(t*1000)):type<=2?tvDayFmt.format(new Date(t*1000)):tvClock(t)):null},localization:{locale:'ko-KR',timeFormatter:tvDate},crosshair:{mode:L.CrosshairMode.Normal,vertLine:{color:'#68788f',labelBackgroundColor:'#37465a'},horzLine:{color:'#68788f',labelBackgroundColor:'#37465a'}},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:true},handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true},kineticScroll:{touch:true,mouse:false}});
-  tv112.chart=chart;tv112.series=chart.addSeries(L.CandlestickSeries,{upColor:'#089981',downColor:'#f23645',borderVisible:false,wickUpColor:'#089981',wickDownColor:'#f23645',priceFormat:{type:'price',precision:1,minMove:.1},lastValueVisible:false,priceLineVisible:false});
+  let chart=L.createChart(host,{autoSize:true,layout:{background:{type:'solid',color:'#101827'},textColor:'#b2bfd0',fontSize:12,attributionLogo:true},grid:{vertLines:{color:'#202b3d'},horzLines:{color:'#202b3d'}},rightPriceScale:{borderColor:'#363a45',scaleMargins:{top:.10,bottom:.20},alignLabels:true,minimumWidth:68},timeScale:{borderColor:'#363a45',timeVisible:true,secondsVisible:false,rightOffsetPixels:tvCfg403.profile?78:36,barSpacing:8,minBarSpacing:2,tickMarkFormatter:(t,type)=>typeof t==='number'?(type===0?tvYearFmt.format(new Date(t*1000)):type<=2?tvDayFmt.format(new Date(t*1000)):tvClock(t)):null},localization:{locale:'ko-KR',timeFormatter:tvDate},crosshair:{mode:L.CrosshairMode.Normal,vertLine:{color:'#68788f',labelBackgroundColor:'#37465a'},horzLine:{color:'#68788f',labelBackgroundColor:'#37465a'}},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:true},handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true},kineticScroll:{touch:true,mouse:false}});
+  tv112.chart=chart;tv112.series=chart.addSeries(L.CandlestickSeries,{upColor:'#20ad96',downColor:'#ef657b',borderVisible:false,wickUpColor:'#20ad96',wickDownColor:'#ef657b',priceFormat:{type:'price',precision:1,minMove:.1},lastValueVisible:false,priceLineVisible:false});
   tv112.volume=chart.addSeries(L.HistogramSeries,{priceFormat:{type:'volume'},priceScaleId:'',lastValueVisible:false,priceLineVisible:false});tv112.volume.priceScale().applyOptions({scaleMargins:{top:.82,bottom:0}});
   tv112.markers=L.createSeriesMarkers(tv112.series,[]);
-  const primitive={attached(p){this.requestUpdate=p.requestUpdate},detached(){this.requestUpdate=null},paneViews(){return [this.view]},view:{zOrder:()=> 'normal',renderer:()=>({draw:target=>target.useMediaCoordinateSpace(scope=>tvPaint112(scope))})}};
+  const overlayRenderer={
+   drawBackground(target){target.useMediaCoordinateSpace(tvPaintProfile44)},
+   draw(target){target.useMediaCoordinateSpace(tvPaint112)},
+  };
+  const primitive={attached(p){this.requestUpdate=p.requestUpdate},detached(){this.requestUpdate=null},paneViews(){return [this.view]},view:{zOrder:()=> 'normal',renderer:()=>overlayRenderer}};
   tv112.primitive=primitive;tv112.series.attachPrimitive(primitive);
   chart.subscribeClick(tvClick403);tvApply403();
   chart.subscribeCrosshairMove(p=>{tv112.hover=!!(p.time&&p.point);if(!tv112.hover){tvOHLC112();return}let r=tv112.rows.get(Number(p.time)*1000);tvLegend403(r);if(r)$('ohlc').textContent=tvDate(p.time)+' · 시 '+num(r.o,1)+' · 고 '+num(r.h,1)+' · 저 '+num(r.l,1)+' · 종 '+num(r.c,1)+(r.forming?' · 진행봉':' · 확정봉');else $('ohlc').textContent='저장된 캔들 없음'});
-  chart.timeScale().subscribeVisibleLogicalRangeChange(r=>{if(r&&r.from<20)tvMore112()});
+  chart.timeScale().subscribeVisibleLogicalRangeChange(r=>{tvProfileInfo44(tvLatestVisible44(r));if(r&&r.from<20)tvMore112()});
   tvStatus('TradingView Lightweight Charts · KST');return true;
  }catch(e){console.warn('chart init',e);try{tv112.chart?.remove()}catch(_){}tv112.chart=null;tv112.disabled=true;host.hidden=true;$('cv').hidden=false;tvStatus('기본 차트 · TradingView 초기화 실패');return false}
 }
@@ -4944,12 +4970,131 @@ function tvDraw112(){if(!state||state.tf!==Number($('tf').value)||$('page-chart'
  const bars=[],vol=[],sorted=[...q.rows.values()].sort((a,b)=>a.s-b.s),step=state.tf*60000;
  for(let i=0;i<sorted.length;i++){let r=sorted[i];if(i&&r.s-sorted[i-1].s>step){let start=sorted[i-1].s+step;let missing=Math.min(120,Math.floor((r.s-start)/step));for(let j=0;j<missing;j++){let time=(start+j*step)/1000;bars.push({time});vol.push({time})}}let time=r.s/1000;bars.push({time,open:r.o,high:r.h,low:r.l,close:r.c});vol.push({time,value:r.v,color:r.c>=r.o?'#08998170':'#f2364570'})}
  const key=JSON.stringify([bars,vol]);if(key!==q.dataKey){q.dataKey=key;q.current=bars;const oldN=prev.length;let common=oldN&&bars.length>=oldN&&prev.every((v,i)=>i===oldN-1?v.time===bars[i]?.time:JSON.stringify(v)===JSON.stringify(bars[i])&&JSON.stringify(q.prevVol[i])===JSON.stringify(vol[i]));q.prevVol=vol;if(common&&oldN&&bars.length-oldN<=1){for(let i=oldN-1;i<bars.length;i++){q.series.update(bars[i]);q.volume.update(vol[i])}}else{q.series.setData(bars);q.volume.setData(vol);if(vr&&!reset&&oldFirst!=null){let shift=bars.findIndex(v=>v.time===oldFirst);if(shift>=0)ts.setVisibleLogicalRange({from:vr.from+shift,to:vr.to+shift})}}
- if(reset||!oldN){if(bars.length)ts.setVisibleLogicalRange({from:Math.max(0,bars.length-tvCount403()),to:bars.length+4})}else if(atEnd&&bars.length>oldN&&bars[0]?.time===oldFirst){ts.scrollToRealTime()}}
- tvMarks112();tvLines112();q.primitive?.requestUpdate?.();tvOHLC112();if(!bars.length)tvStatus('TradingView · 캔들 수집 중');else if(!q.rangeLoading)tvStatus('TradingView · 저장봉 '+q.rows.size+'개'+(q.done?' · 과거 끝':''));
+ if(reset||!oldN){if(bars.length){ts.setVisibleLogicalRange({from:Math.max(0,bars.length-tvCount403()),to:bars.length+4});ts.applyOptions({rightOffsetPixels:tvCfg403.profile?78:36})}}else if(atEnd&&bars.length>oldN&&bars[0]?.time===oldFirst){ts.scrollToRealTime()}}
+ tvMarks112();tvLines112();q.primitive?.requestUpdate?.();tvOHLC112();tvProfileInfo44(tvLatestVisible44());if(!bars.length)tvStatus('TradingView · 캔들 수집 중');else if(!q.rangeLoading)tvStatus('TradingView · 저장봉 '+q.rows.size+'개'+(q.done?' · 과거 끝':''));
+}
+function tvLatestVisible44(range=tv112.chart?.timeScale().getVisibleLogicalRange()){
+ const last=tv112.current.length-1;
+ return Boolean(range&&last>=0&&range.from<=last&&range.to>=last);
+}
+function tvProfileInfo44(atLatest){
+ const node=$('tvProfileStatus44'),p=state?.terminal20?.profile;
+ node.hidden=!tvCfg403.profile;
+ if(node.hidden)return;
+ const label=!atLatest?'프로필 · 최신 차트에서 표시':p?.chart_levels?.length?
+  '프로필 · 검증 '+p.n+'/'+p.total+'분 · POC '+num(p.poc,1)+' · '+tvClock(p.end/1000)+' KST 기준':
+  '프로필 · 검증된 Bybit 체결 수집 중';
+ if(node.textContent!==label)node.textContent=label;
+ node.title='최근 검증 구간의 가격대별 Bybit 체결 금액(USDT)';
+}
+$('tvProfile44').onclick=()=>{
+ tvCfg403.profile=!tvCfg403.profile;
+ $('tvProfile44').setAttribute('aria-pressed',String(tvCfg403.profile));
+ try{localStorage.setItem('smc.chart.profile44',tvCfg403.profile?'on':'off')}catch(_){}
+ const scale=tv112.chart?.timeScale(),range=scale?.getVisibleLogicalRange();
+ if(scale){scale.applyOptions({rightOffsetPixels:tvCfg403.profile?78:36});if(range&&!tvLatestVisible44(range))scale.setVisibleLogicalRange(range)}
+ draw();
+};
+function profileWidth44(width){return Math.min(72,width*.28)}
+function paintProfileBars44(c,p,right,top,bottom,width,yy){
+ const levels=p?.chart_levels||[];
+ const peak=Math.max(0,...levels.map(v=>v.volume));
+ if(!(peak>0))return;
+ c.save();
+ for(const level of levels){
+  const hi=yy(level.hi),lo=yy(level.lo);
+  if(!Number.isFinite(hi)||!Number.isFinite(lo)||lo<=top||hi>=bottom)continue;
+  const y=Math.max(hi,top),height=Math.min(lo,bottom)-y;
+  const span=width*level.volume/peak;
+  c.fillStyle=level.lo<=p.poc&&p.poc<level.hi?'#9676d99c':level.hi>=p.val&&level.lo<=p.vah?'#8d76cc64':'#6e62a740';
+  c.fillRect(right-span,y,span,Math.max(.6,height-.5));
+ }
+ c.restore();
+}
+function paintChartLabel44(c,label,x,y,left,right,top,bottom,col,placed){
+ c.font='600 10px system-ui';
+ const width=c.measureText(label).width+10,height=15;
+ if(width>right-left||bottom-top<height)return;
+ x=Math.max(left,Math.min(x,right-width));
+ y=Math.max(top,Math.min(y,bottom-height));
+ if(placed.some(r=>x<r.x+r.w+3&&x+width+3>r.x&&y<r.y+17&&y+17>r.y))return;
+ placed.push({x,y,w:width});
+ c.fillStyle='#172034ed';c.fillRect(x,y,width,height);
+ c.fillStyle=col;c.fillText(label,x+5,y+11);
+}
+function paintProfilePoc44(c,p,left,right,top,bottom,width,yy,placed){
+ const y=yy(p.poc);
+ if(!Number.isFinite(y)||y<top||y>=bottom)return;
+ c.strokeStyle='#f2ce83';c.lineWidth=1.4;
+ c.beginPath();c.moveTo(Math.max(left,right-width-24),y);c.lineTo(right,y);c.stroke();c.lineWidth=1;
+ const label='POC '+num(p.poc,1);
+ c.font='600 10px system-ui';
+ paintChartLabel44(c,label,right-c.measureText(label).width-14,y-17,left,right,top,bottom,'#f2ce83',placed);
+}
+function tvPaintProfile44({context:c,mediaSize:{width:w,height:h}}){
+ if(!tvCfg403.profile||!tvLatestVisible44())return;
+ paintProfileBars44(c,state?.terminal20?.profile,w,0,h,profileWidth44(w),v=>tv112.series.priceToCoordinate(v));
+}
+function paintZones44(c,zones,a,b,lo,hi,xx,yy,left,right,top,bottom,zoneRight,placed){
+ for(const z of pickZones132(zones,a,b,lo,hi)){
+  const x=xx(z.start),end=z.end==null||z.end>b?zoneRight:xx(z.end),y=yy(z.hi),base=yy(z.lo);
+  if(![x,end,y,base].every(Number.isFinite)||end<=x||base<=top||y>=bottom)continue;
+  const x0=Math.max(x,left),x1=Math.min(end,zoneRight);
+  if(x1<=x0)continue;
+  const col=z.side===1?'#5be0bf':'#fa8399',fvg=z.kind==='FVG';
+  c.fillStyle=z.side===1?(fvg?'#207b7138':'#207b715e'):(fvg?'#a8425935':'#a842595e');
+  c.fillRect(x0,y,x1-x0,base-y);
+  c.strokeStyle=z.side===1?'#5be0bf88':'#fa839988';
+  c.setLineDash(fvg?[3,3]:[]);c.strokeRect(x0,y,x1-x0,base-y);c.setLineDash([]);
+  if(x1-x0>=46)paintChartLabel44(c,(z.side===1?'상승 ':'하락 ')+z.kind,x0+3,y+2,left,right,top,bottom,col,placed);
+ }
+}
+function paintSwings44(c,levels,a,b,xx,yy,left,right,top,bottom,lineRight,placed,sr){
+ const detail=$('smcMode132').value==='detail';
+ const visible=levels.filter(z=>z.start<=b&&(z.end==null||z.end>=a)).sort((x,y)=>x.start-y.start);
+ const active=[1,-1].map(side=>visible.findLast(z=>z.side===side&&(z.end==null||z.end>b))).filter(Boolean);
+ const picked=detail?visible.slice(-8):active;
+ for(const z of picked){
+  const x=xx(z.start),y=yy(z.price),end=z.end==null||z.end>b?lineRight:xx(z.end);
+  if(![x,y,end].every(Number.isFinite)||y<top||y>=bottom||x>=end)continue;
+  const col=z.side===1?'#f199a7':'#7dddc9';
+  c.strokeStyle=z.side===1?'#f199a788':'#7dddc988';
+  c.setLineDash([4,4]);c.beginPath();c.moveTo(Math.max(left,x),y);c.lineTo(end,y);c.stroke();c.setLineDash([]);
+  if(active.includes(z)&&!sr.some(level=>Math.abs(level.price-z.price)<.05)){
+   const label=(z.side===1?'스윙 고점 ':'스윙 저점 ')+num(z.price,1);
+   c.font='600 10px system-ui';
+   paintChartLabel44(c,label,lineRight-c.measureText(label).width-13,y+2,left,right,top,bottom,col,placed);
+  }
+ }
 }
 function srLabel132(z){return (z.side===1?'R':'S')+' '+z.strength+'/5 '+(z.p==null?'—':Math.round(z.p*100)+'%')}
-function pickZones132(zones,a,b,lo,hi){let list=zones.filter(z=>z.start<=b&&(z.end==null||z.end>=a)&&(lo==null||z.hi>=lo&&z.lo<=hi));if($('smcMode132').value==='detail')return list.sort((x,y)=>x.start-y.start).slice(-12);let ref=state?.sr132?.ref??state?.candles?.at(-1)?.c;let candidates=list.filter(z=>z.end==null||z.end>b).filter(z=>ref==null||Math.abs((z.hi+z.lo)/2-ref)<=ref*.025).sort((x,y)=>Math.abs((x.hi+x.lo)/2-ref)-Math.abs((y.hi+y.lo)/2-ref)||y.start-x.start);let out=[];for(let z of candidates){if(out.some(q=>q.side===z.side||Math.min(q.hi,z.hi)>=Math.max(q.lo,z.lo)))continue;out.push(z);if(out.length>=2)break}return out}
-function paintSR132(c,w,h,yy){let used=[];for(const z of state.sr132?.levels||[]){let y=yy(z.price);if(y==null||y<15||y>h-18)continue;let col=z.side===1?'#efb66d':'#64aaf4';c.strokeStyle=col;c.globalAlpha=.75;c.lineWidth=z.strength>=4?1.5:1;c.setLineDash([5,4]);c.beginPath();c.moveTo(w*.12,y);c.lineTo(w,y);c.stroke();c.setLineDash([]);c.globalAlpha=1;c.lineWidth=1;if(used.some(v=>Math.abs(v-y)<20))continue;used.push(y);let txt=srLabel132(z)+' · '+num(z.price,1);c.font='bold 11px system-ui';let tw=c.measureText(txt).width;c.fillStyle='#111b28';c.fillRect(w-tw-12,y-15,tw+12,14);c.fillStyle=col;c.fillText(txt,w-tw-6,y-4)}}
+function pickZones132(zones,a,b,lo,hi){
+ const visible=zones.filter(z=>z.start<=b&&(z.end==null||z.end>=a)&&(lo==null||z.hi>=lo)&&(hi==null||z.lo<=hi));
+ if($('smcMode132').value==='detail')return visible.sort((x,y)=>x.start-y.start).slice(-8);
+ const ref=Number.isFinite(lo)&&Number.isFinite(hi)?(lo+hi)/2:state?.candles?.at(-1)?.c;
+ const distance=z=>Number.isFinite(ref)?Math.abs((z.hi+z.lo)/2-ref):0;
+ const active=visible.filter(z=>z.end==null||z.end>b).sort((x,y)=>distance(x)-distance(y)||y.start-x.start);
+ const selected=[];
+ for(const z of active){
+  if(selected.some(q=>q.side===z.side||Math.min(q.hi,z.hi)>=Math.max(q.lo,z.lo)))continue;
+  selected.push(z);
+  if(selected.length===2)break;
+ }
+ return selected;
+}
+function paintSR132(c,w,h,yy,reserve,labels,levels){
+ for(const z of levels){
+  const y=yy(z.price);
+  if(!Number.isFinite(y)||y<15||y>h-18)continue;
+  const col=z.side===1?'#efb66d':'#64aaf4';
+  c.strokeStyle=col;c.globalAlpha=.70;c.lineWidth=z.strength>=4?1.5:1;
+  c.setLineDash([5,4]);c.beginPath();c.moveTo(w*.12,y);c.lineTo(w-reserve,y);c.stroke();
+  c.setLineDash([]);c.globalAlpha=1;c.lineWidth=1;
+  const txt=srLabel132(z)+' · '+num(z.price,1);
+  c.font='600 10px system-ui';
+  paintChartLabel44(c,txt,w-reserve-c.measureText(txt).width-14,y-16,2,w-reserve,2,h-2,col,labels);
+ }
+}
 function renderSR132(s){let d=s.sr132||{},el=$('srBody132');if(!el)return;let out='<div class="sr132head"><span class="sr132meta">'+esc(d.minutes??'—')+'분 이내 도달 · '+esc(d.reason||'대기')+'</span><span class="sr132meta">기준 '+num(d.ref,1)+'</span></div>';for(const side of [1,-1]){let list=(d.levels||[]).filter(z=>z.side===side);out+='<div class="sr132tag" style="color:'+(side===1?'#efb66d':'#64aaf4')+';margin-top:10px">'+(side===1?'저항 · R':'지지 · S')+'</div>';if(!list.length)out+='<div class="sr132desc">유효 레벨 부족</div>';for(const z of list){out+='<div class="sr132row"><div><b>'+num(z.price,1)+'</b><div class="sr132meta">강도 '+z.strength+'/5 · 피벗 '+z.touches+'회 · '+num(z.distance,2)+' ATR</div></div><div class="sr132prob"><strong>'+(z.p==null?'—':num(z.p*100,0)+'%')+'</strong><div class="sr132meta">'+(z.p==null?'표본 '+z.n+'/'+(d.min_n||20):z.hits+'/'+z.n+'회 · '+esc(z.cohort))+'</div></div>'+(z.interval?'<div class="sr132meta" style="grid-column:1/-1">95% Wilson 구간 '+num(z.interval[0]*100,0)+'–'+num(z.interval[1]*100,0)+'%</div>':'')+'</div>'}}out+='<div class="sr132desc">'+(d.asof?'기준봉 '+esc(date(d.asof))+' · ':'')+'비중첩 과거 관측 '+(d.origins||0)+'회. 도달은 가격 접촉이며 반전·승률이 아님.</div><details><summary class="sr132meta">강도와 확률 산정 기준</summary><div class="sr132desc">기본 1점 + 반복 피벗 + 꼬리 거부 + 최근 30봉 + 거래량 증가 각 1점. 확률은 동일 방향·ATR 거리 구간별 가장 가까운 레벨의 과거 10봉 도달 비율이며 표본 20회 이상일 때 표시. 강도군 표본 충분 시 함께 비교. 미래봉 미사용, 공백 구간 제외. 잠정 레벨은 확률 미표시.</div></details>';el.innerHTML=out}
 
 function tvAll112(){return [...tv112.history,{overlays:state.overlays,chart_signals:state.chart_signals}]}
@@ -4958,12 +5103,61 @@ function tvMarks112(){const q=tv112,marks=[],seen=new Set(),step=state.tf*60000;
  if($('whales').checked){let list=[...q.rows.values()].filter(r=>r.flow_ok===1).flatMap(r=>[[r,1,r.lb],[r,-1,r.ls]]).filter(x=>x[2]>0);list.sort((a,b)=>b[2]-a[2]);for(const [r,s,v] of list.slice(0,30))add(r.s,s===1?'belowBar':'aboveBar','circle',tvColor(s),'🐋 '+num(v,1)+' BTC',Math.min(2,.6+Math.log1p(v)/3))}
  marks.sort((a,b)=>a.time-b.time);const key=JSON.stringify(marks);if(key!==q.markKey){q.markKey=key;q.markers.setMarkers(marks)} }
 function tvLines112(){const q=tv112,L=window.LightweightCharts;let a=(state.tf===3&&state.active?.status==='open'?state.active:null)||((state.multi915?.active||[]).find(x=>x.tf===state.tf&&x.status==='open'));let data=[];tvLiveLine403();if($('signals').checked&&a)for(let [v,t,c] of [[a.entry,'ENTRY','#86a9ff'],[a.tp,'TP','#27d9b6'],[a.sl,'SL','#ff667c']])if(Number.isFinite(v))data.push([v,t,c]);if($('walls12').checked){let v=(state.flow1200?.walls||[]).at(-1);if(v&&Date.now()-v[0]<20000){data.push([v[1],'매수 호가벽 '+num(v[2],0),'#22aa99'],[v[3],'매도 호가벽 '+num(v[4],0),'#e16f82'])}}const key=JSON.stringify(data);if(key===q.lineKey)return;q.lineKey=key;for(const l of q.lines)q.series.removePriceLine(l);q.lines=data.map(([price,title,color])=>q.series.createPriceLine({price,title,color,lineWidth:1,lineStyle:L.LineStyle.Dashed,axisLabelVisible:true}));}
-function tvPaint112({context:c,mediaSize:{width:w,height:h}}){if(!state||!tv112.series)return;const q=tv112,ts=q.chart.timeScale(),range=ts.getVisibleRange();if(!range)return;let a=Number(range.from)*1000,b=Number(range.to)*1000;let first=q.current[0]?.time*1000,last=q.current.at(-1)?.time*1000;const xx=t=>{if(t<first)return -8;if(t>last)return w;let x=ts.timeToCoordinate(t/1000);return x==null?null:x},yy=v=>q.series.priceToCoordinate(v);const zs=new Map(),ev=new Map(),ls=new Map();for(const x of tvAll112()){for(const z of x.overlays?.zones||[])zs.set([z.kind,z.side,z.start,z.lo,z.hi].join(':'),z);for(const z of x.overlays?.events||[])ev.set([z.kind,z.side,z.s,z.price].join(':'),z);for(const z of x.overlays?.levels||[])ls.set([z.side,z.pivot,z.price].join(':'),z)}c.save();c.beginPath();c.rect(0,0,w,h);c.clip();if($('walls12').checked){let step=state.tf*60000,ww=state.flow1200?.walls||[],max=Math.max(1,...ww.flatMap(v=>[v[2],v[4]]));for(let v of ww){let bt=Math.floor(v[0]/step)*step;if(bt<a||bt>b)continue;let x=xx(bt);if(x==null)continue;for(let [price,usd,col] of [[v[1],v[2],'#22aa99'],[v[3],v[4],'#e16f82']]){let y=yy(price);if(y==null||y<0||y>h)continue;c.fillStyle=col;c.globalAlpha=.12+.35*Math.sqrt(usd/max);c.fillRect(x-2,y-1,4,3)}}c.globalAlpha=1}if($('sr132').checked&&b>=last-state.tf*60000*5)paintSR132(c,w,h,yy);tvPaintDraw403(c,w,h,xx,yy);if(!$('structure').checked){c.restore();return}c.font='10px system-ui';const labels132=[];function text132(txt,x,y){if(labels132.some(p=>Math.abs(p[0]-x)<72&&Math.abs(p[1]-y)<17))return;labels132.push([x,y]);c.fillText(txt,x,y)}for(const z of pickZones132([...zs.values()],a,b,null,null)){let x=xx(z.start),xe=z.end==null?w:xx(z.end),y=yy(z.hi),ye=yy(z.lo);if([x,xe,y,ye].some(v=>v==null)||xe<=x||ye<0||y>h)continue;c.fillStyle=tvColor(z.side);c.globalAlpha=.10;c.fillRect(x,y,xe-x,ye-y);c.globalAlpha=.55;c.strokeStyle=tvColor(z.side);c.setLineDash(z.kind==='FVG'?[3,3]:[]);c.strokeRect(x,y,xe-x,ye-y);c.globalAlpha=1;c.setLineDash([]);if(xe-Math.max(0,x)>40)text132(z.kind,Math.max(2,x+3),Math.max(11,y+11))}
- for(const z of [...ls.values()].filter(z=>$('smcMode132').value==='detail'&&z.start<=b&&(z.end==null||z.end>=a)).sort((a,b)=>a.start-b.start).slice(-10)){let x=xx(z.start),xe=z.end==null?w:xx(z.end),y=yy(z.price);if([x,xe,y].some(v=>v==null))continue;c.strokeStyle=tvColor(-z.side);c.globalAlpha=.55;c.setLineDash([2,4]);c.beginPath();c.moveTo(x,y);c.lineTo(xe,y);c.stroke();c.globalAlpha=1}
- for(const z of [...ev.values()].filter(z=>z.s>=a&&z.s<=b).sort((a,b)=>a.s-b.s).slice($('smcMode132').value==='detail'?-18:-2)){let x=xx(z.pivot),xe=xx(z.s),y=yy(z.price);if([x,xe,y].some(v=>v==null))continue;c.strokeStyle=c.fillStyle=z.kind==='SWEEP'?'#efbf70':tvColor(z.side);c.setLineDash([3,3]);c.beginPath();c.moveTo(x,y);c.lineTo(xe,y);c.stroke();c.setLineDash([]);text132(z.kind,Math.max(2,Math.min(w-44,xe-10)),Math.max(10,y-4))}c.restore()}
+function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
+ if(!state||!tv112.series)return;
+ const q=tv112,ts=q.chart.timeScale(),range=ts.getVisibleRange();
+ if(!range)return;
+ const a=Number(range.from)*1000,b=Number(range.to)*1000;
+ const first=q.current[0]?.time*1000,last=q.current.at(-1)?.time*1000;
+ const xx=t=>t<first?-8:t>last?w:ts.timeToCoordinate(t/1000);
+ const yy=v=>q.series.priceToCoordinate(v);
+ const profile=tvCfg403.profile&&tvLatestVisible44()?state.terminal20?.profile:null;
+ const reserve=profile?.chart_levels?.length?profileWidth44(w):0;
+ const zoneRight=reserve?Math.max(w-reserve-3,Math.min(w,xx(last)+4)):w;
+ const sr=$('sr132').checked&&b>=last-state.tf*60000*5?(state.sr132?.levels||[]):[];
+ const labels=[],zones=new Map(),events=new Map(),levels=new Map();
+ if($('structure').checked){
+  for(const source of tvAll112()){
+   for(const z of source.overlays?.zones||[])zones.set([z.kind,z.side,z.start,z.lo,z.hi].join(':'),z);
+   for(const z of source.overlays?.events||[])events.set([z.kind,z.side,z.s,z.price].join(':'),z);
+   for(const z of source.overlays?.levels||[])levels.set([z.side,z.pivot,z.price].join(':'),z);
+  }
+ }
+ c.save();c.beginPath();c.rect(0,0,w,h);c.clip();
+ if(reserve)paintProfilePoc44(c,profile,2,w-1,2,h-2,reserve,yy,labels);
+ if($('structure').checked){
+  const hi=q.series.coordinateToPrice(0),lo=q.series.coordinateToPrice(h);
+  paintZones44(c,[...zones.values()],a,b,lo,hi,xx,yy,1,w-2,2,h-2,zoneRight,labels);
+  paintSwings44(c,[...levels.values()],a,b,xx,yy,1,w-2,2,h-2,zoneRight,labels,sr);
+  const limit=$('smcMode132').value==='detail'?8:2;
+  const drawn=[...events.values()].filter(z=>z.s>=a&&z.s<=b).sort((x,y)=>x.s-y.s).slice(-limit);
+  for(const z of drawn){
+   const x=xx(z.pivot),end=xx(z.s),y=yy(z.price);
+   if(![x,end,y].every(Number.isFinite)||y<0||y>h)continue;
+   const col=z.kind==='SWEEP'?'#efbf70':tvColor(z.side);
+   c.strokeStyle=col;c.setLineDash([3,3]);c.beginPath();c.moveTo(x,y);c.lineTo(end,y);c.stroke();c.setLineDash([]);
+   const label=z.kind==='SWEEP'?'스윕':z.kind==='BREAK'?'구조 돌파':z.kind;
+   paintChartLabel44(c,label,end-12,y-17,1,w-2,2,h-2,col,labels);
+  }
+ }
+ if($('walls12').checked){
+  const step=state.tf*60000,wall=state.flow1200?.walls||[],peak=Math.max(1,...wall.flatMap(v=>[v[2],v[4]]));
+  for(const v of wall){
+   const t=Math.floor(v[0]/step)*step,x=xx(t);
+   if(t<a||t>b||!Number.isFinite(x))continue;
+   for(const [price,usd,col] of [[v[1],v[2],'#22aa99'],[v[3],v[4],'#e16f82']]){
+    const y=yy(price);if(!Number.isFinite(y)||y<0||y>h)continue;
+    c.fillStyle=col;c.globalAlpha=.12+.35*Math.sqrt(usd/peak);c.fillRect(x-2,y-1,4,3);
+   }
+  }
+  c.globalAlpha=1;
+ }
+ paintSR132(c,w,h,yy,reserve,labels,sr);
+ tvPaintDraw403(c,w,h,xx,yy);c.restore();
+}
 async function tvMore112(){const q=tv112;if(!q.chart||q.rangeLoading||q.done||!q.rows.size||q.rows.size>=5000||$('page-chart').hidden||q.tf!==Number($('tf').value))return;const tf=q.tf,gen=q.generation,before=Math.min(...q.rows.keys());q.rangeLoading=true;tvStatus('과거 확정봉 불러오는 중…');try{let r=await fetch('/api/chart-history?tf='+tf+'&before='+before,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);let z=await r.json();if(gen!==q.generation||tf!==Number($('tf').value))return;for(const row of z.candles||[])if(!q.rows.has(row.s))q.rows.set(row.s,row);const boundary=(z.candles||[]).at(-1)?.s+tf*60000;if(Number.isFinite(boundary))for(const list of [z.overlays?.zones||[],z.overlays?.levels||[]])for(const v of list)if(v.end==null)v.end=boundary;q.history.push(z);q.done=!z.has_more||!(z.candles||[]).length;tvDraw112()}catch(e){if(gen===q.generation)tvStatus('과거 조회 실패 · 다시 왼쪽 이동')}finally{if(gen===q.generation)q.rangeLoading=false}}
 $('walls12').addEventListener('change',()=>draw());$('sr132').addEventListener('change',()=>draw());$('smcMode132').addEventListener('change',()=>draw());
-function draw(){if($('page-chart').hidden)return;tvTimer403();if(window.LightweightCharts&&tvInit112()){try{tvDraw112();return}catch(e){console.warn('TradingView draw',e);try{tv112.chart?.remove()}catch(_){}tv112.chart=null;tv112.disabled=true;$('tv112').hidden=true;$('cv').hidden=false;tvStatus('기본 차트 · TradingView 표시 오류')}}drawLegacy112()}
+function draw(){if($('page-chart').hidden)return;tvTimer403();if(window.LightweightCharts&&tvInit112()){try{tvDraw112();return}catch(e){console.warn('TradingView draw',e);try{tv112.chart?.remove()}catch(_){}tv112.chart=null;tv112.disabled=true;$('tv112').hidden=true;$('cv').hidden=false;tvStatus('기본 차트 · TradingView 표시 오류')}}tvProfileInfo44(!offset);drawLegacy112()}
 function tvZoom112(delta){const q=tv112;if(!q.chart)return false;let ts=q.chart.timeScale(),r=ts.getVisibleLogicalRange();if(r){let length=Math.max(10,Math.min(5000,(r.to-r.from)*delta));ts.setVisibleLogicalRange({from:r.to-length,to:r.to})}return true}
 function tvLatest112(){if(!tv112.chart)return false;tv112.chart.timeScale().scrollToRealTime();return true}
 $('tvLibrary112').addEventListener('load',()=>{draw()});$('tvLibrary112').addEventListener('error',()=>tvStatus('기본 차트 · TradingView CDN 연결 실패'));

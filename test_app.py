@@ -192,6 +192,50 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db):
             self.addCleanup(db.close)
 
+    def test_chart_profile_only_displays_verified_quote_volume_in_its_window(self):
+        terminal = self.engine.terminal20
+        t = END + 300000 + 1000
+        start = END - 30 * 60000
+        empty = terminal.profile(t)
+        self.assertEqual((empty['n'], empty['total'], empty['start'], empty['end']), (0, 30, start, END))
+        self.assertIsNone(empty['poc'])
+        self.assertEqual(empty['chart_levels'], [])
+
+        terminal.record_profile(start, 'strict', {
+            'buy': (start, 100, 2, 'Buy'), 'sell': (start, 100, 1, 'Sell'),
+        })
+        terminal.record_profile(END - 60000, 'anchored_open', {
+            'other': (END - 60000, 108, 1, 'Sell'),
+        })
+        for stamp, grade in ((start - 60000, 'strict'), (END, 'strict'), (start + 60000, 'missing')):
+            terminal.record_profile(stamp, grade, {'out': (stamp, 120, 1000, 'Buy')})
+
+        profile = terminal.profile(t)
+        self.assertEqual((profile['n'], profile['poc']), (2, 100))
+        self.assertEqual(profile['levels'][0], {'price': 100, 'buy': 200, 'sell': 100})
+        self.assertEqual(profile['chart_levels'], [
+            {'lo': 99.5, 'hi': 100.5, 'volume': 300},
+            {'lo': 107.5, 'hi': 108.5, 'volume': 108},
+        ])
+
+    def test_chart_profile_caps_bins_without_losing_observed_quote_volume(self):
+        terminal = self.engine.terminal20
+        stamp = END - 60000
+        prices = list(range(1000, 1500, 10)) + list(range(3000, 3500, 10))
+        terminal.record_profile(stamp, 'strict', {
+            str(price): (stamp, price, 2, 'Buy') for price in prices
+        })
+
+        profile = terminal.profile(END + 300000)
+        bars = profile['chart_levels']
+        self.assertEqual(profile['poc'], max(prices))
+        self.assertEqual(len(profile['levels']), 10)
+        self.assertLessEqual(len(bars), 64)
+        self.assertEqual(sum(bar['volume'] for bar in bars), 2 * sum(prices))
+        self.assertFalse(any(bar['lo'] <= 2300 <= bar['hi'] for bar in bars))
+        for price in prices:
+            self.assertEqual(sum(bar['lo'] <= price <= bar['hi'] for bar in bars), 1)
+
     async def recover_first_frame(self, body):
         session = FakeSession(body)
 
