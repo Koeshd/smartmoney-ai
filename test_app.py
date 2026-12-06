@@ -1,26 +1,643 @@
-import asyncio, tempfile, base64
+import sqlite3
+import datetime
+import json
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
 from aiohttp.test_utils import TestClient, TestServer
-from app import Collector,make_app,TOPICS,STEP,bucket
-async def main():
-    with tempfile.TemporaryDirectory() as d:
-        c=Collector(d+'/test.sqlite'); s=STEP*100; c.begin(s-1000); c.feed({'op':'subscribe','success':True},s-500)
-        for i,side,q in [(1,'Buy',2),(2,'Sell',1),(1,'Buy',2)]:
-            c.feed({'topic':TOPICS[0],'data':[{'T':s+1000,'i':str(i),'v':str(q),'p':'55000','S':side}]},s+1000)
-        for i in range(180):
-            t=s+i*1000;c.feed({'topic':TOPICS[1],'type':'snapshot','ts':t,'data':{'b':[['54999','2']],'a':[['55000','1']]}},t)
-        c.feed({'topic':TOPICS[2],'data':[{'start':s,'confirm':True,'open':'55000','high':'55001','low':'54999','close':'55000','volume':'3'}]},s+STEP)
-        c.flush(s+STEP+15000); assert c.db.execute('SELECT buy,sell,delta,usable FROM bars').fetchone()==(2.,1.,1.,1)
-        c.begin(s+STEP+1000); c.feed({'op':'subscribe','success':True},s+STEP+1000)
-        c.feed({'topic':TOPICS[2],'data':[{'start':s+STEP,'confirm':True,'open':'55000','high':'55001','low':'54999','close':'55000','volume':'3'}]},s+2*STEP)
-        c.flush(s+2*STEP+15000); assert c.db.execute('SELECT usable FROM bars ORDER BY start DESC LIMIT 1').fetchone()==(0,)
-        token='a'*32; pw='b'*20
-        async with TestClient(TestServer(make_app(c,pw,token,False))) as client:
-            assert (await client.get('/api/state')).status==401
-            assert (await client.post('/hook/wrong',data='x')).status==404
-            assert (await client.post('/hook/'+token,data='x')).status==400
-            msg='V4.26 LONG | BTCUSDT.P | 55000.0 | P 92.4% | A'
-            for _ in range(2): assert (await client.post('/hook/'+token,data=msg)).status==200
-            a='Basic '+base64.b64encode(('admin:'+pw).encode()).decode(); r=await client.get('/api/state',headers={'Authorization':a}); j=await r.json(); assert len(j['alerts'])==1 and j['stored']==2 and j['checks_passed']==1
-            assert (await client.get('/',headers={'Authorization':a})).status==200
-        print('PASS: aggregation, deduplication, partial bar rejection, authentication, webhook parsing, state endpoint')
-asyncio.run(main())
+
+import app
+from trace_execution_gaps import trace
+
+
+END = 1000 * app.STEP
+LATEST = END - app.STEP
+VALUES = (55000, 55010, 54990, 55001, 3)
+
+
+def candle(stamp=LATEST, values=VALUES):
+    return [str(stamp), *map(str, values)]
+
+
+def payload(*rows):
+    return {'retCode': 0, 'result': {'symbol': app.SYMBOL, 'category': 'linear',
+                                     'list': list(rows)}}
+
+
+def trend_candles(side=1):
+    prices = [(close - 3, close + 5, close - 5, close)
+              for close in range(10000, 10337, 12)]
+    prices.append((10292, 10301, 10289, 10298))
+    rows = []
+    for i, (op, hi, lo, close) in enumerate(prices):
+        if side == -1:
+            op, hi, lo, close = 20000 - op, 20000 - lo, 20000 - hi, 20000 - close
+        rows.append(dict(s=END + (i - len(prices)) * 60000, o=op, h=hi, l=lo, c=close,
+                         v=3, flow_ok=0, imb=None))
+    return rows
+
+
+class RestCandleTests(unittest.TestCase):
+    def test_rejects_invalid_batches(self):
+        for row in (candle(END), candle(LATEST + 1), candle(LATEST - 3 * app.STEP),
+                    candle(values=(55000, 55010, 54990, 55001, float('nan'))), []):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                app.parse_rest_candles(payload(candle(), row), app.STEP, END - 2 * app.STEP, END)
+        with self.assertRaises(ValueError):
+            app.parse_rest_candles(payload(candle(), candle()), app.STEP, LATEST, END)
+
+    def test_historical_rows_still_have_price_only(self):
+        minute = END - 60000
+        rows = app.restrows10(payload(candle(minute)), minute, END)
+        self.assertEqual(rows, [(minute, *VALUES, None, None, None, None, None, 'rest10')])
+
+
+class MinuteQualityTests(unittest.TestCase):
+    def test_previous_close_can_define_high_or_low_without_a_trade_at_open(self):
+        for row, actual_low, actual_high in (
+            ({'o': 110, 'h': 110, 'l': 100, 'c': 104, 'v': 3}, 100, 107),
+            ({'o': 98, 'h': 108, 'l': 98, 'c': 104, 'v': 3}, 100, 108),
+        ):
+            with self.subTest(row=row):
+                self.assertEqual(app.minute_check1210(
+                    row, 3, actual_low, actual_high, {104}, {104}, row['o']
+                ), 'anchored_open')
+
+    def test_carry_forward_does_not_hide_invalid_trade_data(self):
+        row = {'o': 110, 'h': 110, 'l': 100, 'c': 104, 'v': 3}
+        self.assertEqual(app.minute_check1210(row, 3, 100, 107, {104}, {104}, 109),
+                         'ohlc_open_high')
+        self.assertEqual(app.minute_check1210(row, 3, 101, 107, {104}, {104}, 110),
+                         'ohlc_open_high_low')
+        self.assertEqual(app.minute_check1210(row, 3, 100, 107, {104}, {105}, 110),
+                         'ohlc_open_high_close')
+        self.assertEqual(app.minute_check1210(row, 2, 100, 107, {104}, {104}, 110),
+                         'volume_mismatch')
+        self.assertEqual(app.minute_check1210(row, 3, 100, 107, {104}, {104}, 110, full=False),
+                         'session_partial')
+
+
+class MarketFlowTests(unittest.TestCase):
+    def test_quick_direction_needs_two_current_price_windows(self):
+        market={'frames':[{'price':.02},{'price':.04},{'price':-.03}]}
+        self.assertEqual(app.quick_direction42(market,True),1)
+        self.assertEqual(app.quick_direction42(market,False),0)
+        self.assertEqual(app.quick_direction42({'frames':[{'price':-.04},{'price':None}]},True),0)
+
+    def test_horizon_research_accepts_partial_agreement_and_rejects_conflicts(self):
+        inputs=[{'minutes':1,'futures_delta':-10},{'minutes':3,'futures_delta':-12}]
+        self.assertEqual(app.horizon_confirmation42({'15':-1,'60':-1},inputs)['side'],-1)
+        self.assertEqual(app.horizon_confirmation42({'15':-1,'60':1},inputs)['side'],0)
+        self.assertEqual(app.horizon_confirmation42({'15':-1,'60':0},inputs[:1])['side'],-1)
+        self.assertEqual(app.horizon_confirmation42({'15':-1},inputs)['side'],0)
+        conflict=[*inputs[:1],{'minutes':3,'futures_delta':10}]
+        self.assertEqual(app.horizon_confirmation42({'15':-1,'60':-1},conflict)['side'],0)
+
+    def test_consensus_uses_separate_model_votes_and_all_market_observations(self):
+        market = {'premium': 0.02, 'liquidation': {'multiple': 2, 'reaction': .06}}
+        frame = {'futures_delta': 12, 'spot_delta': 8, 'oi': .1, 'price': .08}
+        models = {'price': .6, 'structure': .58, 'flow': .51, 'combined': .61}
+        self.assertEqual(app.consensus42(models,frame,market)['side'],1)
+        self.assertEqual(app.consensus42(dict(models,flow=.35),frame,market)['side'],1)
+        self.assertEqual(app.consensus42(dict(models,flow=.35,combined=.35),frame,market)['side'],0)
+        self.assertEqual(app.consensus42({'price': .6,'combined': .7},frame,market)['side'],0)
+        for bad_frame in (dict(frame, spot_delta=-12), dict(frame, futures_delta=None),
+                          dict(frame, price=-.1)):
+            self.assertEqual(app.consensus42(models,bad_frame,market)['side'],0)
+        self.assertEqual(app.consensus42(models,frame,dict(market,premium=.2))['side'],0)
+        self.assertEqual(app.consensus42(models,frame,dict(
+            market,liquidation={'multiple': 2,'reaction': -.09}))['side'],0)
+        self.assertEqual(app.consensus42(
+            {'price': .40, 'structure': .45}, {'futures_delta': -12}, {'premium': 0}
+        )['side'],-1)
+
+    def test_spot_flow_uses_taker_side_and_rejects_missing_trade_ids(self):
+        flow = app.CoinbaseFlow()
+
+        def submit(kind, stamp, **values):
+            iso = datetime.datetime.fromtimestamp(stamp/1000,datetime.timezone.utc).isoformat()
+            flow.feed(dict(type=kind,product_id='BTC-USD',time=iso,**values),stamp)
+
+        submit('last_match', END-30000, trade_id=50)
+        submit('match', END+1000, trade_id=51, side='sell', size='3')
+        submit('match', END+2000, trade_id=52, side='buy', size='1')
+        submit('heartbeat', END+60000, last_trade_id=52)
+        self.assertEqual(flow.window(END,END+60000,END+60001), (2.,50.))
+        self.assertIsNone(flow.window(END,END+60000,END+70001))
+        with self.assertRaisesRegex(ValueError, '순서 공백'):
+            submit('match', END+61000, trade_id=54, side='sell', size='1')
+
+
+class TrendFollowingTests(unittest.TestCase):
+    def test_pullback_reclaim_produces_symmetric_long_and_short_plans(self):
+        self.assertEqual(app.FAMILY930['trend_follow'], app.FAMILY930['bos'])
+        for side, limit in ((1, 10294), (-1, 9706)):
+            with self.subTest(side=side):
+                rows = trend_candles(side)
+                observed = {}
+                plans = {plan['strategy']: plan for plan in app.setups915(rows, 1, side, observed)}
+                self.assertTrue(observed['triggers']['trend_follow'])
+                self.assertNotIn('bos', plans)
+                plan = plans['trend_follow']
+                self.assertEqual(plan['limit'], limit)
+                self.assertGreater(side * (plan['tp'] - limit) / limit, app.COST)
+                wick = rows[-1]['l' if side == 1 else 'h']
+                self.assertGreater(side * (wick - plan['sl']), 0)
+                self.assertNotIn('trend_follow', {x['strategy'] for x in app.setups915(rows, 1, -side)})
+
+    def test_missing_reclaim_and_gap_reject_the_trend_candidate(self):
+        for change in ('reclaim', 'gap'):
+            with self.subTest(change=change):
+                rows = trend_candles()
+                if change == 'reclaim':
+                    rows[-1]['c'] = 10293
+                else:
+                    for row in rows[:-8]:
+                        row['s'] -= 60000
+                plans = app.setups915(rows, 1, 1)
+                self.assertNotIn('trend_follow', {plan['strategy'] for plan in plans})
+
+
+class FakeSession:
+    def __init__(self, body):
+        self.body = body
+        self.params = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+    def get(self, url, *, params):
+        self.params = params
+        return self
+
+    def raise_for_status(self):
+        pass
+
+    async def json(self):
+        return self.body
+
+
+class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.db_path = Path(self.directory.name) / 'smc900.sqlite3'
+        self.engine = app.Engine(self.db_path)
+        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db):
+            self.addCleanup(db.close)
+
+    async def recover_first_frame(self, body):
+        session = FakeSession(body)
+
+        class StopAfterRequest(Exception):
+            pass
+
+        async def stop(delay):
+            self.assertEqual(delay, .15)
+            raise StopAfterRequest
+
+        with (patch.object(app, 'ClientSession', return_value=session),
+              patch.object(app, 'now', return_value=END + 21000),
+              patch.object(self.engine.execution11, 'writable', return_value=True),
+              patch.object(app.asyncio, 'sleep', side_effect=stop)):
+            with self.assertRaises(StopAfterRequest):
+                await app.recover(self.engine)
+        self.assertEqual(session.params['interval'], '3')
+        return session.params
+
+    async def test_latest_closed_candle_is_persisted_without_overwriting_ws(self):
+        older = LATEST - app.STEP
+        self.engine.insert(3, older, VALUES, 'ws', {'buy': 2, 'sell': 1})
+        self.engine.db.commit()
+        params = await self.recover_first_frame(payload(candle(), candle(older, (1, 2, 1, 2, 1))))
+        self.assertEqual(params['end'], END - 1)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            rows = db.execute('SELECT s,c,source,flow_ok FROM candles WHERE tf=3 ORDER BY s').fetchall()
+        self.assertEqual(rows, [(older, VALUES[3], 'ws', 1), (LATEST, VALUES[3], 'rest', 0)])
+        self.assertEqual(len(self.engine.contiguous(3, END, 2)), 2)
+
+    async def test_invalid_batch_does_not_write_valid_prefix(self):
+        await self.recover_first_frame(payload(candle(), candle(END)))
+        self.assertEqual(self.engine.rows(3, END), [])
+        self.assertIn(3, self.engine.rest_errors)
+
+    async def test_health_version(self):
+        async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
+            response = await client.get('/health')
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.json(), {'server': 'ok', 'version': app.VERSION})
+
+    async def test_accuracy_report_handles_empty_database(self):
+        async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
+            home = await client.get('/')
+            self.assertIn('href="/accuracy-v42"', await home.text())
+            response = await client.get('/accuracy-v42')
+            self.assertEqual(response.status, 200)
+            page = await response.text()
+            self.assertIn('전체 후보 0건', page)
+            self.assertIn('동일 국면 강화 후보', page)
+            self.assertIn('최근 후보 추적', page)
+            self.assertIn('이후 3일', page)
+
+    async def test_telegram_queue_accepts_only_final_signal(self):
+        self.engine.telegram = True
+        self.engine.queue('V13 통합 AI | 연구 후보 | LONG')
+        self.engine.queue('V11 독립 검증 후보 | SHORT')
+        self.engine.queue('V13 통합 AI | 검증 후보 | LONG')
+        messages = self.engine.db.execute('SELECT msg FROM outbox').fetchall()
+        self.assertEqual(len(messages),1)
+        self.assertTrue(messages[0][0].startswith('V13 통합 AI | 검증 후보 | LONG'))
+
+    async def test_home_exposes_final_direction_and_waits_with_no_ready_model(self):
+        async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
+            home = await client.get('/')
+            self.assertIn('id="direction42"', await home.text())
+            state = await client.get('/api/state?tf=3')
+            self.assertEqual(state.status, 200)
+            decisions = (await state.json())['direction42']
+            self.assertEqual({k: d['side'] for k,d in decisions.items()}, {'1':0,'3':0,'5':0})
+            self.assertEqual(decisions['3']['diagnostics']['price']['reason'], '실시간 연결 대기')
+            self.assertEqual((await state.json())['horizon_research42']['side'],0)
+
+    async def test_final_signal_requires_a_current_matching_qualified_unfilled_plan(self):
+        db = self.engine.db
+        db.execute("""
+            INSERT INTO fusion1300(s,tf,side,strategy,created,lim,tp,sl,qualified)
+            VALUES (1,3,1,'bos',?,100,102,99,1)
+        """,(END-10000,))
+        db.execute("""
+            INSERT INTO live1212(s,tf,strategy,side,expiry,status,vstatus)
+            VALUES (1,3,'bos',1,?,'waiting','waiting')
+        """,(END+1000,))
+        data={'3':{'side':1,'reasons':[]}}
+        self.assertEqual(app.final_signals42(db,END,data,True)['3']['side'],1)
+        self.assertEqual(app.final_signals42(db,END,data,False)['3']['side'],0)
+        self.assertEqual(app.final_signals42(db,END+1000,data,True)['3']['side'],0)
+        self.assertEqual(app.final_signals42(db,END,{'3':{'side':-1,'reasons':[]}},True)['3']['side'],0)
+        db.execute("UPDATE live1212 SET vstatus='SL'")
+        self.assertEqual(app.final_signals42(db,END,data,True)['3']['side'],0)
+
+    async def test_trend_engine_registers_a_price_candidate_with_no_final_signal(self):
+        e = self.engine
+        t = END + 16000
+        for row in trend_candles():
+            e.insert(1, row['s'], tuple(row[k] for k in ('o', 'h', 'l', 'c', 'v')), 'ws_backup')
+        e.connected = e.ack = e.telegram = True
+        e.last = t
+        e.multi915.mode = 'active'
+        with patch.object(app, 'now', return_value=t):
+            e.multi915.tick(t)
+        candidates = e.db.execute("""
+            SELECT m.side,m.tier,m.p,l.p,l.status,l.created,m.lim,l.lim,s.agree,m.tp,m.sl
+            FROM multi915 m JOIN live1212 l USING(s,tf,strategy,side)
+            JOIN context930 s USING(s,tf,strategy,side)
+            WHERE m.strategy='trend_follow' AND m.tf=1
+        """).fetchall()
+        self.assertEqual([tuple(row)[:9] for row in candidates],
+                         [(1, 'price', None, None, 'waiting', t, 10294, 10294, 1)])
+        plan = candidates[0]
+        stamp = END - 60000
+        e.live1212.register(stamp, 1, 'bos', 1, 'price', plan['lim'], plan['tp'], plan['sl'], None, False, t)
+        e.fusion13.started = t
+        judged_at = t + 2000
+        e.fusion13.tick(judged_at)
+        shadows = e.db.execute('SELECT strategy,lim,tp,sl FROM shadow1300 ORDER BY strategy').fetchall()
+        self.assertEqual([tuple(row) for row in shadows],
+                         [(key, plan['lim'], plan['tp'], plan['sl']) for key in ('bos', 'trend_follow')])
+        decision = e.terminal20.direction_consensus42(1, judged_at)
+        self.assertEqual(decision['side'], 0)
+        self.assertEqual(app.final_signals42(e.db, judged_at, {'1': decision}, True)['1']['side'], 0)
+        self.assertEqual(e.db.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
+
+    async def test_trend_forecast_uses_only_matching_direction_for_its_challenger(self):
+        candidate = dict(tf=1, tier='price', strategy='trend_follow', side=1)
+        outcome = dict(candidate, side=-1, regime='up', vnet=.01, vstatus='TP', early=1, mid=1)
+        shadows = [dict(outcome, created=END - i * 300000) for i in range(25)]
+        shadows.append(dict(outcome, side=1, vnet=-.01, vstatus='SL', created=END))
+        forecast = self.engine.fusion13.forecast(candidate, {'regime': 'up'}, [], shadows)
+        self.assertEqual(forecast['net_n'], 1)
+        self.assertIsNone(forecast['net'])
+        self.assertIsNone(forecast['challenger']['tp'])
+        self.assertFalse(forecast['local_ready'])
+
+    async def test_audit_only_scores_prospective_matching_candidates_available_before_cutoff(self):
+        db = self.engine.db
+        start, end = END, END + 3600000
+        for seq in range(3):
+            created = start + seq * 300000
+            audit = dict(at=created if seq!=2 else created+1,side=0,diagnostics={
+                'price':{'research':1},'structure':{'research':1},'flow':{'research':-1}})
+            db.execute(
+                "INSERT INTO signal1100(s,tf,strategy,side,created,regime,context) VALUES (?,3,'bos',1,?,'up',?)",
+                (seq,created,json.dumps({'direction_audit42':audit})))
+            db.execute("""
+                INSERT INTO trade1100(s,tf,strategy,side,policy,status,entry,fill_ms,available,net)
+                VALUES (?,3,'bos',1,'reference','TP',100,?,?,.01)
+            """,(seq,created+2000,created+60000 if seq!=1 else end))
+        report = app.model_audit42(db,start,end)
+        self.assertEqual(report['recorded'],2)
+        groups = report['regimes']['up']
+        self.assertEqual(groups['가격 AI']['verified'],1)
+        self.assertEqual(groups['수급 AI']['candidates'],0)
+        self.assertEqual(groups['연구 모델 합의']['candidates'],0)
+        self.assertIsNone(groups['가격 AI']['tp'])
+
+    async def test_registration_persists_model_decision_before_trade_outcome(self):
+        e = self.engine
+        e.db.execute("""
+            INSERT INTO lab940_signal(s,tf,strategy,side,tier,regime,asof,due,lim,tp,sl,atr,context)
+            VALUES (?,3,'bos',1,'flow','up',?,?,100,102,99,1,'{}')
+        """,(END-app.STEP,END,END+app.STEP))
+        decision = dict(side=0, diagnostics={'price':{'research':1}})
+        with patch.object(e.terminal20,'direction_consensus42',return_value=decision):
+            e.execution11.register(END)
+        observed = e.db.execute('SELECT created,context FROM signal1100').fetchone()
+        self.assertEqual(observed['created'],END)
+        self.assertEqual(json.loads(observed['context'])['direction_audit42'],dict(at=END,**decision))
+        rows = e.db.execute('SELECT status,available FROM trade1100').fetchall()
+        self.assertTrue(rows and all(tuple(r)==('waiting',None) for r in rows))
+
+    async def test_market_flow_only_returns_verified_windows(self):
+        e = self.engine
+        e.connected = e.ack = True
+        end = END
+        stamp = end + 16000
+        e.ticker={'lastPrice':(101,stamp),'indexPrice':(100,stamp)}
+        for i in range(1,23):
+            start=end-i*60000
+            price=100 if i>1 else 101
+            e.insert(1,start,(price,price,price,price,4),'ws')
+            e.db.execute("""
+                INSERT INTO flow1200(tf,s,buy,sell,status,oi,liq_long,liq_short)
+                VALUES(1,?,3,1,?,?,?,0)
+            """,(start,'unverified' if i==3 else 'ok',110 if i==1 else 100,200 if i==2 else 100))
+        result=app.market_flow42(e,stamp)
+        self.assertEqual(result['frames'][0]['futures_delta'],50.)
+        self.assertIsNone(result['frames'][1]['futures_delta'])
+        self.assertIsNone(result['frames'][0]['spot_cvd'])
+        self.assertAlmostEqual(result['frames'][0]['oi'],10.)
+        self.assertAlmostEqual(result['premium'],1.)
+        self.assertEqual(result['liquidation']['multiple'],2.)
+        self.assertAlmostEqual(result['liquidation']['reaction'],1.)
+
+    async def test_flow_trace_distinguishes_missing_prices_and_partial_tape(self):
+        e = self.engine
+        stamp = END-app.STEP
+        e.insert(3,stamp,VALUES,'ws')
+        e.db.execute("INSERT INTO flow1200(tf,s,status) VALUES (1,?,'session_partial')",(stamp,))
+        output = app.flow_trace42(e.db,END+16000)
+        self.assertEqual(output['frames'][-2]['cause'],'missing_candle')
+        self.assertEqual(output['frames'][-1]['cause'],'minute_flow')
+        self.assertEqual(output['frames'][-1]['minutes'],['session_partial','missing','missing'])
+
+    async def test_gap_trace_groups_shared_minutes_and_preserves_unclassified_gaps(self):
+        db = self.engine.db
+        db.execute("INSERT INTO signal1100(s,tf,strategy,side,tier) VALUES (1,3,'bos',1,'flow')")
+        db.execute("INSERT INTO quality1210(kind,s,grade) VALUES ('tape',60000,'ohlc_open_high')")
+        db.executemany("""
+            INSERT INTO trade1100(s,tf,strategy,side,policy,status,closed,entry)
+            VALUES (?,3,'bos',1,?,'gap',?,?)
+        """, [(1,'reference',60000,100), (1,'adaptive',60000,None), (2,'reference',120000,None)])
+        out = trace(db)
+        self.assertEqual(out['평가 건수'], 3)
+        self.assertEqual(out['진단별 집계'][0]['affected_minutes'], 1)
+        self.assertEqual(out['진단별 집계'][0]['evaluations'], 2)
+        self.assertEqual(out['진단별 집계'][0]['v42_reference'], 1)
+        self.assertEqual(out['진단별 집계'][0]['after_fill'], 1)
+        self.assertEqual(out['진단별 집계'][1]['grade'], '기록 없음')
+
+    async def test_funding_sources_keep_separate_snapshots_and_reject_bad_updates(self):
+        engine = self.engine
+        execution = engine.execution11
+        stamp = END
+        complete = {'symbol': app.SYMBOL, 'fundingRate': '0.0001',
+                    'markPrice': '100', 'nextFundingTime': str(END + 3600000)}
+        execution.tape_link('main', stamp, True)
+        execution.tape_link('backup', stamp, True)
+        malformed = dict(type='snapshot', ts=stamp, data=dict(complete, markPrice='invalid'),
+                         topic=f'tickers.{app.SYMBOL}')
+        engine.feed(malformed, stamp)
+        self.assertEqual(execution.links['main'], stamp)
+        self.assertFalse(execution.funding_feed(
+            dict(type='delta', ts=stamp, data={'markPrice': '100'}), stamp, 'backup'))
+        self.assertTrue(execution.funding_feed(
+            dict(type='snapshot', ts=stamp, data=complete), stamp, 'backup'))
+        self.assertFalse(execution.funding_feed(
+            dict(type='snapshot', ts=stamp, data=complete), stamp + 10001, 'rest'))
+        self.assertTrue(execution.funding_feed(
+            dict(type='delta', ts=stamp + 5000, data={'markPrice': '102'}), stamp + 5000, 'backup'))
+        row = engine.db.execute('SELECT mark,observed FROM funding1100').fetchone()
+        self.assertEqual(tuple(row), (102, stamp + 5000))
+        sources = execution.funding_state()['sources']
+        self.assertEqual(sources['main']['counts']['invalid_fields'], 1)
+        self.assertEqual(sources['backup']['counts']['missing_fundingRate'], 1)
+        self.assertEqual(sources['rest']['counts']['stale_timestamp'], 1)
+        self.assertIsNone(execution.funding_cost(
+            {'fill_ms': stamp - 1, 'side': 1, 'entry': 100}, stamp + 6000))
+
+    async def test_rest_funding_recovers_when_ticker_observation_is_missing(self):
+        stamp = END
+        body = {'retCode': 0, 'time': stamp, 'result': {'category': 'linear', 'list': [
+            {'symbol': app.SYMBOL, 'fundingRate': '0.0001', 'markPrice': '100',
+             'nextFundingTime': str(stamp + 3600000)}
+        ]}}
+
+        class StopPolling(Exception):
+            pass
+
+        with (patch.object(app, 'ClientSession', return_value=FakeSession(body)),
+              patch.object(app, 'now', return_value=stamp),
+              patch.object(app.asyncio, 'sleep', side_effect=StopPolling)):
+            with self.assertRaises(StopPolling):
+                await app.funding_recover42(self.engine)
+        self.assertEqual(self.engine.execution11.funding_diag['rest']['counts']['saved'], 1)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            self.assertEqual(db.execute('SELECT observed FROM funding1100').fetchone(), (stamp,))
+
+    async def test_retry_ticker_does_not_change_trade_links(self):
+        execution = self.engine.execution11
+        topic = f'tickers.{app.SYMBOL}'
+        stamp = END
+        execution.tape_link('main', stamp - 60000, True)
+        execution.tape_link('backup', stamp - 30000, True)
+        before = execution.links.copy()
+
+        class Socket:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                pass
+
+            async def send_json(self, message):
+                self.subscription = message
+
+            async def __aiter__(self):
+                from unittest.mock import Mock
+                payload = dict(topic=topic, type='snapshot', ts=stamp, data={
+                    'symbol': app.SYMBOL, 'fundingRate': '0.0001', 'markPrice': '100',
+                    'nextFundingTime': str(stamp + 3600000)})
+                yield Mock(type=app.WSMsgType.TEXT, **{'json.return_value': payload})
+
+        socket = Socket()
+        session = type('Session', (), {'ws_connect': lambda self, *a, **k: socket})()
+        with patch.object(app, 'now', return_value=stamp):
+            self.assertTrue(await app.funding_ticker_once(session, execution))
+        self.assertEqual(socket.subscription['args'], [topic])
+        self.assertEqual(execution.links, before)
+        self.assertEqual(execution.funding_diag['ticker_retry']['counts']['saved'], 1)
+
+    async def test_tape_pruning_preserves_minutes_needed_by_pending_evaluation(self):
+        db = self.engine.db
+        execution = self.engine.execution11
+        pending = END - 3 * 3600000
+        unused = pending - 60000
+        db.execute("INSERT INTO signal1100(s,tf,strategy,side,tier,due) VALUES (1,3,'bos',1,'flow',?)", (pending,))
+        db.execute("INSERT INTO trade1100(s,tf,strategy,side,policy,status) VALUES (1,3,'bos',1,'reference','waiting')")
+        db.executemany("INSERT INTO tape1100(s,blob) VALUES (?,zeroblob(?))",
+                       [(unused, 11*1024**2), (pending, 10*1024**2)])
+        with (patch.object(execution, 'register'), patch.object(execution, 'settle'),
+              patch.object(execution, 'finalize')):
+            execution.tick(END)
+        self.assertEqual([row[0] for row in db.execute('SELECT s FROM tape1100')], [pending])
+
+    async def test_late_candle_recovers_deduplicated_tape_before_gap_deadline(self):
+        e = self.engine
+        execution = e.execution11
+        stamp = END
+        execution.tape_link('main', stamp - 1000, True)
+        execution.tape_link('backup', stamp - 1000, True)
+        first = {'T': stamp + 1000, 'p': '100', 'v': '1', 'i': 'one', 'S': 'Buy'}
+        last = {'T': stamp + 2000, 'p': '102', 'v': '2', 'i': 'two', 'S': 'Sell'}
+        execution.tape_feed({'data': [first]}, stamp + 1000, 'main')
+        execution.tape_feed({'data': [first,last]}, stamp + 2000, 'backup')
+        execution.finalize(stamp + 210000)
+        self.assertIsNone(e.db.execute('SELECT s FROM tape1100 WHERE s=?', (stamp,)).fetchone())
+        e.insert(1, stamp, (100,102,100,102,3), 'ws_backup')
+        execution.finalize(stamp + 240000)
+        row = e.db.execute('SELECT n,v,status FROM tape1100 WHERE s=?', (stamp,)).fetchone()
+        self.assertEqual(tuple(row), (2,3,'ok'))
+        self.assertEqual(execution.tape_state1213()['counts']['retry_recovered'], 1)
+        restored = e.db.execute('SELECT buy,sell,status FROM flow1200 WHERE tf=1 AND s=?',(stamp,)).fetchone()
+        self.assertEqual(tuple(restored),(1,2,'ok'))
+
+    async def test_complete_flow_survives_reconnects_until_confirmed_candle_arrives(self):
+        e = self.engine
+        flow = e.flow12
+        stamp = END
+        e.begin(stamp - 2000)
+        e.feed({'op': 'subscribe', 'success': True}, stamp - 1000)
+        e.feed({'topic': f'publicTrade.{app.SYMBOL}', 'data': [
+            {'T': stamp + 1000, 'p': '100', 'v': '1', 'i': 'one', 'S': 'Buy'},
+            {'T': stamp + 2000, 'p': '102', 'v': '2', 'i': 'two', 'S': 'Sell'},
+        ]}, stamp + 2000)
+        for offset in range(1, 56):
+            flow.book(stamp + offset * 1000, [(99, 1)], [(103, 1)], 0.25)
+        e.feed({'op': 'pong'}, stamp + 60000)
+        for disconnect in (stamp + 62000, stamp + 70000):
+            e.connected = e.ack = False
+            flow.reset(disconnect)
+            e.begin(disconnect + 1000)
+            e.feed({'op': 'subscribe', 'success': True}, disconnect + 2000)
+        flow.invalid_book(stamp + 59000)
+        flow.finalize(stamp + 90000)
+        self.assertIsNone(e.db.execute('SELECT s FROM flow1200 WHERE tf=1 AND s=?', (stamp,)).fetchone())
+        e.insert(1, stamp, (100, 102, 100, 102, 3), 'ws_backup')
+        flow.finalize(stamp + 120000)
+        row = e.db.execute('SELECT buy,sell,imb,status FROM flow1200 WHERE tf=1 AND s=?', (stamp,)).fetchone()
+        self.assertEqual(tuple(row), (1, 2, 0.25, 'ok'))
+
+    async def test_flow_disconnect_after_minute_without_processed_end_excludes_it(self):
+        e = self.engine
+        flow = e.flow12
+        stamp = END
+        e.begin(stamp - 2000)
+        e.feed({'op': 'subscribe', 'success': True}, stamp - 1000)
+        e.feed({'topic': f'publicTrade.{app.SYMBOL}', 'data': [
+            {'T': stamp + 59000, 'p': '100', 'v': '3', 'i': 'one', 'S': 'Buy'},
+        ]}, stamp + 59000)
+        e.insert(1, stamp, (100, 100, 100, 100, 3), 'ws_backup')
+        flow.finalize(stamp + 76000)
+        self.assertIn(stamp, flow.buff)
+        with self.assertRaises(KeyError):
+            e.feed({'topic': f'publicTrade.{app.SYMBOL}', 'data': [{}]}, stamp + 80000)
+        e.connected = e.ack = False
+        flow.reset(stamp + 81000)
+        self.assertNotIn(stamp, flow.buff)
+        flow.finalize(stamp + 120000)
+        self.assertIsNone(e.db.execute('SELECT s FROM flow1200 WHERE tf=1 AND s=?', (stamp,)).fetchone())
+
+    async def test_reconnect_keeps_candle_checks_and_rejects_midminute_subscription(self):
+        e = self.engine
+        flow = e.flow12
+        first = END
+        for index, (ack_offset, official_volume, grade) in enumerate((
+            (-1000, 4, 'volume_mismatch'), (500, 3, None),
+        )):
+            with self.subTest(ack_offset=ack_offset):
+                stamp = first + index * 180000
+                e.begin(stamp - 2000)
+                e.feed({'op': 'subscribe', 'success': True}, stamp + ack_offset)
+                e.feed({'topic': f'publicTrade.{app.SYMBOL}', 'data': [
+                    {'T': stamp + 1000, 'p': '100', 'v': '3', 'i': f'trade-{index}', 'S': 'Buy'},
+                ]}, stamp + 1000)
+                e.feed({'op': 'pong'}, stamp + 60000)
+                e.connected = e.ack = False
+                flow.reset(stamp + 63000)
+                e.insert(1, stamp, (100, 100, 100, 100, official_volume), 'ws_backup')
+                flow.finalize(stamp + 90000)
+                row = e.db.execute("SELECT grade FROM quality1210 WHERE kind='flow' AND s=?", (stamp,)).fetchone()
+                self.assertEqual(row[0] if row else None, grade)
+                row = e.db.execute('SELECT buy,status FROM flow1200 WHERE tf=1 AND s=?', (stamp,)).fetchone()
+                self.assertEqual(tuple(row) if row else None, (None, 'unverified') if grade else None)
+
+    async def test_partial_subscription_stays_excluded_even_when_volume_matches(self):
+        e = self.engine
+        execution = e.execution11
+        stamp = END
+        execution.tape_link('main', stamp + 500, True)
+        execution.tape_feed({'data': [
+            {'T': stamp + 1000, 'p': '100', 'v': '3', 'i': 'one', 'S': 'Buy'},
+        ]}, stamp + 1000, 'main')
+        e.insert(1, stamp, (100,100,100,100,3), 'ws')
+        execution.finalize(stamp + app.TAPE_GAP_GRACE)
+        row = e.db.execute('SELECT status,blob FROM tape1100 WHERE s=?', (stamp,)).fetchone()
+        self.assertEqual(tuple(row), ('session_partial',None))
+        self.assertEqual(execution.tape_state1213()['recent_failures'][0]['grade'], 'session_partial')
+
+
+class AccuracyComparisonTests(unittest.TestCase):
+    def test_only_pre_signal_evidence_and_available_eval_outcomes_are_used(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.row_factory = sqlite3.Row
+            db.executescript("""
+                CREATE TABLE signal1100(s,tf,strategy,side,tier,regime);
+                CREATE TABLE trade1100(s,tf,strategy,side,policy,status,reason,lim,tp,sl,
+                    entry,available,net,fees,slippage);
+            """)
+            for i in range(32):
+                stamp = END + i * 14400000
+                status = 'SL' if i == 31 else 'TP'
+                available = stamp + 2 * app.STEP
+                db.execute("INSERT INTO signal1100 VALUES (?,3,'bos',1,'flow','up')", (stamp,))
+                db.execute("""
+                    INSERT INTO trade1100 VALUES (?,3,'bos',1,'reference',?,NULL,
+                        100,105,97,100,?,.01,0,0)
+                """, (stamp, status, available))
+            start = END + 30 * 14400000 + app.STEP
+            end = END + 31 * 14400000 + 2 * app.STEP
+            report = app.compare_accuracy42(db, start, end)
+        self.assertEqual(report['후보'], 2)
+        self.assertEqual(report['결과미포함'], {'평가 종료 시점까지 결과 없음': 1})
+        strict = report['정책별']['동일 국면 강화 후보']
+        self.assertEqual((strict['통과'], strict['비용검증완료'], strict['승률']), (2, 1, None))
+
+
+if __name__ == '__main__':
+    unittest.main()

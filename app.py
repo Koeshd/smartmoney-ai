@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.1.6-FLOW-RECONNECT'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.7-TREND-FOLLOW'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -514,7 +514,7 @@ def smc_observation(rows,side,mode="full"):
     return dict(side=side,score=score,known=known,total=6,sweep=rows[sw]['s'] if sw is not None else None,level=level,trigger=trigger,broken=broken or br,absorption=absorption,cvd=cvd,large=large,book=book,aligned=aligned,tp=tp,sl=sl,rr=rr,ref=ref,x=x,reason=reason,flow_coverage=len(observed),mode=mode)
 
 # V9.1.5: separate, prospective multi-strategy paper engine.
-STRATEGIES915={'sweep':'유동성 스윕 반전','choch':'CHoCH 반전','bos':'BOS 추세','ob':'OB 리테스트','fvg':'FVG 리테스트','cvd':'CVD 다이버전스','absorb':'대량 체결 흡수','trap':'가짜 돌파','liquidity':'유동성 돌파','range':'박스권 수급 돌파'}
+STRATEGIES915={'sweep':'유동성 스윕 반전','choch':'CHoCH 반전','bos':'BOS 추세','ob':'OB 리테스트','fvg':'FVG 리테스트','cvd':'CVD 다이버전스','absorb':'대량 체결 흡수','trap':'가짜 돌파','liquidity':'유동성 돌파','range':'박스권 수급 돌파','trend_follow':'추세 추종'}
 MODES915={'safe':80,'normal':70,'active':60,'scalp':50}
 
 def setups915(rows,tf,side,diagnostic=None):
@@ -544,7 +544,19 @@ def setups915(rows,tf,side,diagnostic=None):
     breakout=side*(ref-edge)>0 and side*(prev['c']-edge)<=0
     squeeze=(max(r['h'] for r in prior)-min(r['l'] for r in prior))<4*atr
     failed=bool(sweep and sweep['s']==b['s'] and bull and (abs(b['c']-b['o'])>.2*atr))
-    triggers={'sweep':bool(sweep and sweep['s']==b['s'] and bull),'choch':bool(br and br['kind']=='CHoCH'),'bos':bool(br and br['kind']=='BOS'),'ob':'ob' in zonehits,'fvg':'fvg' in zonehits,'cvd':div,'absorb':absorption,'trap':failed,'liquidity':breakout,'range':breakout and squeeze and cvd is not None and cvd>.04}
+    # 신호봉이 시작되기 전에 확정된 평균을 기준으로 눌림과 회복을 확인한다.
+    fast=avg([r['c'] for r in rows[-9:-1]])
+    slow=avg([r['c'] for r in rows[-22:-1]])
+    old_slow=avg([r['c'] for r in rows[-25:-4]])
+    wick='l' if side==1 else 'h'
+    trend_checks={
+        '연속 확정봉 25개':all(y['s']-x['s']==step for x,y in zip(rows[-25:-1],rows[-24:])),
+        '이동평균 정렬·기울기':side*(fast-slow)>=.25*atr and side*(slow-old_slow)>0,
+        '8봉 평균 첫 눌림':side*(prev[wick]-fast)>0 and side*(b[wick]-fast)<=0,
+        '21봉 평균 방어':side*(b[wick]-slow)>0,
+        '방향 회복 마감':bull and .10*atr<=side*(ref-fast)<=atr,
+    }
+    triggers={'sweep':bool(sweep and sweep['s']==b['s'] and bull),'choch':bool(br and br['kind']=='CHoCH'),'bos':bool(br and br['kind']=='BOS'),'ob':'ob' in zonehits,'fvg':'fvg' in zonehits,'cvd':div,'absorb':absorption,'trap':failed,'liquidity':breakout,'range':breakout and squeeze and cvd is not None and cvd>.04,'trend_follow':all(trend_checks.values())}
     # Score absolute evidence; missing inputs never earn points. Price-only cohort is explicitly separate.
     price_structure=25 if support or (bull and follow and zonehits) or breakout else 0
     components={'structure':25 if price_structure or (bull and follow and (div or absorption)) else 0,'sweep':20 if sweep else 0,'cvd':15 if cvd is not None and cvd>=.04 else 0,'zone':10 if zonehits else 0,'whale':10 if whale is not None and whale>=.015 else 0,'book':5 if book is not None and book>=.10 else 0}
@@ -568,16 +580,24 @@ def setups915(rows,tf,side,diagnostic=None):
           'absorb':[check('현재 봉 체결 확보',bflow),check('역방향 순체결',side*(b['buy']-b['sell'])/b['v']<-.05 if bflow else None),check('역방향 대량 체결',side*(b['lb']-b['ls'])/b['v']<-.015 if bflow else None),check('가격 거부 반응',(ref-b['l'] if side==1 else b['h']-ref)>.45*atr),check('방향 캔들',bull)],
           'trap':[check('현재 봉 스윕',current_sweep),check('방향 캔들',bull),check('몸통 크기',abs(b['c']-b['o'])>.2*atr)],
           'liquidity':[check('직전 10봉 경계 돌파',side*(ref-edge)>0),check('신규 돌파',side*(prev['c']-edge)<=0)],
-          'range':[check('신규 경계 돌파',breakout),check('가격 압축',squeeze),check('수급 방향 일치',cvd>.04 if cvd is not None else None)]}
+          'range':[check('신규 경계 돌파',breakout),check('가격 압축',squeeze),check('수급 방향 일치',cvd>.04 if cvd is not None else None)],
+          'trend_follow':[check(name,value) for name,value in trend_checks.items()]}
         diagnostic.update(components=components.copy(),known={'structure':True,'sweep':True,'cvd':cvd is not None,'zone':True,'whale':whale is not None,'book':book is not None},flow_n=len(obs),book_n=len(books),price_structure=price_structure,parts=parts,triggers=triggers.copy(),rejected={})
     out=[]
     for key,hit in triggers.items():
         if not hit:continue
         z=zonehits.get(key);anchor=(z['lo'] if side==1 else z['hi']) if z else (min(r['l'] for r in rows[-3:]) if side==1 else max(r['h'] for r in rows[-3:]))
-        sl=anchor-side*.12*atr
         # Limit retrace into confirmed zone / recent impulse. No fill at signal bar.
         entry=ref-side*.15*atr
         if z:entry=min(ref,z['hi']) if side==1 else max(ref,z['lo'])
+        evidence=components
+        structure_score=price_structure
+        if key=='trend_follow':
+            entry=fast
+            anchor=b[wick]
+            structure_score=25
+            evidence=dict(components,structure=25,sweep=0,zone=0,trend_pullback=20)
+        sl=anchor-side*.12*atr
         if entry<=0:
             if diagnostic is not None:diagnostic['rejected'][key]='진입가 오류'
             continue
@@ -593,8 +613,9 @@ def setups915(rows,tf,side,diagnostic=None):
         if tp<=0:
             if diagnostic is not None:diagnostic['rejected'][key]='목표 가격 오류'
             continue
-        x=[1.,components['structure']/25,components['sweep']/20,components['zone']/10,clip((cvd or 0)*3),float(cvd is not None),clip((whale or 0)*8),float(whale is not None),clip(book or 0),float(book is not None),clip(risk*100),float(projected)]
-        out.append(dict(strategy=key,side=side,ref=ref,limit=entry,tp=tp,sl=sl,projected=projected,score=sum(components.values()),components=components,price_structure=price_structure,x=x,coverage=len(obs),book_coverage=len(books)))
+        price_score=structure_score+evidence['sweep']+evidence['zone']+evidence.get('trend_pullback',0)
+        x=[1.,evidence['structure']/25,evidence['sweep']/20,evidence['zone']/10,clip((cvd or 0)*3),float(cvd is not None),clip((whale or 0)*8),float(whale is not None),clip(book or 0),float(book is not None),clip(risk*100),float(projected)]
+        out.append(dict(strategy=key,side=side,ref=ref,limit=entry,tp=tp,sl=sl,projected=projected,score=sum(evidence.values()),components=evidence,price_structure=structure_score,price_score=price_score,x=x,coverage=len(obs),book_coverage=len(books)))
     return out
 
 # Strategy competition: observed prospective paper outcomes only; no trade gating.
@@ -692,7 +713,7 @@ def multi_alerts(events):
 
 # V9.3.0: independent market context and prospective direction research.
 REG930={'up':'상승 추세','down':'하락 추세','range':'횡보','transition':'구조 전환','volatile':'고변동 혼조','unknown':'데이터 대기'}
-FAMILY930={'sweep':'reversal','trap':'reversal','choch':'structure','bos':'structure','liquidity':'structure','ob':'retest','fvg':'retest','cvd':'flow','absorb':'flow','range':'flow'}
+FAMILY930={'sweep':'reversal','trap':'reversal','choch':'structure','bos':'structure','liquidity':'structure','ob':'retest','fvg':'retest','cvd':'flow','absorb':'flow','range':'flow','trend_follow':'structure'}
 H930=(5,15,30); G930={'C':0,'B':1,'A':2,'S':3}; MIN930=20
 
 def market930(rows,tf):
@@ -739,16 +760,16 @@ def strength931(rows,atr):
     return out
 
 def candidate931(m,tf,d):
-    # Mirrors V9.1.5 threshold calculation, including separate price fallback.
+    # 진단과 실시간 등록에 동일한 점수·가격 전용 전환을 적용한다.
     k=d['strategy'];tier='flow' if d['coverage']>=2 else 'price'
     def evaluate(tier):
         x=d['x'] if tier=='flow' else [d['x'][0],d['price_structure']/25,*d['x'][2:4]]+[0.]*6+d['x'][10:]
-        w,n,_=m.model(tf,k,tier);p=sigmoid(sum(a*b for a,b in zip(w,x))) if n else None
-        score=(d['score'] if tier=='flow' else d['price_structure']+d['components']['sweep']+d['components']['zone'])+(15 if n>=40 and p>=.55 else 0)
-        return dict(tier=tier,score=score,threshold=m.threshold(tf,k,tier),model_n=n,model_p=p)
-    a=evaluate(tier)
-    if tier=='flow' and a['score']<a['threshold'] and k not in ('cvd','absorb','range'):a=evaluate('price')
-    return a
+        w,n,_=m.model(tf,k,tier);p=sigmoid(sum(a*b for a,b in zip(w,x))) if n>=(40 if k=='trend_follow' else 1) else None
+        score=(d['score'] if tier=='flow' else d['price_score'])+(15 if n>=40 and p>=.55 else 0)
+        return dict(tier=tier,score=score,threshold=m.threshold(tf,k,tier),model_n=n,model_p=p),x
+    a,x=evaluate(tier)
+    if tier=='flow' and a['score']<a['threshold'] and k not in ('cvd','absorb','range'):return evaluate('price')
+    return a,x
 
 def frame931(e,tf,t):
     rows=e.contiguous(tf,t-16000,100);n=len(rows);out=dict(n=n,tf=tf,ready=False,reason='연속 확정봉 30개 필요',sides=[],liquidity=[],strength=[])
@@ -767,7 +788,7 @@ def frame931(e,tf,t):
             checks=d['parts'][k];passed=sum(q['ok'] is True for q in checks);missing=sum(q['ok'] is None for q in checks);hit=d['triggers'][k];cand=candidates.get(k);v={};status='조건 대기';reason=' · '.join(q['name'] for q in checks if q['ok'] is not True)
             if hit and not cand:status='위험 필터';reason=d['rejected'].get(k,'가격 필터 제외')
             if cand:
-                v=candidate931(m,tf,cand)
+                v,_=candidate931(m,tf,cand)
                 if v['tier']=='price' and k in ('cvd','absorb','range'):status='수급 부족';reason='실제 수급 연구 필요'
                 elif v['score']<v['threshold']:status='점수 부족';reason=f"기준까지 {v['threshold']-v['score']}점"
                 else:
@@ -787,6 +808,7 @@ def frame931(e,tf,t):
                 edge=max(r['h'] for r in rows[-11:-1]) if side==1 else min(r['l'] for r in rows[-11:-1])
                 warn=warn and 0<=side*(edge-a['ref'])<=.25*a['atr']
             if k in ('cvd','absorb') and not checks[0]['ok']:warn=False
+            if k=='trend_follow' and not all(q['ok'] is True for q in checks[:2]):warn=False
             strategies.append(dict(key=k,label=label,checks=checks,passed=passed,total=len(checks),missing=missing,trigger=hit,progress=round(100*passed/len(checks)),status=status,reason=reason,warning=warn,**v))
         out['sides'].append(dict(side=side,score=round(100*pts/85),coverage=round(100*known/85),components=d['components'],known=d['known'],strategies=strategies,warnings=sum(q['warning'] for q in strategies),flow_n=d['flow_n'],book_n=d['book_n']))
     return out
@@ -1208,16 +1230,10 @@ CREATE TABLE IF NOT EXISTS config915(k TEXT PRIMARY KEY,v TEXT);''')
             candidates=[]
             for side in (1,-1):
                 for d in setups915(rows,tf,side):
-                    k=d['strategy'];tier='flow' if d['coverage']>=2 else 'price'
-                    w,n,_=self.model(tf,k,tier);p=sigmoid(sum(a*b for a,b in zip(w,d['x']))) if n else None;score=d['score']+(15 if n>=40 and p>=.55 else 0);th=self.threshold(tf,k,tier)
-                    if score<th and tier=='flow' and k not in ('cvd','absorb','range'):
-                        # Separate price-only fallback, no flow-derived points or features.
-                        d=dict(d,x=[d['x'][0],d['price_structure']/25,*d['x'][2:4]]+[0.]*6+d['x'][10:]);tier='price';w,n,_=self.model(tf,k,tier);p=sigmoid(sum(a*b for a,b in zip(w,d['x']))) if n else None;score=d['price_structure']+d['components']['sweep']+d['components']['zone']+(15 if n>=40 and p>=.55 else 0);th=self.threshold(tf,k,tier)
-                    if tier=='price':
-                        if k in ('cvd','absorb','range'):continue
-                        d=dict(d,x=[d['x'][0],d['price_structure']/25,*d['x'][2:4]]+[0.]*6+d['x'][10:]);w,n,_=self.model(tf,k,tier);p=sigmoid(sum(a*b for a,b in zip(w,d['x']))) if n else None;score=d['price_structure']+d['components']['sweep']+d['components']['zone']+(15 if n>=40 and p>=.55 else 0);th=self.threshold(tf,k,tier)
-                    if score<th:continue
-                    candidates.append((score,d,tier,p,th))
+                    a,x=candidate931(self,tf,d)
+                    if a['tier']=='price' and d['strategy'] in ('cvd','absorb','range'):continue
+                    if a['score']<a['threshold']:continue
+                    candidates.append((a['score'],dict(d,x=x),a['tier'],a['model_p'],a['threshold']))
             self.detail[str(tf)]=f'조건 충족 {len(candidates)}개 · {self.mode}'
             board=self.competition.board(t) if candidates else None
             try: market_info=self.market930.scan(rows,tf,candidates,t)
@@ -1231,7 +1247,7 @@ CREATE TABLE IF NOT EXISTS config915(k TEXT PRIMARY KEY,v TEXT);''')
                     if self.db.execute("SELECT 1 FROM multi915 WHERE tf=? AND strategy=? AND side=? AND status IN ('waiting','open')",(tf,k,side)).fetchone():continue
                     prior=self.db.execute('SELECT status,closed FROM multi915 WHERE tf=? AND strategy=? AND side=? ORDER BY s DESC LIMIT 1',(tf,k,side)).fetchone()
                     if prior and prior[1] is not None and s<=prior[1]+step:continue
-                    context='손절 후 신규 구조 재진입' if prior and prior[0]=='SL' else '추세 지속 신규 후보' if prior and prior[0]=='TP' and k in ('bos','liquidity','range') else '신규 후보'
+                    context='손절 후 신규 구조 재진입' if prior and prior[0]=='SL' else '추세 지속 신규 후보' if prior and prior[0]=='TP' and k in ('bos','liquidity','range','trend_follow') else '신규 후보'
                     if self.db.execute('INSERT OR IGNORE INTO multi915(s,tf,strategy,side,tier,score,p,x,ref,lim,tp,sl,projected,due,status,context) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(s,tf,k,side,tier,score,p,json.dumps(d['x']),d['ref'],d['limit'],d['tp'],d['sl'],int(d['projected']),s+2*step,'waiting',context)).rowcount:
                         pick=self.competition.pick(board,tf,k,tier);self.competition.record(s,tf,k,side,tier,pick)
                         grade=None;regime=None
@@ -1439,7 +1455,7 @@ def candidates10(rows):
             m=None;at=b['s']+tf*MIN10
             for side in (1,-1):
                 for d in setups915(window,tf,side):
-                    k=d['strategy'];tier='flow' if d['coverage']>=2 else 'price';score=d['score'] if tier=='flow' else d['price_structure']+d['components']['sweep']+d['components']['zone']
+                    k=d['strategy'];tier='flow' if d['coverage']>=2 else 'price';score=d['score'] if tier=='flow' else d['price_score']
                     if score<(50 if tier=='flow' else 25) or (tier=='price' and k in ('cvd','absorb','range')):continue
                     key=(k,side)
                     if active.get(key,0)>=at:continue
@@ -2548,8 +2564,13 @@ CREATE TABLE IF NOT EXISTS quality1300(s INTEGER PRIMARY KEY,ok INTEGER,total IN
         pool=[x for x in history if x['tf']==r['tf'] and x['tier']==r['tier']]
         source=pool if shadows is None else [x for x in shadows if x['tf']==r['tf'] and x['tier']==r['tier']]
         local=[x for x in source if x['regime']==m['regime'] and x['strategy']==r['strategy']];duel=self.duel(pool);base={};challenger={};p={};ns={};chosen={}
+        trend_follow=r['strategy']=='trend_follow'
+        if trend_follow:local=[x for x in local if x['side']==r['side']]
         for k in ('early','mid','tp'):
-            b,bn=self.fit(pool,k);c,cn=self.fit(local,k,b);base[k]=b;challenger[k]=c;use=duel[k]['promoted'] and c is not None;p[k]=c if use else b;ns[k]=cn if use else bn;chosen[k]='challenger' if use else 'base'
+            b,bn=self.fit(pool,k);c,cn=self.fit(local,k,b);base[k]=b;challenger[k]=c;use=duel[k]['promoted'] and c is not None
+            p[k]=c if use else None if trend_follow else b
+            ns[k]=cn if use or trend_follow else bn
+            chosen[k]='challenger' if use else 'pending' if trend_follow else 'base'
         # Conservative net estimates use only a single matched, filled cohort.
         values=[x['vnet'] for x in local if x['vnet'] is not None];n=len(values);days=len({x['created']//86400000 for x in local if x['vnet'] is not None});loss=[v for v in values if v<0];gain=sum(v for v in values if v>0);net=avg(values);daily=defaultdict(list)
         for x in local:
@@ -2613,8 +2634,11 @@ CREATE TABLE IF NOT EXISTS quality1300(s INTEGER PRIMARY KEY,ok INTEGER,total IN
             options=[];seen=set()
             for r in group:
                 key=(r['side'],r['tier'],r['lim'],r['tp'],r['sl'])
-                if key in seen:continue
-                seen.add(key);f=self.forecast(r,m,history,shadows);options.append((r,f))
+                # 추세 추종의 검증 표본은 같은 주문 계획이 나와도 전략별로 기록한다.
+                if r['strategy']!='trend_follow':
+                    if key in seen:continue
+                    seen.add(key)
+                f=self.forecast(r,m,history,shadows);options.append((r,f))
                 self.db.execute('INSERT OR IGNORE INTO shadow1300(s,tf,side,strategy,tier,regime,created,start,lim,tp,sl,forecast) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(s,tf,r['side'],r['strategy'],r['tier'],m['regime'],t,bucket(t,tf)+tf*60000,r['lim'],r['tp'],r['sl'],json.dumps(f,allow_nan=False)))
             if tf not in decisions:
                 decisions[tf] = self.e.terminal20.direction_consensus42(tf,t,market_inputs)
@@ -2647,8 +2671,11 @@ CREATE TABLE IF NOT EXISTS quality1300(s INTEGER PRIMARY KEY,ok INTEGER,total IN
                 a=dict(row);a['features']=json.loads(a['features']);a['forecast']=json.loads(a['forecast']);latest[str(tf)]=a
             for tier in ('price','flow'):
                 pool=[r for r in shadows if r['tf']==tf and r['tier']==tier];duel=self.duel([r for r in history if r['tf']==tf and r['tier']==tier])
-                for (strategy,regime) in sorted({(r['strategy'],r['regime']) for r in pool}):
-                    g=[r for r in pool if r['strategy']==strategy and r['regime']==regime];v=[r['vnet'] for r in g if r['vnet'] is not None];boards.append(dict(tf=tf,tier=tier,strategy=STRATEGIES915.get(strategy,strategy),regime=regime,n=len(v),win=avg([int(x>0) for x in v]),net=avg(v),early=avg([r['early'] for r in g if r['early'] in (0,1)]),mid=avg([r['mid'] for r in g if r['mid'] in (0,1)]),promoted=duel['tp']['promoted']))
+                groups=defaultdict(list)
+                for r in pool:
+                    groups[(r['strategy'],r['regime'],r['side'] if r['strategy']=='trend_follow' else 0)].append(r)
+                for (strategy,regime,side),g in sorted(groups.items()):
+                    v=[r['vnet'] for r in g if r['vnet'] is not None];boards.append(dict(tf=tf,tier=tier,strategy=STRATEGIES915.get(strategy,strategy),regime=regime,side=side,n=len(v),win=avg([int(x>0) for x in v]),net=avg(v),early=avg([r['early'] for r in g if r['early'] in (0,1)]),mid=avg([r['mid'] for r in g if r['mid'] in (0,1)]),promoted=duel['tp']['promoted']))
         self.cache=dict(at=t,latest=latest,quality=self.quality(t),board=boards,counts=dict(total=self.db.execute('SELECT count(*) FROM fusion1300').fetchone()[0],shadow=self.db.execute('SELECT count(*) FROM shadow1300').fetchone()[0],qualified=self.db.execute('SELECT count(*) FROM fusion1300 WHERE qualified=1').fetchone()[0],conflicts=self.db.execute("SELECT count(*) FROM fusion1300_skip WHERE reason='direction_conflict'").fetchone()[0],skipped=dict(self.db.execute('SELECT reason,count(*) FROM fusion1300_skip GROUP BY reason'))),error=self.error);return self.cache
 
 def structure_fn13(rows):
@@ -3693,7 +3720,7 @@ CREATE INDEX IF NOT EXISTS auto40_pnl_time ON pnl(at);''')
         rs=self.e.contiguous(3,cut,100)
         regime=market930(rs,3)['regime'] if len(rs)>=30 else None
         items=[]
-        for strategy in ('sweep','choch','bos','ob','fvg','cvd','absorb','trap','liquidity','range'):
+        for strategy in STRATEGIES915:
             for side in (1,-1):
                 ev=evidence402(self.e.db,t,cut,dict(strategy=strategy,side=side),regime)
                 items.append(dict(strategy=strategy,side=side,**ev))
@@ -3711,7 +3738,7 @@ CREATE INDEX IF NOT EXISTS auto40_pnl_time ON pnl(at);''')
             if sz:
                 used=sz['margin'];liq=sz['liquidation'];un=self.unrealized(p) if p else None
                 pos=dict(leverage=sz['leverage'],margin=used,notional=sz['notional'],liquidation=liq,remaining_notional=a['remain']*p if p else None,roe=100*(a['realized']+un)/used if un is not None and used>0 else None,liq_distance=100*a['side']*(p-liq)/p if liq is not None and p else None,funding=plan.get('funding401'),entry_fee=a['qty']*(a['entry'] or plan['limit'])*plan['fee'],estimated_exit_fee=a['remain']*p*plan['fee'] if p else None)
-        return dict(version='V40.2.1-paper',board4021=self.board4021(t),accuracy402=dict(loss=self.losses402(t),actual=self.stats(),new=self.stats(version402=True),min_n=AUTO402_MIN_N,min_reg=AUTO402_MIN_REG,min_win=AUTO402_MIN_WIN,min_tp=AUTO402_MIN_TP),preview401=preview,position401=pos,mode='PAPER_ONLY' ,settings=self.cfg,reason=self.reason,error=self.error,connected=self.connected(t),equity=self.equity(),day_net=self.day_net(t),unrealized=self.unrealized(self.e.live.get('price')) if self.connected(t) else None,active=dict(a,plan=json.loads(a['plan'])) if a else None,scan=json.loads(r[0]) if r else None,history=self.history401(),strategies={k:self.stats(k) for k in ('sweep','choch','bos','ob','fvg','cvd','absorb','trap','liquidity','range')},audit=[dict(x) for x in self.db.execute('SELECT at,event,detail FROM audit ORDER BY id DESC LIMIT 12')],macro=v201_macro_status(self.e.macro131,t))
+        return dict(version='V40.2.1-paper',board4021=self.board4021(t),accuracy402=dict(loss=self.losses402(t),actual=self.stats(),new=self.stats(version402=True),min_n=AUTO402_MIN_N,min_reg=AUTO402_MIN_REG,min_win=AUTO402_MIN_WIN,min_tp=AUTO402_MIN_TP),preview401=preview,position401=pos,mode='PAPER_ONLY' ,settings=self.cfg,reason=self.reason,error=self.error,connected=self.connected(t),equity=self.equity(),day_net=self.day_net(t),unrealized=self.unrealized(self.e.live.get('price')) if self.connected(t) else None,active=dict(a,plan=json.loads(a['plan'])) if a else None,scan=json.loads(r[0]) if r else None,history=self.history401(),strategies={k:self.stats(k) for k in STRATEGIES915},audit=[dict(x) for x in self.db.execute('SELECT at,event,detail FROM audit ORDER BY id DESC LIMIT 12')],macro=v201_macro_status(self.e.macro131,t))
 
 async def auto40_loop(e):
     while True:
@@ -3728,11 +3755,11 @@ async def auto40_loop(e):
 
 AUTO40_PAGE=r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>SMC V40 · 모의 자동매매</title><style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif;background:#0b111b;color:#e5edf8}*{box-sizing:border-box}body{margin:0 auto;max-width:680px;padding:14px 12px calc(30px + env(safe-area-inset-bottom));font-size:13px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:0 0 10px}a{color:#a8c9ff}article{background:#121c29;border:1px solid #263548;border-radius:13px;padding:12px;margin:10px 0}small,.muted{color:#a8b6c9}.row{display:flex;justify-content:space-between;align-items:center;gap:8px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.metric{background:#192535;padding:9px;border-radius:8px}.metric b{display:block;font-size:19px;margin-top:4px}.up{color:#39d9b4}.dn{color:#fb8295}.warn{color:#e6b66a}input,select,button{font:inherit;font-size:16px;border:1px solid #394a61;border-radius:8px;background:#172638;color:#e5edf8;min-height:44px;padding:8px;width:100%}label{display:block;min-width:0}label span{display:block;margin:0 0 4px;color:#b8c7d8;font-size:12px}button{cursor:pointer;font-weight:700}button:disabled{opacity:.45}button.primary{background:#155e56}button.danger{background:#6b2637}table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}td,th{text-align:left;padding:8px 3px;border-bottom:1px solid #263548;overflow-wrap:anywhere}td:last-child,th:last-child{text-align:right}p{margin:7px 0;overflow-wrap:anywhere}details summary{cursor:pointer;min-height:32px}pre{white-space:pre-wrap;word-break:break-word;font-size:11px} .status{font-weight:700;color:#e6b66a}.tiny{font-size:11px}.levquick{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin:10px 0}.levquick button{font-size:13px;padding:5px;min-height:40px}#pos401[hidden]{display:none}#preview401{display:block;margin-top:5px;line-height:1.6}
-.acc4021{table-layout:fixed}.acc4021 th,.acc4021 td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}.acc4021 th:first-child{width:28%}.acc4021 th:nth-child(2){width:27%}.acc4021 th:last-child{width:45%}#accuracy4021 small{overflow-wrap:anywhere}#accuracy4021 select{width:auto;max-width:110px}</style></head><body><div class="row"><h1>SmartMoney V40.2.1</h1><a href="/">기존 차트</a></div><p class="warn">PAPER ONLY · 실거래 주문 없음 · BTCUSDT 3분 · <a href="#accuracy4021">적중률 검증 바로가기</a></p><article><div class="row"><h2>자동매매 상태</h2><b id="status" class="status">연결 중</b></div><div class="grid"><div class="metric"><small>모의 자산 USDT</small><b id="equity">—</b></div><div class="metric"><small>오늘 실현손익</small><b id="pnl">—</b></div></div><p id="reason" class="muted">—</p><p id="macro" class="muted">—</p><p id="active">—</p><div class="grid" id="pos401" hidden><div class="metric"><small>진입 증거금 · 배율</small><b id="margin401">—</b></div><div class="metric"><small>총 평가 ROE (추정)</small><b id="roe401">—</b></div><div class="metric"><small>모의 청산 경계</small><b id="liq401">—</b></div><div class="metric"><small>청산 경계 거리</small><b id="distance401">—</b></div></div><p class="muted tiny" id="cost401"></p><div class="grid"><button id="off">자동진입 OFF</button><button id="emergency" class="danger">모의 비상 정리</button></div><p class="tiny muted">OFF는 신규 진입만 차단. 이미 진입한 포지션은 관측 가능한 동안 관리. 재시작·수신 공백 시 중단 상태로 보존.</p></article><article id="accuracy4021"><div class="row"><h2>적중률 검증</h2><span class="muted tiny">V40.2.1</span></div><div class="grid"><div class="metric"><small>전체 모의 순익 적중률</small><b id="accAll4021">—</b><small id="accAllN4021">수집 대기</small></div><div class="metric"><small>V40.2 이후 순익 적중률</small><b id="accNew4021">—</b><small id="accNewN4021">수집 대기</small></div><div class="metric"><small>V40.2 이후 TP 종료율</small><b id="accTP4021">—</b><small id="accTPN4021">수집 대기</small></div><div class="metric"><small>V40.2 이후 SL 종료</small><b id="accSL4021">—</b><small id="accSLN4021">수집 대기</small></div></div><p id="accState4021" class="muted tiny">검증 데이터 요청 중</p><div class="row"><h2>전략별 과거 검증</h2><select id="accSide4021" aria-label="검증 방향"><option value="all">전체</option><option value="1">LONG</option><option value="-1">SHORT</option></select></div><p class="tiny muted">신호가 없어도 10개 전략 × 롱·숏 표시. 순익 65% · TP 60% · 전체 30건 · 동일 국면 12건 등 기존 기준 적용.</p><table class="acc4021"><thead><tr><th>전략 / 방향</th><th>순익 / TP</th><th>연구 판정</th></tr></thead><tbody id="accBoard4021"><tr><td colspan="3">데이터 요청 중</td></tr></tbody></table><p class="tiny muted">고정형 검증 틱 연구와 동적 모의 거래 성과는 별개. 연구 통과는 주문 허용을 의미하지 않음. 표본 부족·펀딩 미확보 등으로 제외될 수 있음. 최근 30일 연구 및 장부 최근 최대 120건 기준.</p></article><article><h2>최근 자체 신호</h2><p id="reg" class="muted">—</p><table><thead><tr><th>전략 / 방향</th><th>등급 / 점수</th><th>순손익비</th></tr></thead><tbody id="signals"></tbody></table><p class="tiny muted">A/S 점수는 승률 아님. 70점 이상 · 검증 틱 순익 적중 65%·TP 60% 이상 · 같은 국면 12건 이상 · 5/15분 방향 합의 필수.</p><p id="quality402" class="warn"></p><table><thead><tr><th>후보</th><th>연구 순익 / TP</th><th>판정 / 표본</th></tr></thead><tbody id="gates402"></tbody></table><p class="tiny muted">V11 고정 연구 표본은 V40 주문과 별도. 30분 군집 보수 집계 · 과거 성과이며 미래 확률 아님.</p></article><article><h2>지지·저항 · 30분 도달률</h2><table><thead><tr><th>레벨</th><th>강도</th><th>도달 / 표본</th></tr></thead><tbody id="levels"></tbody></table><p class="tiny muted">강도와 도달 확률은 별개. 표본 부족 시 —.</p></article><article><h2>자동매매 설정</h2><div class="grid"><label><span>최소 등급</span><select id="min_grade"><option value="A+">A 이상</option><option value="A">A만</option><option value="S">S만</option></select></label><label><span>1회 증거금 USDT</span><input id="margin" type="number" min="1" max="100000" step="1"></label><label><span>레버리지 (모의)</span><input id="leverage" type="number" min="1" max="100" step="1"></label><label><span>일일 손실 제한 %</span><input id="daily_loss" type="number" min="0.1" max="10" step="0.1"></label><label><span>거래당 위험 한도 %</span><input id="risk_pct" type="number" min="0.05" max="2" step="0.05"></label><label><span>초기 모의자본</span><input id="capital" type="number" min="100" max="1000000" step="1"></label><label><span>청산 관리</span><select id="managed"><option value="true">동적 관리</option><option value="false">고정 TP/SL</option></select></label><label><span>경제 일정 미확보</span><select id="macro_strict"><option value="false">모의 허용</option><option value="true">진입 차단</option></select></label></div><div class="levquick" aria-label="모의 레버리지 빠른 선택"><button data-lev="10">10x</button><button data-lev="20">20x</button><button data-lev="25">25x</button><button data-lev="50">50x</button><button data-lev="100">100x</button></div><p class="warn tiny">고배율은 작은 가격 변화로도 증거금 손실이 커짐. 모의 청산 경계와 손절이 너무 가까우면 진입 차단.</p><div class="metric"><small>설정상 최대 명목금액 / 위험 제한 적용 전</small><b id="notional401">—</b><small id="preview401">후보 대기</small></div><p id="message" role="status" class="warn"></p><div class="grid"><button id="save">설정 저장</button><button id="on" class="primary">모의 자동진입 ON</button></div></article><article><h2>모의 거래 이력</h2><table><thead><tr><th>전략 / 등급</th><th>상태</th><th>실현 USDT / ROE</th></tr></thead><tbody id="history"></tbody></table></article><article><details><summary>전략 성과 · 최근 120건 이내 (펀딩 추정/미확보 혼합)</summary><table><thead><tr><th>전략</th><th>승 / 표본</th><th>평균 순익</th></tr></thead><tbody id="stats"></tbody></table></details><details><summary>감사 기록</summary><pre id="audit"></pre></details></article><p class="muted tiny">모의 체결은 관측 가격 통과 기준. 청산 경계는 유지증거금률 0.5% 고정·격리 가정·최근 체결가 기준이며 실제 거래소 청산가와 다름. 펀딩은 발표 전 관측 추정치만 반영, 미확보 비용은 제외. 실전 수익률 아님.</p><script>
+.acc4021{table-layout:fixed}.acc4021 th,.acc4021 td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}.acc4021 th:first-child{width:28%}.acc4021 th:nth-child(2){width:27%}.acc4021 th:last-child{width:45%}#accuracy4021 small{overflow-wrap:anywhere}#accuracy4021 select{width:auto;max-width:110px}</style></head><body><div class="row"><h1>SmartMoney V40.2.1</h1><a href="/">기존 차트</a></div><p class="warn">PAPER ONLY · 실거래 주문 없음 · BTCUSDT 3분 · <a href="#accuracy4021">적중률 검증 바로가기</a></p><article><div class="row"><h2>자동매매 상태</h2><b id="status" class="status">연결 중</b></div><div class="grid"><div class="metric"><small>모의 자산 USDT</small><b id="equity">—</b></div><div class="metric"><small>오늘 실현손익</small><b id="pnl">—</b></div></div><p id="reason" class="muted">—</p><p id="macro" class="muted">—</p><p id="active">—</p><div class="grid" id="pos401" hidden><div class="metric"><small>진입 증거금 · 배율</small><b id="margin401">—</b></div><div class="metric"><small>총 평가 ROE (추정)</small><b id="roe401">—</b></div><div class="metric"><small>모의 청산 경계</small><b id="liq401">—</b></div><div class="metric"><small>청산 경계 거리</small><b id="distance401">—</b></div></div><p class="muted tiny" id="cost401"></p><div class="grid"><button id="off">자동진입 OFF</button><button id="emergency" class="danger">모의 비상 정리</button></div><p class="tiny muted">OFF는 신규 진입만 차단. 이미 진입한 포지션은 관측 가능한 동안 관리. 재시작·수신 공백 시 중단 상태로 보존.</p></article><article id="accuracy4021"><div class="row"><h2>적중률 검증</h2><span class="muted tiny">V40.2.1</span></div><div class="grid"><div class="metric"><small>전체 모의 순익 적중률</small><b id="accAll4021">—</b><small id="accAllN4021">수집 대기</small></div><div class="metric"><small>V40.2 이후 순익 적중률</small><b id="accNew4021">—</b><small id="accNewN4021">수집 대기</small></div><div class="metric"><small>V40.2 이후 TP 종료율</small><b id="accTP4021">—</b><small id="accTPN4021">수집 대기</small></div><div class="metric"><small>V40.2 이후 SL 종료</small><b id="accSL4021">—</b><small id="accSLN4021">수집 대기</small></div></div><p id="accState4021" class="muted tiny">검증 데이터 요청 중</p><div class="row"><h2>전략별 과거 검증</h2><select id="accSide4021" aria-label="검증 방향"><option value="all">전체</option><option value="1">LONG</option><option value="-1">SHORT</option></select></div><p class="tiny muted">신호가 없어도 모든 전략의 롱·숏 표본을 표시합니다. 순익 65% · TP 60% · 전체 30건 · 동일 국면 12건 등 기존 기준 적용.</p><table class="acc4021"><thead><tr><th>전략 / 방향</th><th>순익 / TP</th><th>연구 판정</th></tr></thead><tbody id="accBoard4021"><tr><td colspan="3">데이터 요청 중</td></tr></tbody></table><p class="tiny muted">고정형 검증 틱 연구와 동적 모의 거래 성과는 별개. 연구 통과는 주문 허용을 의미하지 않음. 표본 부족·펀딩 미확보 등으로 제외될 수 있음. 최근 30일 연구 및 장부 최근 최대 120건 기준.</p></article><article><h2>최근 자체 신호</h2><p id="reg" class="muted">—</p><table><thead><tr><th>전략 / 방향</th><th>등급 / 점수</th><th>순손익비</th></tr></thead><tbody id="signals"></tbody></table><p class="tiny muted">A/S 점수는 승률 아님. 70점 이상 · 검증 틱 순익 적중 65%·TP 60% 이상 · 같은 국면 12건 이상 · 5/15분 방향 합의 필수.</p><p id="quality402" class="warn"></p><table><thead><tr><th>후보</th><th>연구 순익 / TP</th><th>판정 / 표본</th></tr></thead><tbody id="gates402"></tbody></table><p class="tiny muted">V11 고정 연구 표본은 V40 주문과 별도. 30분 군집 보수 집계 · 과거 성과이며 미래 확률 아님.</p></article><article><h2>지지·저항 · 30분 도달률</h2><table><thead><tr><th>레벨</th><th>강도</th><th>도달 / 표본</th></tr></thead><tbody id="levels"></tbody></table><p class="tiny muted">강도와 도달 확률은 별개. 표본 부족 시 —.</p></article><article><h2>자동매매 설정</h2><div class="grid"><label><span>최소 등급</span><select id="min_grade"><option value="A+">A 이상</option><option value="A">A만</option><option value="S">S만</option></select></label><label><span>1회 증거금 USDT</span><input id="margin" type="number" min="1" max="100000" step="1"></label><label><span>레버리지 (모의)</span><input id="leverage" type="number" min="1" max="100" step="1"></label><label><span>일일 손실 제한 %</span><input id="daily_loss" type="number" min="0.1" max="10" step="0.1"></label><label><span>거래당 위험 한도 %</span><input id="risk_pct" type="number" min="0.05" max="2" step="0.05"></label><label><span>초기 모의자본</span><input id="capital" type="number" min="100" max="1000000" step="1"></label><label><span>청산 관리</span><select id="managed"><option value="true">동적 관리</option><option value="false">고정 TP/SL</option></select></label><label><span>경제 일정 미확보</span><select id="macro_strict"><option value="false">모의 허용</option><option value="true">진입 차단</option></select></label></div><div class="levquick" aria-label="모의 레버리지 빠른 선택"><button data-lev="10">10x</button><button data-lev="20">20x</button><button data-lev="25">25x</button><button data-lev="50">50x</button><button data-lev="100">100x</button></div><p class="warn tiny">고배율은 작은 가격 변화로도 증거금 손실이 커짐. 모의 청산 경계와 손절이 너무 가까우면 진입 차단.</p><div class="metric"><small>설정상 최대 명목금액 / 위험 제한 적용 전</small><b id="notional401">—</b><small id="preview401">후보 대기</small></div><p id="message" role="status" class="warn"></p><div class="grid"><button id="save">설정 저장</button><button id="on" class="primary">모의 자동진입 ON</button></div></article><article><h2>모의 거래 이력</h2><table><thead><tr><th>전략 / 등급</th><th>상태</th><th>실현 USDT / ROE</th></tr></thead><tbody id="history"></tbody></table></article><article><details><summary>전략 성과 · 최근 120건 이내 (펀딩 추정/미확보 혼합)</summary><table><thead><tr><th>전략</th><th>승 / 표본</th><th>평균 순익</th></tr></thead><tbody id="stats"></tbody></table></details><details><summary>감사 기록</summary><pre id="audit"></pre></details></article><p class="muted tiny">모의 체결은 관측 가격 통과 기준. 청산 경계는 유지증거금률 0.5% 고정·격리 가정·최근 체결가 기준이며 실제 거래소 청산가와 다름. 펀딩은 발표 전 관측 추정치만 반영, 미확보 비용은 제외. 실전 수익률 아님.</p><script>
 const $=id=>document.getElementById(id), keys=['min_grade','margin','leverage','daily_loss','risk_pct','capital','managed','macro_strict'];let initial=false,editing=false,busy=false,last401=null;const fmt=(v,n=2)=>v==null?'—':Number(v).toFixed(n),side=v=>v===1?'LONG':'SHORT';function rows(id,data){const b=$(id);b.replaceChildren();for(const r of data){let tr=document.createElement('tr');for(const v of r){let td=document.createElement('td');td.textContent=v;tr.append(td)}b.append(tr)}}
 function config(){let d={};for(const k of keys)d[k]=k==='min_grade'?$(k).value:['managed','macro_strict'].includes(k)?$(k).value==='true':Number($(k).value);return d}
 function preview401(){let c=config(),a=last401;let valid=c.leverage>=1&&c.leverage<=100&&Number.isInteger(c.leverage)&&c.margin>=1;$('notional401').textContent=valid?fmt(c.margin*c.leverage)+' USDT':'범위 확인';let d=a?.preview401?.candidate;if(!valid||!d||!a||!a.connected||Date.now()-(a.scan?.s||0)>540000||!(c.risk_pct>=.05&&c.risk_pct<=2)){ $('preview401').textContent='최근 후보 또는 유효 설정 필요';return }if(c.min_grade!==a.settings.min_grade){$('preview401').textContent='등급 저장 후 후보 확인';return}let eq=a.equity,lev=c.leverage,p=d.limit,risk=Math.abs(p-d.sl)+p*.0013,q=Math.max(0,Math.min(c.margin*lev/p,eq*lev/p,eq*c.risk_pct/100/risk)),liq=p*(d.side-1/lev)/(d.side-.00555);let safe=liq<=0||d.side*(d.sl-liq)>p*.001;$('preview401').textContent=side(d.side)+' · '+fmt(q,8)+' BTC · '+fmt(q*p)+' USDT · 증거금 '+fmt(q*p/lev)+' · 손절 손실 추정 '+fmt(q*risk)+' USDT · 청산 경계 '+(liq>0?fmt(liq):'—')+(safe?'':' · 진입 차단');}
-function render4021(a){const q=a.accuracy402||{},old=q.actual||{},n=q.new||{},b=a.board4021;const p=(k,v)=>k?fmt(v*100/k,1)+'%':'—';$('accAll4021').textContent=p(old.n,old.win);$('accAllN4021').textContent=(old.win||0)+'승 / '+(old.n||0)+'건';$('accNew4021').textContent=p(n.n,n.win);$('accNewN4021').textContent=(n.win||0)+'승 / '+(n.n||0)+'건';$('accTP4021').textContent=p(n.n,n.tp);$('accTPN4021').textContent=(n.tp||0)+' / '+(n.n||0)+'건';$('accSL4021').textContent=n.n?String(n.sl):'—';$('accSLN4021').textContent='순손실 '+(n.loss||0)+'건 · 전체 '+(n.n||0)+'건';let f=$('accSide4021').value;const names={sweep:'스윕',choch:'CHoCH',bos:'BOS',ob:'OB',fvg:'FVG',cvd:'CVD',absorb:'흡수',trap:'가짜 돌파',liquidity:'유동성',range:'횡보'};const pct=v=>v==null?'—':fmt(v*100,1)+'%';$('accState4021').textContent=b?'연구 갱신 '+new Date(b.at).toLocaleTimeString()+' · 확정 국면 '+(b.regime||'미확보')+' · '+(a.connected?'수신 중':'연결 대기')+' · 최근 후보 '+(a.scan?.candidates?.length||0)+'개 (마지막 스캔)':'연구 데이터 미확보';const data=(b?.items||[]).filter(x=>f==='all'||String(x.side)===f).map(x=>[(names[x.strategy]||x.strategy)+' '+side(x.side),pct(x.overall.win)+' / '+pct(x.overall.tp)+' · '+x.overall.n+'건',x.ok?'연구 통과 · 국면 '+x.regime.n+'건':(x.reasons||[]).join(' · ')+' · 국면 '+x.regime.n+'건']);rows('accBoard4021',data.length?data:[['데이터 미확보','—','갱신 대기']]);}
+function render4021(a){const q=a.accuracy402||{},old=q.actual||{},n=q.new||{},b=a.board4021;const p=(k,v)=>k?fmt(v*100/k,1)+'%':'—';$('accAll4021').textContent=p(old.n,old.win);$('accAllN4021').textContent=(old.win||0)+'승 / '+(old.n||0)+'건';$('accNew4021').textContent=p(n.n,n.win);$('accNewN4021').textContent=(n.win||0)+'승 / '+(n.n||0)+'건';$('accTP4021').textContent=p(n.n,n.tp);$('accTPN4021').textContent=(n.tp||0)+' / '+(n.n||0)+'건';$('accSL4021').textContent=n.n?String(n.sl):'—';$('accSLN4021').textContent='순손실 '+(n.loss||0)+'건 · 전체 '+(n.n||0)+'건';let f=$('accSide4021').value;const names={sweep:'스윕',choch:'CHoCH',bos:'BOS',ob:'OB',fvg:'FVG',cvd:'CVD',absorb:'흡수',trap:'가짜 돌파',liquidity:'유동성',range:'횡보',trend_follow:'추세 추종'};const pct=v=>v==null?'—':fmt(v*100,1)+'%';$('accState4021').textContent=b?'연구 갱신 '+new Date(b.at).toLocaleTimeString()+' · 확정 국면 '+(b.regime||'미확보')+' · '+(a.connected?'수신 중':'연결 대기')+' · 최근 후보 '+(a.scan?.candidates?.length||0)+'개 (마지막 스캔)':'연구 데이터 미확보';const data=(b?.items||[]).filter(x=>f==='all'||String(x.side)===f).map(x=>[(names[x.strategy]||x.strategy)+' '+side(x.side),pct(x.overall.win)+' / '+pct(x.overall.tp)+' · '+x.overall.n+'건',x.ok?'연구 통과 · 국면 '+x.regime.n+'건':(x.reasons||[]).join(' · ')+' · 국면 '+x.regime.n+'건']);rows('accBoard4021',data.length?data:[['데이터 미확보','—','갱신 대기']]);}
 $('accSide4021').addEventListener('change',()=>{if(last401)render4021(last401)});
 function render(a){last401=a;render4021(a);let z=a.position401;$('pos401').hidden=!z;$('margin401').textContent=z?fmt(z.margin)+' / '+z.leverage+'x':'—';$('roe401').textContent=z&&z.roe!=null?fmt(z.roe)+'%':'—';$('liq401').textContent=z?fmt(z.liquidation):'—';$('distance401').textContent=z&&z.liq_distance!=null?fmt(z.liq_distance)+'%':'—';$('cost401').textContent=z?'진입 수수료 '+fmt(z.entry_fee,4)+' · 예상 청산 수수료 '+fmt(z.estimated_exit_fee,4)+' USDT · 펀딩 '+(z.funding?.status==='unknown'?'일부/전체 미확보':z.funding?.status==='pending'?'진입 대기':'관측 추정')+' '+fmt(z.funding?.net,4)+' USDT':a.active?'기존 주문 · 저장된 레버리지 정보 없음':'';$('status').textContent=(a.settings.enabled?'ON':'OFF')+' · '+(a.connected?'수신 중':'연결 대기');$('equity').textContent=fmt(a.equity);$('pnl').textContent=fmt(a.day_net,4);$('reason').textContent=a.error||a.reason;$('macro').textContent=a.macro;let p=a.active;$('active').textContent=p?`${p.grade} ${side(p.side)} · ${p.status} | 진입 ${fmt(p.plan.limit)} · TP ${fmt(p.plan.tp)} · SL ${fmt(p.stop)} · 평가 ${fmt(a.unrealized,4)} USDT`:'진행 중인 모의 주문 없음';let s=a.scan;$('reg').textContent=s?`${new Date(s.s+180000).toLocaleTimeString()} 확정 · ${s.regime} · HTF ${s.vote} (${s.htf_n}개) · ${s.reason}`:'확정봉 대기';rows('signals',(s?.candidates||[]).map(x=>[x.strategy+' '+side(x.side),x.grade+' / '+x.score40,fmt(x.rr)]));let q=a.accuracy402||{},act=q.actual||{},nw=q.new||{},loss=q.loss||{};let pct402=v=>v==null?'—':fmt(v*100,0)+'%';$('quality402').textContent='모의 장부 순익 적중 '+(act.n?fmt(100*act.win/act.n,1)+'%':'—')+' · '+(act.win||0)+'/'+(act.n||0)+' · 순손실 '+(act.loss||0)+' · SL 종료 '+(act.sl||0)+' · 연속 순손실 '+(loss.streak||0)+(loss.blocked?' · 중지 '+new Date(loss.until).toLocaleTimeString():'')+' | V40.2 별도 '+(nw.n?fmt(100*nw.win/nw.n,1)+'%':'—')+' ('+(nw.win||0)+'/'+(nw.n||0)+')';rows('gates402',(s?.candidates||[]).map(x=>{let g=x.gate402||{},ev=g.evidence||{},o=ev.overall||{},r=ev.regime||{};return [x.strategy+' '+side(x.side),pct402(o.win)+' / '+pct402(o.tp)+' · '+(o.n||0)+'건',g.ok?'통과 · 국면 '+r.n+'건':(g.reasons||['이전 기록']).join(' · ')+' · 국면 '+(r.n||0)+'건']}));rows('levels',(a.levels||[]).map(x=>[(x.side===1?'R ':'S ')+fmt(x.price),x.strength+'/5',x.p==null?'— / '+x.n:fmt(x.p*100,0)+'% / '+x.n]));rows('history',a.history.map(x=>[x.strategy+' '+x.grade,x.status+(x.reason?' · '+x.reason:''),fmt(x.realized,4)+(x.roe==null?'':' / '+fmt(x.roe,1)+'%')+(x.funding_status==='unknown'?' · 펀딩 미확보':x.funding_status==='legacy'?' · 이전 기록':'')]));rows('stats',Object.entries(a.strategies).map(([k,x])=>[k,x.win+' / '+x.n,fmt(x.avg,4)]));$('audit').textContent=a.audit.map(x=>new Date(x.at).toLocaleString()+' '+x.event+' '+x.detail).join('\n');if(!initial||!editing){for(const k of keys)$(k).value=String(a.settings[k]);initial=true}preview401()}
 async function refresh(){if(busy)return;try{const r=await fetch('/api/auto40',{cache:'no-store'});if(!r.ok)throw Error('상태 요청 '+r.status);render(await r.json())}catch(e){$('status').textContent='연결 오류';$('reason').textContent=e.message}}
@@ -4853,7 +4880,8 @@ function renderFinalSignals42(s){
  const rows=Object.entries(s.final_signals42||{}).map(([tf,p])=>{
   if(!p.side)return kv(tf+'분 · 대기',p.reason);
   const side=p.side===1?'LONG':'SHORT';
-  return '<div class="signal"><div class="sighead"><strong class="'+(p.side===1?'pos':'neg')+'">'+side+'</strong><span class="tag">'+tf+'분 · 검증 모의 진입</span></div>'+kv('지정가 / TP / SL',[p.lim,p.tp,p.sl].map(v=>num(v,2)).join(' / '))+'</div>';
+  const strategy=s.multi915?.strategies?.[p.strategy]||p.strategy;
+  return '<div class="signal"><div class="sighead"><strong class="'+(p.side===1?'pos':'neg')+'">'+side+'</strong><span class="tag">'+tf+'분 · 검증 모의 진입</span></div>'+kv('전략',strategy)+kv('지정가 / TP / SL',[p.lim,p.tp,p.sl].map(v=>num(v,2)).join(' / '))+'</div>';
  }).join('');
  const quick=s.quick_direction42;
  const validated=Object.values(s.final_signals42||{}).some(p=>p.side);
@@ -4958,7 +4986,7 @@ const cell=(l,v,n,cl='')=>'<div><small>'+esc(l)+'</small><b class="'+cl+'">'+(v=
 let bars=[['가격 구조','structure'],['실제 수급','flow'],['유동성 분석','liquidity'],['상위 시간봉','higher'],['시장 국면','regime']].map(([l,k])=>{let v=a?.features?.[k];return '<div class="fusionbar13"><span>'+l+'</span><div><i style="width:'+ (v==null?0:Math.max(0,Math.min(100,100*v)))+'%"></i></div><b>'+ (v==null?'—':Math.round(v*100)+'%')+'</b></div>'}).join('');
 el.innerHTML='<div class="titlebar"><h2 class="'+(a?.side===1?'pos':a?.side===-1?'neg':'')+'">'+esc(side)+' · 통합 AI</h2><span class="tag">'+(verified?'검증 후보':fresh?'연구 후보':a?'최근 기록':'표본 수집')+'</span></div><div class="perfsub1220">'+(a?esc(a.tf+'분 · '+(s.multi915?.strategies?.[a.strategy]||a.strategy)+' · '+time1211(a.created)+' KST'):'신규 신호부터 독립 사전 예측 기록')+'</div><div class="perfgrid1220 fusiongrid13">'+cell('초반 '+dir+' 확률',p.early,(ns.early||0)+'건')+cell('중반 '+dir+' 확률',p.mid,(ns.mid||0)+'건')+cell('TP 도달 확률',p.tp,(ns.tp||0)+'건')+'</div><div class="fusioncaption13">방향 일치도 · 규칙 점수 (확률 아님)</div>'+bars+'<div class="perfgrid1220 fusiongrid13">'+cell('예상 순수익',f.net,(f.net_n||0)+'건',f.net>0?'pos':f.net<0?'neg':'')+cell('손실 시 평균',f.loss,'비용 반영','neg')+'<div><small>검증 체결 표본</small><b>'+esc(f.net_n||0)+'회</b><small>'+esc(f.days||0)+'일</small></div></div>'+(a?'<div class="fusionplan13">지정가 '+num(a.lim,2)+' · TP '+num(a.tp,2)+' · SL '+num(a.sl,2)+'</div>':'')+'<div class="perfsub1220">1봉·3봉 방향은 사전 예측 이후 첫 전체 봉 시가 기준. TP·손익은 모의체결 조건부. 표본 20건 미만 미표시. 실거래 아님.</div>';
 $('quality13').innerHTML='<div class="titlebar"><h2>데이터 품질</h2><span class="tag '+(q.ready?'pos':'')+'">'+(q.ready?'정상':'검증 대기')+'</span></div><div class="perfgrid1220">'+cell('틱 검증 정상률',q.rate,(q.ok||0)+' / '+(q.total||30)+'봉')+'<div><small>보조 수집</small><b>'+ (q.backup?'연결':'대기')+'</b><small>이중 연결</small></div><div><small>수급 1·3·5분</small><b class="fusioncoverage13">'+[1,3,5].map(h=>q.coverage?.[h]??0).join(' / ')+'</b><small>각 최근 4봉</small></div></div><div class="perfsub1220">'+esc(q.action||'수집 대기')+' · '+esc(Object.entries(q.counts||{}).map(([k,v])=>({ok:'엄격',anchored_open:'시가 앵커',missing:'미수집',ohlc_mismatch:'OHLC 불일치',volume_mismatch:'거래량 불일치',session_partial:'연결 공백',overflow:'한도 초과'})[k]||k).map((v,i)=>v+' '+Object.values(q.counts||{})[i]).join(' · '))+'</div>';
-let duel=f.duel||{};$('duel13').innerHTML='<div class="perfsub1220">사전 예측 '+(z.counts?.total||0)+'건 · 경쟁 계획 '+(z.counts?.shadow||0)+'건 · 검증 후보 '+(z.counts?.qualified||0)+'건 · 방향 충돌 '+(z.counts?.conflicts||0)+'건</div>'+['early','mid','tp'].map((k,i)=>{let d=duel[k]||{};return '<div class="kv"><span>'+['초반','중반','TP'][i]+' 모델 경쟁</span><b>'+ (d.promoted?'개선 모델':'기준 모델')+' · '+(d.n||0)+'건</b></div><div class="perfsub1220">Brier '+num(d.base,4)+' → '+num(d.challenger,4)+' · '+(d.days||0)+'일</div>'}).join('')+'<div class="perfsub1220">100개 사전 평가·5일 이상, 최근 성능 유지 시 개선 모델 사용. 조건 미달 시 기준 모델 유지.</div>'+ (z.board||[]).filter(r=>tf==='all'||String(r.tf)===tf).slice(0,60).map(r=>'<div class="perfcard1220"><h3>'+esc(r.tf+'분 · '+r.strategy+' · '+r.regime+' · '+(r.tier==='flow'?'수급':'가격'))+'</h3><div class="perfsub1220">체결 '+r.n+'건 · 승률 '+pct(r.win)+' · 순수익 '+pct(r.net)+' · 초반 '+pct(r.early)+' · 중반 '+pct(r.mid)+'</div></div>').join('')+(z.error?'<div class="perfsub1220">'+esc(z.error)+'</div>':'');}
+let duel=f.duel||{};$('duel13').innerHTML='<div class="perfsub1220">사전 예측 '+(z.counts?.total||0)+'건 · 경쟁 계획 '+(z.counts?.shadow||0)+'건 · 검증 후보 '+(z.counts?.qualified||0)+'건 · 방향 충돌 '+(z.counts?.conflicts||0)+'건</div>'+['early','mid','tp'].map((k,i)=>{let d=duel[k]||{};return '<div class="kv"><span>'+['초반','중반','TP'][i]+' 모델 경쟁</span><b>'+ (d.promoted?'개선 모델':'기준 모델')+' · '+(d.n||0)+'건</b></div><div class="perfsub1220">Brier '+num(d.base,4)+' → '+num(d.challenger,4)+' · '+(d.days||0)+'일</div>'}).join('')+'<div class="perfsub1220">100개 사전 평가·5일 이상, 최근 성능 유지 시 개선 모델 사용. 조건 미달 시 기준 모델 유지.</div>'+ (z.board||[]).filter(r=>tf==='all'||String(r.tf)===tf).slice(0,60).map(r=>'<div class="perfcard1220"><h3>'+esc(r.tf+'분 · '+r.strategy+(r.side===1?' LONG':r.side===-1?' SHORT':'')+' · '+r.regime+' · '+(r.tier==='flow'?'수급':'가격'))+'</h3><div class="perfsub1220">체결 '+r.n+'건 · 승률 '+pct(r.win)+' · 순수익 '+pct(r.net)+' · 초반 '+pct(r.early)+' · 중반 '+pct(r.mid)+'</div></div>').join('')+(z.error?'<div class="perfsub1220">'+esc(z.error)+'</div>':'');}
 
 let perfKey1220='';
 function perfCell1220(label,v,n,min=20){return '<div><small>'+esc(label)+'</small><b class="'+(n<min?'low1220':'')+'">'+(v==null?'—':(100*v).toFixed(1)+'%')+'</b><small>'+esc(n)+'건'+(n<min?' · 잠정':'')+'</small></div>'}
