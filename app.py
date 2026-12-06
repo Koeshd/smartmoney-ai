@@ -2,9 +2,9 @@
 import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, tempfile, urllib.request, datetime, html
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
-from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-import chart_research, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.1.20-CONFLUENCE-ALERT'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
+import chart_research, external_ensemble, xgb_burst, xgb_reversal, xgb_selection
+VERSION='V42.1.21-EXTERNAL-CONSENSUS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | '}
@@ -3374,6 +3374,97 @@ async def confluence_alert_loop(e):
         await asyncio.sleep(3)
 
 
+class ExternalConsensus:
+    def __init__(self, engine):
+        self.engine = engine
+        saved = engine.db.execute("SELECT v FROM meta922 WHERE k='external_consensus_marks'").fetchone()
+        try:
+            self.marks = json.loads(saved[0]) if saved else []
+        except ValueError:
+            self.marks = []
+        self.status = dict(side=0, reason='새 확정봉 외부 자료 대기', votes={})
+        self.start = now()
+
+    def snapshot(self, tf, first, end):
+        if tf != 3:
+            return dict(signals=[], side=0, reason='외부 종합은 3분봉에서 지원', votes={})
+        return dict(self.status, signals=[m for m in self.marks if first <= m['s'] < end])
+
+    async def read_venue(self, session, name, url, stamp):
+        try:
+            async with session.get(url) as response:
+                response.raise_for_status()
+                value = external_ensemble.observation(name, await response.json(), stamp)
+                return value, '확인' if value is not None else '확정 자료 대기'
+        except ClientResponseError as error:
+            return None, 'HTTP ' + str(error.status)
+        except (ClientError, OSError, ValueError, TypeError, KeyError, IndexError):
+            return None, '수신 실패'
+
+    async def loop(self):
+        engine = self.engine
+        attempted = {}
+        async with ClientSession(timeout=ClientTimeout(total=6)) as client:
+            while True:
+                t = now()
+                close = bucket(t - 16000, 3)
+                stamp = close - STEP
+                if close <= self.start or not (external_ensemble.session_open(close) and external_ensemble.session_open(t)):
+                    reason = '새 확정봉 대기' if close <= self.start else '거래 시간 밖 · KST 09–21시'
+                    self.status = dict(side=0, reason=reason, votes={})
+                elif 0 <= t - close < 2 * STEP and not any(m['s'] == stamp for m in self.marks[-1:]):
+                    if attempted.get('stamp') != stamp:
+                        attempted = dict(stamp=stamp, next=0, venues={})
+                    if t >= attempted['next']:
+                        try:
+                            await self.evaluate(client, t, close, attempted['venues'])
+                        except sqlite3.Error:
+                            self.status = dict(side=0, reason='외부 종합 저장 재시도 대기', votes={})
+                        attempted['next'] = now() + 15000
+                await asyncio.sleep(3)
+
+    async def evaluate(self, client, t, close, venues):
+        engine = self.engine
+        stamp = close - STEP
+        names = [name for name in external_ensemble.SOURCES
+                 if name not in venues or venues[name][0] is None]
+        observed = await asyncio.gather(*(self.read_venue(
+            client, name, external_ensemble.SOURCES[name], stamp) for name in names))
+        venues.update(zip(names, observed))
+        t = now()
+        if bucket(t - 16000, 3) != close or not external_ensemble.session_open(t):
+            return
+        values = {name: result[0] for name, result in venues.items()}
+        spot = engine.coinbase42.window(stamp, close, t)
+        values['coinbase'] = spot[1] if spot else None
+        sources = {name: result[1] for name, result in venues.items()}
+        sources['coinbase'] = '확인' if spot else '검증 체결 대기'
+        if not (engine.connected and engine.ack and 0 <= t - engine.last < 30000):
+            self.status = dict(side=0, reason='Bybit 연결 대기', votes={}, sources=sources)
+            return
+        bars = engine.rows(3, close, 100)
+        detail = chart_studies(engine.db, 3, bars, stamp, close).get('confluence', {})
+        if detail.get('s') != stamp:
+            detail = {}
+        market = market_flow42(engine, t)
+        risk = market['liquidation'] if market['end'] == close else {}
+        reaction = direction_vote(risk.get('reaction'), .05) if (risk.get('multiple') or 0) >= 2 else None
+        funding = engine.ticker.get('fundingRate')
+        funding = funding[0] if funding and 0 <= t - funding[1] < 300000 else None
+        result = external_ensemble.decide(close, detail, values, market['premium'], funding, reaction)
+        side = result['side']
+        previous = self.marks[-1] if self.marks else None
+        if side and not (previous and previous['side'] == side and stamp - previous['s'] < 5 * STEP):
+            mark = dict(kind='external', result='aligned', side=side, s=stamp,
+                        votes=result['votes'])
+            marks = (self.marks + [mark])[-500:]
+            with engine.db:
+                engine.db.execute("INSERT OR REPLACE INTO meta922(k,v) VALUES('external_consensus_marks',?)",
+                                  (json.dumps(marks),))
+            self.marks = marks
+        self.status = dict(result, s=stamp, sources=sources)
+
+
 class XGBBurstChart:
     HISTORY = 1000
 
@@ -3443,6 +3534,7 @@ class Terminal20:
         self.reversal_seen={}
         self.xgb=XGBChart(e,self.reversal_db)
         self.burst = XGBBurstChart(self)
+        self.ensemble = ExternalConsensus(e)
         self.db.executescript('''CREATE TABLE IF NOT EXISTS forecast2000(tf INTEGER,s INTEGER,horizon INTEGER,created INTEGER,start INTEGER,x TEXT,regime TEXT,p TEXT,base REAL,selected TEXT,y INTEGER,available INTEGER,PRIMARY KEY(tf,s,horizon));
 CREATE INDEX IF NOT EXISTS forecast2000_pending ON forecast2000(available,start);
 CREATE INDEX IF NOT EXISTS forecast2000_tf_start ON forecast2000(tf,horizon,start);
@@ -4736,7 +4828,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         decisions={str(frame):self.terminal20.direction_consensus42(frame,t,current_flow) for frame in (1,3,5)}
         fusion=self.fusion13.state(t)
         signals=final_signals42(self.db,t,decisions,self.connected and self.ack and fusion['quality']['ready'])
-        return dict(chart_studies=chart_studies(self.db,tf,chart_rows,first,t-16000),xgb_burst=self.terminal20.burst.state(tf,first,t),xgb_reversal=self.terminal20.xgb.state(tf,first,t,live=True),research_alerts=dict(self.research_alerts),reversal_ai=self.terminal20.reversal_marks(tf,first,t),reversal_ai_status=self.terminal20.reversal_status(tf),version=VERSION,direction42=decisions,final_signals42=signals,flow_trace42=flow_trace42(self.db,t),signal_trace42=dict(candidates=self.db.execute('SELECT count(*) FROM signal1100 WHERE created>=?',(t-86400000,)).fetchone()[0],checked=self.db.execute("SELECT count(*) FROM trade1100 WHERE policy='reference' AND available>=? AND net IS NOT NULL AND entry IS NOT NULL",(t-86400000,)).fetchone()[0],sent=self.db.execute("SELECT count(*) FROM outbox WHERE status='sent' AND at>=? AND msg LIKE 'V13 통합 AI | 검증 후보 | %'",(t-86400000,)).fetchone()[0]),quick_direction42=quick_direction42(current_flow,self.connected and self.ack and 0<=t-self.last<30000),horizon_research42=self.terminal20.horizon_research42(t,current_flow),market_flow42=current_flow,terminal20=self.terminal20.state(t,tf,sr),sr132=sr,instant1312=self.instant_context1312(t),macro131=self.macro131.state(t),fusion1300=fusion,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
+        return dict(external_consensus=self.terminal20.ensemble.snapshot(tf,first,t),chart_studies=chart_studies(self.db,tf,chart_rows,first,t-16000),xgb_burst=self.terminal20.burst.state(tf,first,t),xgb_reversal=self.terminal20.xgb.state(tf,first,t,live=True),research_alerts=dict(self.research_alerts),reversal_ai=self.terminal20.reversal_marks(tf,first,t),reversal_ai_status=self.terminal20.reversal_status(tf),version=VERSION,direction42=decisions,final_signals42=signals,flow_trace42=flow_trace42(self.db,t),signal_trace42=dict(candidates=self.db.execute('SELECT count(*) FROM signal1100 WHERE created>=?',(t-86400000,)).fetchone()[0],checked=self.db.execute("SELECT count(*) FROM trade1100 WHERE policy='reference' AND available>=? AND net IS NOT NULL AND entry IS NOT NULL",(t-86400000,)).fetchone()[0],sent=self.db.execute("SELECT count(*) FROM outbox WHERE status='sent' AND at>=? AND msg LIKE 'V13 통합 AI | 검증 후보 | %'",(t-86400000,)).fetchone()[0]),quick_direction42=quick_direction42(current_flow,self.connected and self.ack and 0<=t-self.last<30000),horizon_research42=self.terminal20.horizon_research42(t,current_flow),market_flow42=current_flow,terminal20=self.terminal20.state(t,tf,sr),sr132=sr,instant1312=self.instant_context1312(t),macro131=self.macro131.state(t),fusion1300=fusion,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
 
 def archive_read904(day, targets, opener=urllib.request.urlopen):
     # Official completed UTC daily trade export, not a substitute exchange or fabricated flow.
@@ -5452,7 +5544,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 </header>
 <main>
 <section id="page-chart" class="page" aria-label="BTCUSDT 차트 워크스페이스"><div class="terminal-main"><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">₿</span><span class="asset-name"><b>BTCUSDT</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><button id="macroBanner131">경제지표 · 일정 수집 대기</button><div id="macroRisk131" hidden>경제지표 발표 구간 · 변동성 주의 · 연구 전용</div><article id="chart"><article id="macroPopup131" hidden><div class="bar"><small style="color:#f2c96b">핵심 경제지표</small><b id="macroName131"></b><button id="macroClose131" class="right" aria-label="팝업 닫기">닫기</button></div><small id="macroRaw131"></small><div class="macbody131"><div class="macring131" id="macroRing131"><div><strong id="macroCount131">—</strong><small>발표까지</small></div></div><div><small>시장 예상</small><br><strong id="macroForecast131">—</strong><br><small id="macroPrevious131"></small><br><small id="macroActual131"></small></div></div><div class="bar" id="macroScenario131"><button data-scenario="above" aria-pressed="true">예상 상회</button><button data-scenario="equal">부합</button><button data-scenario="below">예상 하회</button><button data-scenario="all">전체</button></div><div class="macstats131" id="macroStats131"></div><small id="macroSpan131"></small><h2 style="margin-top:10px">발표 후 관측</h2><div id="macroMove131" class="macmove131"></div><small id="macroContext131"></small></article><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>BTCUSDT.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small></div><p id="chartSignalReadout" hidden></p>
-<div hidden><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"></div>
+<div hidden><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"></div>
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
     <div class="indicator-title"><h2 id="indicatorTitle">차트 지표</h2><button type="button" id="closeIndicators" aria-label="지표창 닫기">닫기</button></div>
@@ -5582,6 +5674,7 @@ function xgbBurstMarks112(sources,tf){
 function xgbBurstLabel112(side){return side===1?'⚡ LONG':'⚡ SHORT'}
 function xgbBurstColor112(side){return side===1?'#b7f67f':'#ff8ac4'}
 const indicatorCatalog=[
+ ['externalStudy','외부시장 종합 LONG/SHORT','signal','3분 · 현물·선물 교차 확인 · KST 09–21시'],
  ['confluenceStudy','VWAP·수급 종합 LONG/SHORT','signal','3분 · VWAP, OI·CVD, 추세·횡보 합의'],
  ['breakoutStudy','돌파 안착·실패','signal','3분 · 첫 리테스트와 돌파 실패 표시'],
  ['absorptionStudy','청산 후 흡수','flow','3분 · 청산 집중 후 가격 회복'],
@@ -5600,7 +5693,7 @@ const indicatorCatalog=[
  ['tvGrid403','차트 격자','chart','차트 배경 눈금']
 ];
 const indicatorPanel=$('indicatorPanel'),indicatorList=$('indicatorList'),indicatorSearch=$('indicatorSearch');
-const indicatorThree=new Set(['confluenceStudy','breakoutStudy','absorptionStudy','xgbBurst112','xgbSelection112']);
+const indicatorThree=new Set(['externalStudy','confluenceStudy','breakoutStudy','absorptionStudy','xgbBurst112','xgbSelection112']);
 let indicatorView='all',indicatorCategory='all',indicatorFavorites=new Set(),indicatorPrefs={};
 try{
  const fav=JSON.parse(localStorage.getItem('smc.indicators.favorites')||'[]');
@@ -5612,7 +5705,7 @@ for(const [id] of indicatorCatalog){
  const control=$(id);
  if(control.type==='checkbox'&&typeof indicatorPrefs[id]==='boolean')control.checked=indicatorPrefs[id];
 }
-for(const id of ['confluenceStudy','breakoutStudy','absorptionStudy'])$(id).addEventListener('change',draw);
+for(const id of ['externalStudy','confluenceStudy','breakoutStudy','absorptionStudy'])$(id).addEventListener('change',draw);
 function indicatorEnabled(id){
  const control=$(id);
  return control.type==='checkbox'?control.checked:control.getAttribute('aria-pressed')==='true';
@@ -5687,19 +5780,22 @@ function chartStudyMarks(sources,tf){
   if((mark.kind==='breakout'&&$('breakoutStudy').checked)||(mark.kind==='absorption'&&$('absorptionStudy').checked)||(mark.kind==='confluence'&&$('confluenceStudy').checked))
    signals.set(mark.kind+':'+mark.s,mark);
  }
+ if($('externalStudy').checked)for(const source of sources)for(const mark of source.external_consensus?.signals||[])
+  signals.set('external:'+mark.s,mark);
  return [...signals.values()];
 }
 function chartStudyLabel(mark){
  if(mark.result==='failed')return mark.side===1?'상승 돌파 실패':'하락 돌파 실패';
  const side=mark.side===1?'LONG':'SHORT';
+ if(mark.kind==='external')return '외부 종합 '+side;
  if(mark.kind==='confluence')return '◆ 종합 '+side;
  return (mark.kind==='breakout'?'안착 ':'흡수 ')+side+(mark.flow===true?'':' · 후보');
 }
-function chartStudyColor(mark){if(mark.kind==='confluence')return mark.side===1?'#7befd6':'#ff9d8a';return mark.result==='failed'?'#eac27e':mark.kind==='absorption'?'#cba4f2':'#8ad8e6'}
+function chartStudyColor(mark){if(mark.kind==='external')return mark.side===1?'#b5f986':'#ffadcf';if(mark.kind==='confluence')return mark.side===1?'#7befd6':'#ff9d8a';return mark.result==='failed'?'#eac27e':mark.kind==='absorption'?'#cba4f2':'#8ad8e6'}
 function chartStudyStatus(){
  const el=$('chartStudyStatus'),detail=$('chartStudyDetail');
- const breakout=$('breakoutStudy').checked,absorption=$('absorptionStudy').checked,combined=$('confluenceStudy').checked;
- el.hidden=detail.hidden=!(breakout||absorption||combined);
+ const breakout=$('breakoutStudy').checked,absorption=$('absorptionStudy').checked,combined=$('confluenceStudy').checked,external=$('externalStudy').checked;
+ el.hidden=detail.hidden=!(breakout||absorption||combined||external);
  if(el.hidden)return;
  if($('tf').value!=='3'){el.textContent=detail.textContent='3분봉 지표';return}
  const data=state?.tf===3?state.chart_studies:null, read=data?.confluence;
@@ -5707,8 +5803,15 @@ function chartStudyStatus(){
  const direction=read?.side===1?'LONG':read?.side===-1?'SHORT':'합의 대기';
  const intake=read?.oi==null||read?.cvd==null?'OI·CVD 자료 대기':'OI '+pct(read.oi)+' · CVD '+num(read.cvd,1)+' BTC';
  const assessment=combined?trend+' · '+direction+' · '+(read?.vwap?'봉 기반 VWAP '+num(read.vwap,1)+' · ':'')+intake:'';
- el.textContent=combined?trend+' · '+direction:(breakout?'돌파':'')+(breakout&&absorption?' · ':'')+(absorption?'청산 흡수':'');
- detail.textContent=[assessment,breakout?'검증 수급 '+(data?.flow??'—')+'/20봉':'',
+ const x=state?.tf===3?state.external_consensus:null;
+ const names={coinbase:'Coinbase',binance:'Binance',okx:'OKX',kraken:'Kraken'};
+ const status=Object.entries(x?.sources||{}).map(([name,value])=>{
+  const vote=x.votes?.[name];
+  return names[name]+' '+value+(vote===1?' LONG':vote===-1?' SHORT':vote===0?' 중립':'');
+ }).join(' · ');
+ const summary=x?.side===1?'외부 종합 LONG':x?.side===-1?'외부 종합 SHORT':x?.reason||'외부 자료 대기';
+ el.textContent=external?summary:combined?trend+' · '+direction:(breakout?'돌파':'')+(breakout&&absorption?' · ':'')+(absorption?'청산 흡수':'');
+ detail.textContent=[external?status:'',assessment,breakout?'검증 수급 '+(data?.flow??'—')+'/20봉':'',
   absorption?'청산 관측 '+(data?.liquidation??'—')+'/20봉':''].filter(Boolean).join(' · ');
 }
 function paintStudyVwap(c,sources,tf,coordinate,price){
@@ -6062,7 +6165,7 @@ function paintSR132(c,w,h,yy,reserve,labels,levels){
 }
 function renderSR132(s){let d=s.sr132||{},el=$('srBody132');if(!el)return;let out='<div class="sr132head"><span class="sr132meta">'+esc(d.minutes??'—')+'분 이내 도달 · '+esc(d.reason||'대기')+'</span><span class="sr132meta">기준 '+num(d.ref,1)+'</span></div>';for(const side of [1,-1]){let list=(d.levels||[]).filter(z=>z.side===side);out+='<div class="sr132tag" style="color:'+(side===1?'#efb66d':'#64aaf4')+';margin-top:10px">'+(side===1?'저항 · R':'지지 · S')+'</div>';if(!list.length)out+='<div class="sr132desc">유효 레벨 부족</div>';for(const z of list){out+='<div class="sr132row"><div><b>'+num(z.price,1)+'</b><div class="sr132meta">강도 '+z.strength+'/5 · 피벗 '+z.touches+'회 · '+num(z.distance,2)+' ATR</div></div><div class="sr132prob"><strong>'+(z.p==null?'—':num(z.p*100,0)+'%')+'</strong><div class="sr132meta">'+(z.p==null?'표본 '+z.n+'/'+(d.min_n||20):z.hits+'/'+z.n+'회 · '+esc(z.cohort))+'</div></div>'+(z.interval?'<div class="sr132meta" style="grid-column:1/-1">95% Wilson 구간 '+num(z.interval[0]*100,0)+'–'+num(z.interval[1]*100,0)+'%</div>':'')+'</div>'}}out+='<div class="sr132desc">'+(d.asof?'기준봉 '+esc(date(d.asof))+' · ':'')+'비중첩 과거 관측 '+(d.origins||0)+'회. 도달은 가격 접촉이며 반전·승률이 아님.</div><details><summary class="sr132meta">강도와 확률 산정 기준</summary><div class="sr132desc">기본 1점 + 반복 피벗 + 꼬리 거부 + 최근 30봉 + 거래량 증가 각 1점. 확률은 동일 방향·ATR 거리 구간별 가장 가까운 레벨의 과거 10봉 도달 비율이며 표본 20회 이상일 때 표시. 강도군 표본 충분 시 함께 비교. 미래봉 미사용, 공백 구간 제외. 잠정 레벨은 확률 미표시.</div></details>';el.innerHTML=out}
 
-function tvAll112(){return [...tv112.history,{overlays:state.overlays,chart_signals:state.chart_signals,reversal_ai:state.reversal_ai,xgb_reversal:state.xgb_reversal,xgb_burst:state.xgb_burst,chart_studies:state.chart_studies}]}
+function tvAll112(){return [...tv112.history,{overlays:state.overlays,chart_signals:state.chart_signals,reversal_ai:state.reversal_ai,xgb_reversal:state.xgb_reversal,xgb_burst:state.xgb_burst,chart_studies:state.chart_studies,external_consensus:state.external_consensus}]}
 function collectSignalMarks(sources,tf,rows){
  const marks=[], seen=new Set(), step=tf*60000;
  function add(t,side,shape,color,label,caption,priority){
@@ -6090,8 +6193,8 @@ function collectSignalMarks(sources,tf,rows){
   const direction=m.side===1?'LONG':'SHORT';
   const caption=chartStudyLabel(m);
   const label=m.result==='failed'?(m.side===1?'상승 실패':'하락 실패'):
-   m.kind==='confluence'?'종합 '+direction:m.kind==='breakout'?'안착 '+direction:'흡수 '+direction;
-  add(m.s,m.result==='failed'?-m.side:m.side,'square',chartStudyColor(m),label,caption,m.kind==='confluence'?6:5);
+   m.kind==='external'?'외부 '+direction:m.kind==='confluence'?'종합 '+direction:m.kind==='breakout'?'안착 '+direction:'흡수 '+direction;
+  add(m.s,m.result==='failed'?-m.side:m.side,'square',chartStudyColor(m),label,caption,m.kind==='external'?7:m.kind==='confluence'?6:5);
  }
  return marks;
 }
@@ -6492,7 +6595,7 @@ def make_app(e,password='',run=True):
         sig=[dict(r) for r in e.db.execute('SELECT s,tf,side,due,entry,closed,exit,status,strategy FROM multi915 WHERE tf=? AND ((s>=? AND s<?) OR (closed>=? AND closed<?)) ORDER BY s',(tf,first-step,end,first,end))]
         sig += [dict(r) for r in e.db.execute('SELECT s,side,due,entry,closed,exit,status FROM trades WHERE (s>=? AND s<?) OR (closed>=? AND closed<?) ORDER BY s',(first-STEP,end,first,end))]
         more=bool(e.db.execute('SELECT 1 FROM candles WHERE tf=? AND s<? LIMIT 1',(tf,first)).fetchone())
-        return web.json_response(dict(candles=rows,overlays=chart_structure(prior+rows,tf),chart_signals=sig,reversal_ai=e.terminal20.reversal_marks(tf,first,end),xgb_reversal=e.terminal20.xgb.state(tf,first,end),xgb_burst=e.terminal20.burst.state(tf,first,end),chart_studies=chart_studies(e.db,tf,prior+rows,first,min(end,now()-16000)),has_more=more),headers={'Cache-Control':'no-store'})
+        return web.json_response(dict(candles=rows,overlays=chart_structure(prior+rows,tf),chart_signals=sig,reversal_ai=e.terminal20.reversal_marks(tf,first,end),xgb_reversal=e.terminal20.xgb.state(tf,first,end),xgb_burst=e.terminal20.burst.state(tf,first,end),chart_studies=chart_studies(e.db,tf,prior+rows,first,min(end,now()-16000)),external_consensus=e.terminal20.ensemble.snapshot(tf,first,end),has_more=more),headers={'Cache-Control':'no-store'})
     async def mode915(req):
         expected='Basic '+base64.b64encode(('admin:'+password).encode()).decode()
         if not password or not secrets.compare_digest(req.headers.get('Authorization',''),expected):raise web.HTTPUnauthorized()
@@ -6699,6 +6802,7 @@ def make_app(e,password='',run=True):
         if run:
             tasks.append(asyncio.create_task(e.terminal20.xgb.loop()))
             tasks.append(asyncio.create_task(e.terminal20.burst.loop()))
+            tasks.append(asyncio.create_task(e.terminal20.ensemble.loop()))
             if e.telegram:
                 tasks.append(asyncio.create_task(confluence_alert_loop(e)))
         yield

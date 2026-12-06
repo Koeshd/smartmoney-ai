@@ -2,5 +2,5 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py chart_research.py xgb_burst.py xgb_reversal.py xgb_entry_research.py xgb_selection.py xgb_selection_seed.json ./
+COPY app.py chart_research.py external_ensemble.py xgb_burst.py xgb_reversal.py xgb_entry_research.py xgb_selection.py xgb_selection_seed.json ./
 CMD ["python","app.py"]

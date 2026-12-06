@@ -609,6 +609,31 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages),1)
         self.assertTrue(messages[0][0].startswith('V13 통합 AI | 검증 후보 | LONG'))
 
+    async def test_external_consensus_records_confirmed_signal_once(self):
+        engine = self.engine
+        study = engine.terminal20.ensemble
+        hour = 3600000
+        close = END // (24 * hour) * (24 * hour) + hour
+        stamp, t = close - app.STEP, close + 17000
+        engine.connected = engine.ack = True
+        engine.last = t
+        detail = {'s': stamp, 'oi': .001, 'cvd': 5, 'side': 1}
+        market = {'end': close, 'premium': None, 'liquidation': {}}
+        async def feed(_session, name, _url, _stamp):
+            return (10, '확인') if name == 'binance' else (.08, '확인')
+        with (patch.object(app, 'now', return_value=t),
+              patch.object(app, 'chart_studies', return_value={'confluence': detail}),
+              patch.object(app, 'market_flow42', return_value=market),
+              patch.object(study, 'read_venue', side_effect=feed)):
+            await study.evaluate(None, t, close, {})
+            await study.evaluate(None, t, close, {})
+        self.assertEqual(study.status['side'], 1)
+        marks = study.snapshot(3, stamp, close)['signals']
+        self.assertEqual(len(marks), 1)
+        self.assertEqual(marks[0]['side'], 1)
+        self.assertEqual(app.ExternalConsensus(engine).snapshot(3, stamp, close)['signals'], marks)
+        self.assertEqual(study.snapshot(5, stamp, close)['signals'], [])
+
     def test_confluence_alert_requires_new_verified_candle_and_queues_once(self):
         e = self.engine
         stamp = END
