@@ -2,8 +2,8 @@
 import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, tempfile, urllib.request, datetime, html
 from collections import OrderedDict, defaultdict
 from pathlib import Path
-from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.0.2-FUNDING-OBSERVATION'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
+VERSION='V42.0.3-FUNDING-RECOVERY'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 
@@ -1438,7 +1438,7 @@ def env11(name,default,lo,hi):
 class Execution11:
     def __init__(self,e,path):
         self.e=e;self.db=e.db;self.path=Path(path);self.buff={};self.session=0;self.last_tick=0;self.last_clean=0;self.error='';self.storage_ok=True;self.cache=None
-        self.funding_sources = {source: {'fields': {}, 'ts': 0} for source in ('main', 'backup', 'rest')}
+        self.funding_sources = {source: {'fields': {}, 'ts': 0} for source in ('main', 'backup', 'rest', 'ticker_retry')}
         self.funding_diag = {source: {'last_received': None, 'last_saved': None, 'counts': Counter()}
                              for source in self.funding_sources}
         self.links={'main':None,'backup':None};self.intervals=[];self.tape_done=set();self.tape_first=now();self.tape_diag=defaultdict(int)
@@ -1536,6 +1536,7 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
         fields = stream['fields']
         if kind == 'snapshot':
             fields.clear()
+        counts[kind] += 1
         names = ('fundingRate', 'markPrice', 'nextFundingTime')
         for name in names:
             if name in data:
@@ -1762,7 +1763,21 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
         if t-self.last_clean>=60000:
             # Delete only V11 transient trade tape (not candles or learned outcomes). SQLite reuses freed pages.
             self.db.execute('DELETE FROM tape1100 WHERE s<?',(t-6*3600000,));self.db.execute('DELETE FROM funding1100 WHERE s<?',(t-2*DAY10,));n=self.db.execute('SELECT coalesce(sum(length(blob)),0) FROM tape1100').fetchone()[0]
-            if n>20*1024**2:self.db.execute("DELETE FROM tape1100 WHERE s IN (SELECT s FROM tape1100 WHERE s<? AND NOT EXISTS (SELECT 1 FROM live1212 l WHERE l.vstatus IN ('waiting','open') AND tape1100.s>=coalesce(l.vlast+60000,(l.created/60000)*60000)) ORDER BY s LIMIT 60)",(t-2*3600000,))
+            if n>20*1024**2:
+                self.db.execute("""
+                    DELETE FROM tape1100 WHERE s IN (
+                        SELECT s FROM tape1100 WHERE s<?
+                        AND NOT EXISTS (
+                            SELECT 1 FROM trade1100 a JOIN signal1100 b USING(s,tf,strategy,side)
+                            WHERE a.status IN ('waiting','open')
+                              AND tape1100.s>=coalesce(a.last+60000,b.due)
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1 FROM live1212 l WHERE l.vstatus IN ('waiting','open')
+                              AND tape1100.s>=coalesce(l.vlast+60000,(l.created/60000)*60000)
+                        ) ORDER BY s LIMIT 60
+                    )
+                """, (t-2*3600000,))
             free=shutil.disk_usage(self.path.parent).free
             if free<48*1024**2 or n>=24*1024**2:
                 self.db.execute("DELETE FROM tape1100 WHERE s<? AND NOT EXISTS (SELECT 1 FROM trade1100 a JOIN signal1100 b USING(s,tf,strategy,side) WHERE a.status IN ('waiting','open') AND tape1100.s>=coalesce(a.last+60000,b.due)) AND NOT EXISTS (SELECT 1 FROM live1212 l WHERE l.vstatus IN ('waiting','open') AND tape1100.s>=coalesce(l.vlast+60000,(l.created/60000)*60000))",(t-3*V11_MIN,))
@@ -3009,7 +3024,7 @@ def evidence402(db,t,cut,d,reg):
 
 def compare_accuracy42(db, start, end):
     candidates = db.execute("""
-        SELECT t.s,t.strategy,t.side,t.status,t.entry,t.available,t.net,
+        SELECT t.s,t.strategy,t.side,t.status,t.reason,t.entry,t.available,t.net,
                t.fees,t.slippage,b.regime
         FROM trade1100 t JOIN signal1100 b USING(s,tf,strategy,side)
         WHERE t.tf=3 AND b.tier='flow' AND t.policy='reference'
@@ -3032,7 +3047,8 @@ def compare_accuracy42(db, start, end):
             qualified[name] += 1
         if (row['status'] not in ('TP', 'SL', 'timeout') or row['entry'] is None
                 or row['net'] is None or row['available'] is None or row['available'] >= end):
-            key = row['status'] if row['available'] is not None and row['available'] < end else '평가 종료 시점까지 결과 없음'
+            key = (row['reason'] or row['status'] if row['available'] is not None and row['available'] < end
+                   else '평가 종료 시점까지 결과 없음')
             missing[key] = missing.get(key, 0) + 1
             continue
         result = dict(row)
@@ -4166,6 +4182,52 @@ def rest_funding_message(payload):
     return {'type': 'snapshot', 'ts': payload.get('time'), 'data': rows[0]}
 
 
+async def funding_ticker_once(session, execution):
+    source = 'ticker_retry'
+    topic = f'tickers.{SYMBOL}'
+    execution.funding_sources[source] = {'fields': {}, 'ts': 0}
+    async with asyncio.timeout(20):
+        async with session.ws_connect(WS, max_msg_size=128 * 1024) as socket:
+            await socket.send_json({'op': 'subscribe', 'args': [topic]})
+            async for message in socket:
+                if message.type != WSMsgType.TEXT:
+                    continue
+                payload = message.json()
+                if payload.get('op') == 'subscribe' and not payload.get('success'):
+                    raise ConnectionError('펀딩 티커 구독 거부')
+                if payload.get('topic') != topic:
+                    continue
+                if execution.funding_feed(payload, now(), source):
+                    return True
+                if now() - execution.last_funding_write < 75000:
+                    return False
+    return False
+
+
+async def funding_reconnect42(e):
+    execution = e.execution11
+    counts = execution.funding_diag['ticker_retry']['counts']
+    async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=8)) as session:
+        while True:
+            stamp = now()
+            if stamp - execution.last_funding_write >= 75000 and execution.writable(stamp):
+                counts['attempts'] += 1
+                try:
+                    if await funding_ticker_once(session, execution):
+                        e.db.commit()
+                except asyncio.CancelledError:
+                    raise
+                except TimeoutError:
+                    counts['timeout'] += 1
+                except sqlite3.Error:
+                    counts['write_error'] += 1
+                except (ValueError, TypeError, AttributeError, ConnectionError, OSError):
+                    counts['connection_or_message_error'] += 1
+                except ClientError:
+                    counts['connection_or_message_error'] += 1
+            await asyncio.sleep(30)
+
+
 async def funding_recover42(e):
     execution = e.execution11
     counts = execution.funding_diag['rest']['counts']
@@ -4501,7 +4563,7 @@ function bar931(n,color){return '<div class="d931bar"><i style="width:'+Math.max
 
 function render1200(s){let z=s.flow1200,el=$('flow1200');if(!z||!el)return;let f=z.frames||{},out='<small>V12.1 검증 수급 · 최근 4봉 / 수급 비율은 최근 최대 8개 관측봉</small>';for(let tf of [1,3,5,15,60,240]){let a=f[tf]||{},r=a.latest||{};out+=kv(tf+'분 · 체결 / 호가',(a.valid||0)+'/4 · '+(a.book||0)+'/4')+kv('엄격 / 시가 앵커 / 기존 3분',(a.strict||0)+' / '+(a.anchored||0)+' / '+(a.legacy||0))+kv('CVD 순비율 / OI 변화',pct(a.cvd)+' / '+pct(a.oi_change))+kv('순체결 누적 (BTC) / 펀딩',num(a.delta_total,3)+' / '+pct(r.funding))+kv('수급 관측 / 다이버전스', (a.scenario||'대기')+' / '+(a.divergence||'—'))+kv('대량 군집 매수 / 매도',num(r.cluster_buy,0)+' / '+num(r.cluster_sell,0)+' USDT')+kv('청산 관측 롱 / 숏',num(r.liq_long,0)+' / '+num(r.liq_short,0)+' USDT');}out+='<hr><small>동일 모의 후보 · 순수익 양수 확률 · 사전 예측 비교 (낮은 Brier 우수)</small>';for(let a of z.comparison||[])out+=kv(a.tf+'분 '+({price:'가격 AI',flow:'수급 AI',combined:'종합 AI'}[a.kind]),a.n+'회 · Brier '+num(a.brier,4)+' · 선별 '+(a.selected||0)+'회 / '+pct(a.selected_net));out+=kv('평가 대기 / 제외',z.pending+' / '+(z.comparison_excluded||0))+kv('동일 매매 계획 제외',z.duplicate_plans||0)+kv('사전 예측 없이 기한 종료',z.comparison_skips?.due_elapsed_no_prediction||0)+kv('오류',z.error||'없음');for(let [k,v] of Object.entries(z.comparison_waiting||{}))out+=kv(safe931(k),v+'건');out+='<hr><small>V12.1 체결 검증 사유 · 신규 기록</small>';for(let q of z.quality1210||[])out+=kv(safe931(q.kind)+' · '+safe931(q.grade),q.n+'봉');for(let a of z.active||[])out+=kv(a.tf+'분 '+(a.side===1?'LONG':'SHORT')+' · '+a.strategy,a.warning);el.innerHTML=out;}
 function render111(s){let z=s.stability111;if(!z)return;let el=$('stability111');if(!el){let target=$('perfDiagnostics1220')||$('page-scan');if(!target)return;let a=document.createElement('article');a.innerHTML='<details><summary>🛡️ V11.1 수집 안정성 · 분리 검증</summary><div id="stability111"></div></details>';target.appendChild(a);el=$('stability111')}let out=kv('저장 모드',z.disk_mode)+kv('메인 / 보조 재접속',z.reconnects+' / '+z.backup_reconnects)+kv('재접속 대기',z.backoff+' / '+z.backup_backoff+'초')+kv('수신 큐 최대 / 초과',z.queue_peak+' / '+z.queue_overflow)+kv('수신 처리 지연',z.delay_ms+'ms')+kv('루프 지연 / 최대',z.loop_lag+' / '+z.loop_peak+'ms')+kv('전략 / API 계산 시간',z.scan_ms+' / '+z.state_ms+'ms')+kv('호가 재동기화',z.book_resets+'회 · '+(z.book_error||'—'));for(let r of z.clusters||[])out+=kv('체결 군집 '+date(r.s),r.status==='ok'?num(r.buy,0)+' / '+num(r.sell,0)+' USDT':r.status);for(let r of z.forecasts||[])out+=kv(r.policy+' · '+r.n+'건 TP / SL / 수익 Brier',[r.tp_brier,r.sl_brier,r.profit_brier].map(v=>num(v,4)).join(' / '));el.innerHTML=out+'<small>동일 ms·방향 체결 합산은 주문자 식별이 아님 · 과거 학습 라벨 유지 · 신규 분리 검증</small>'}
-function render1100(s){let z=s.v1100||{},c=z.counts||{},f=z.fees||{},ex=z.excluded||{},t=z.tape||[],p=v=>v==null?'—':(v*100).toFixed(3)+'%';let tr=s.tape1213||{},tc=tr.counts||{};let a=kv('V12.1.3 보조 틱 수집',tr.backup?'연결':'대기')+kv('검증 재시도 대기',tr.retry??0)+kv('보조 틱 기여 / 재검증 복구',(tc.backup_contributed??0)+' / '+(tc.retry_recovered??0))+Object.entries(tc).filter(([k])=>!['backup_contributed','retry_recovered'].includes(k)).map(([k,v])=>kv('신규 틱 · '+k,v+'봉')).join('')+kv('👑 독립 검증 후보',z.qualified??0)+kv('연구 후보 / 체결 평가', (z.signals??0)+' / '+(Object.values(c).reduce((a,b)=>a+b,0)-(c.open||0)-(c.waiting||0)))+kv('검증 완료 체결 1분봉',t.find(x=>x.status==='ok')?.n??0)+kv('진행 / 대기',(c.open??0)+' / '+(c.waiting??0))+kv('모형 비용 (메이커 / 테이커 / 슬리피지)',p(f.maker)+' / '+p(f.taker)+' / '+p(f.slip))+kv('저장 여유 / 신규 기록', (z.free_mb??'—')+' MB · '+(z.storage_ok?'정상':'공간 보호 중지'))+kv('저장봉 1 / 3 / 5분', [1,3,5].map(i=>z.saved?.[i]??0).join(' / '))+kv('평가 제외',Object.entries(ex).map(([k,v])=>k+' '+v).join(' · ')||'없음')+kv('실패 기억',Object.entries(z.failures||{}).map(([k,v])=>k+' '+v).join(' · ')||'없음')+kv('비용 설정',z.cost_changed?'기존 학습 비용 기준 유지':'고정 학습 기준')+kv('오류',z.error||'없음');let funding=z.funding42||{}, fundingNames={main:'주 WebSocket',backup:'보조 WebSocket',rest:'Bybit REST'};a+=kv('마지막 펀딩 비용 관측',funding.latest_observed?clock(funding.latest_observed):'—');for(let [source,d] of Object.entries(funding.sources||{})){let counters=d.counts||{},fails=Object.entries(counters).filter(([k])=>!['requests','received','validated','saved'].includes(k)).map(([k,n])=>k+' '+n).join(' · ');a+=kv(fundingNames[source]||source,'수신 '+(counters.received??0)+' · 검증 '+(counters.validated??0)+' · 저장 '+(counters.saved??0)+(fails?' · '+fails:''));}a+='<small>실제 공개 체결 순서 · 지정가 교차 체결 가정 · 펀딩 추정 · 실거래 없음</small>';for(let q of z.stats||[]){let st=q.stat||{};a+='<div class="compitem"><div class="sighead"><strong>'+(q.policy==='adaptive'?'ATR 방어 모델':'기준 모델')+'</strong><span class="tag">'+(q.tier==='flow'?'수급':'가격')+'</span><small class="right">'+(q.ready?'검증 가능':'탐색')+'</small></div>'+kv('독립 표본 / 관측일',(st.n??0)+' / '+(st.days??0))+kv('후보당 순수익 / 수익 거래율',p(st.net)+' / '+p(st.win))+kv('확률 오차 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))+kv('최근 성능 저하',q.drift?'감지':'미감지')+'</div>'}for(let [k,v] of Object.entries(z.comparison||{}))a+=kv((k==='flow'?'수급':'가격')+' 개선 모델 비교',p(v.net)+' · '+(v.n??0)+'건 · '+(v.ready?'우위 검증':'검증 중'));for(let q of z.risks||[])a+=kv((q.side===1?'🟢 LONG':'🔴 SHORT')+' · '+q.tf+'분',p(q.net)+' · SL 거리 '+p(q.risk));$('v1100').innerHTML=a}
+function render1100(s){let z=s.v1100||{},c=z.counts||{},f=z.fees||{},ex=z.excluded||{},t=z.tape||[],p=v=>v==null?'—':(v*100).toFixed(3)+'%';let tr=s.tape1213||{},tc=tr.counts||{};let a=kv('V12.1.3 보조 틱 수집',tr.backup?'연결':'대기')+kv('검증 재시도 대기',tr.retry??0)+kv('보조 틱 기여 / 재검증 복구',(tc.backup_contributed??0)+' / '+(tc.retry_recovered??0))+Object.entries(tc).filter(([k])=>!['backup_contributed','retry_recovered'].includes(k)).map(([k,v])=>kv('신규 틱 · '+k,v+'봉')).join('')+kv('👑 독립 검증 후보',z.qualified??0)+kv('연구 후보 / 체결 평가', (z.signals??0)+' / '+(Object.values(c).reduce((a,b)=>a+b,0)-(c.open||0)-(c.waiting||0)))+kv('검증 완료 체결 1분봉',t.find(x=>x.status==='ok')?.n??0)+kv('진행 / 대기',(c.open??0)+' / '+(c.waiting??0))+kv('모형 비용 (메이커 / 테이커 / 슬리피지)',p(f.maker)+' / '+p(f.taker)+' / '+p(f.slip))+kv('저장 여유 / 신규 기록', (z.free_mb??'—')+' MB · '+(z.storage_ok?'정상':'공간 보호 중지'))+kv('저장봉 1 / 3 / 5분', [1,3,5].map(i=>z.saved?.[i]??0).join(' / '))+kv('평가 제외',Object.entries(ex).map(([k,v])=>k+' '+v).join(' · ')||'없음')+kv('실패 기억',Object.entries(z.failures||{}).map(([k,v])=>k+' '+v).join(' · ')||'없음')+kv('비용 설정',z.cost_changed?'기존 학습 비용 기준 유지':'고정 학습 기준')+kv('오류',z.error||'없음');let funding=z.funding42||{}, fundingNames={main:'주 WebSocket',backup:'보조 WebSocket',rest:'Bybit REST',ticker_retry:'펀딩 티커 재연결'};a+=kv('마지막 펀딩 비용 관측',funding.latest_observed?clock(funding.latest_observed):'—');for(let [source,d] of Object.entries(funding.sources||{})){let counters=d.counts||{},fails=Object.entries(counters).filter(([k])=>!['requests','received','validated','saved'].includes(k)).map(([k,n])=>k+' '+n).join(' · ');a+=kv(fundingNames[source]||source,'수신 '+(counters.received??0)+' · 검증 '+(counters.validated??0)+' · 저장 '+(counters.saved??0)+(fails?' · '+fails:''));}a+='<small>실제 공개 체결 순서 · 지정가 교차 체결 가정 · 펀딩 추정 · 실거래 없음</small>';for(let q of z.stats||[]){let st=q.stat||{};a+='<div class="compitem"><div class="sighead"><strong>'+(q.policy==='adaptive'?'ATR 방어 모델':'기준 모델')+'</strong><span class="tag">'+(q.tier==='flow'?'수급':'가격')+'</span><small class="right">'+(q.ready?'검증 가능':'탐색')+'</small></div>'+kv('독립 표본 / 관측일',(st.n??0)+' / '+(st.days??0))+kv('후보당 순수익 / 수익 거래율',p(st.net)+' / '+p(st.win))+kv('확률 오차 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))+kv('최근 성능 저하',q.drift?'감지':'미감지')+'</div>'}for(let [k,v] of Object.entries(z.comparison||{}))a+=kv((k==='flow'?'수급':'가격')+' 개선 모델 비교',p(v.net)+' · '+(v.n??0)+'건 · '+(v.ready?'우위 검증':'검증 중'));for(let q of z.risks||[])a+=kv((q.side===1?'🟢 LONG':'🔴 SHORT')+' · '+q.tf+'분',p(q.net)+' · SL 거리 '+p(q.risk));$('v1100').innerHTML=a}
 function render1000(s){let el=$('v1000'),z=s.v1000||{},h=z.history||{},f=v=>v==null?'—':(v*100).toFixed(3)+'%',n=v=>v==null?'—':Number(v).toFixed(3);let a=kv('장기 저장봉 / 목표',(h.n??0).toLocaleString()+' / '+(h.target??525600).toLocaleString())+kv('독립 확인 수급 / CSV 단독',(h.flow??0)+' / '+(h.archive_only??0))+kv('데이터 구간',h.first?date(h.first)+' ~ '+date(h.last):'대기')+kv('장기 DB',h.bytes?((h.bytes/1048576).toFixed(1)+' MB / 100 MB'):'대기')+kv('수집 상태',safe931(z.job||'대기'))+kv('수집 오류',safe931(z.error||h.error||'없음'))+kv('REST 재시도',h.rest_retry>Date.now()?date(h.rest_retry):'가능')+kv('CSV 재시도',h.archive_retry>Date.now()?date(h.archive_retry):'가능')+kv('CSV 실패 날짜',Object.keys(h.archive_failures||{}).length+'개')+kv('재생 후보 / 범위',(z.samples??0)+' / '+(z.replay_days??7)+'일')+kv('모델 시점',z.generated?date(z.generated):'학습 대기')+kv('독립 검증 후보 누적',z.qualified??0)+kv('TV 외부 참고 신호',z.webhooks??0)+'<small>365일 수집 목표 · 실제 학습은 최근 7~30일 · 과거/실시간 독립 검증 · 자동 주문 없음</small>';let ds=(k,t,b)=>'<details data-v10="'+k+'"><summary>'+t+'</summary>'+b+'</details>';let b='';for(let q of z.folds||[]){b+='<div class="d931card">'+kv('학습 / 검증 / 테스트',q.train+' / '+q.validation+' / '+q.test)+kv('테스트 종료',date(q.test_end))+kv('Brier / 기준',n(q.brier)+' / '+n(q.baseline))+kv('적응형 평균 순수익',f(q.adaptive?.net));for(let [k,v] of Object.entries(q.policies||{}))b+=kv(safe931(k),f(v.net)+' · '+v.n+'건');b+='</div>'}a+=ds('fold','📊 워크포워드 및 독립 백테스트',b||'과거 표본 수집 중');b='';for(let q of z.experts||[])b+=kv(safe931(q.name),q.n+'회 · 가중치 '+n(q.weight));a+=ds('expert','🤖 전문 모델 및 앙상블',b||'학습 대기');b='';for(let k of ['price','flow']){let q=z.test?.[k]||{},v=z.live?.[k]||{};b+='<div class="d931card"><b>'+safe931(k)+'</b>'+kv('과거 검증',q.ready?'기준 충족':'미충족')+kv('과거 표본 / 순수익',(q.n??0)+' / '+f(q.net))+kv('실시간 검증',v.ready?'기준 충족':'미충족')+kv('실시간 표본 / 일수',(v.n??0)+' / '+(v.days??0))+kv('순수익 / 손익계수',f(v.net)+' / '+n(v.pf))+kv('Brier / 기준',n(v.brier)+' / '+n(v.baseline))+kv('선별군 실시간 표본',(v.screened?.n??0)+'건 · '+(v.screened?.ready?'기준 충족':'미충족'))+kv('성능 저하',v.drift?'경고':'관측 대기 또는 없음')+'</div>'}a+=ds('live','🏆 실시간 독립 검증 및 성능 저하',b);b='';for(let q of z.risk||[])b+=kv(q.tf+'분 '+(q.side===1?'LONG':'SHORT')+' '+safe931(q.strategy),safe931(q.status)+' · '+f(q.net))+kv('SL / TP 거리',f(q.stop_distance)+' / '+f(q.target_distance));a+=ds('risk','🛡️ 모의 포지션 위험 관측',b||'실시간 가격 또는 진행 포지션 없음');let open=new Set([...el.querySelectorAll('details[open][data-v10]')].map(q=>q.dataset.v10));el.innerHTML=a;for(let d of el.querySelectorAll('details[data-v10]'))d.open=open.has(d.dataset.v10)}
 
 function render940(s){let el=$('lab940'),z=s.lab940||{},names=z.policies||{},f=v=>v==null?'—':(v*100).toFixed(2)+'%',n=v=>v==null?'—':Number(v).toFixed(3);let h=kv('연구 후보',z.signals??0)+kv('상태',z.error?safe931(z.error):'독립 모의 검증')+'<p class="muted">동일 후보의 기준 모델과 개선 모델 비교 · 미체결 0% 포함 · 누락 제외 · 실제 주문 없음</p>';for(let a of z.board||[]){h+='<div class="d931card"><b>'+safe931(names[a.policy])+'</b>'+kv('비교 표본 / 관측일',a.n+' / '+a.days)+kv('평균 순수익 / 기준',f(a.net)+' / '+f(a.base))+kv('기준 대비 개선',f(a.delta))+kv('일별 보수 개선값',f(a.delta_lower))+kv('체결률 / 손익계수',f(a.fill)+' / '+n(a.pf))+kv('단순 누적 낙폭',f(a.dd))+kv('검증',a.policy==='reference'?'기준':a.eligible?'개선 후보 · 모의 검증':'표본 또는 성과 부족')+'</div>'}let details=(key,title,body)=>'<details data-lab="'+key+'"><summary>'+title+'</summary>'+body+'</details>';let b='';for(let a of z.reviews||[])b+=kv(safe931(a.tag),a.n+'건 · '+f(a.net))+kv('관측 MFE / MAE',f(a.mfe)+' / '+f(a.mae));h+=details('review','📉 기존 거래 실패 관측',b||'종료 기록 대기');b='';for(let a of z.models||[])b+=kv(a.tf+'분 · '+safe931(a.tier),a.n+'회 학습');for(let a of z.predictions||[])b+=kv(a.tf+'분 Brier / 누적 기준',n(a.brier)+' / '+n(a.baseline)+' ('+a.n+'건)');h+=details('model','🧠 학습 및 예측 검증',b||'학습 대기');b='';for(let a of z.memory||[])b+=kv(a.tf+'분 '+safe931(a.strategy)+' · '+safe931(a.regime),a.n+'건 · 손실 '+f(a.rate));h+=details('memory','🔁 반복 손실 기억',b||'학습 대기');b='';for(let a of z.active||[]){let c=JSON.parse(a.context);b+='<div class="d931card"><b>'+a.tf+'분 · '+(a.side===1?'LONG':'SHORT')+' · '+safe931(a.strategy)+'</b>'+kv('선택 모델',safe931(names[a.actual]||'검증상 제외 실험'))+kv('전략 가중치 / 보정 점수',n(c.strategy_weight)+' / '+n(c.weighted_score))+kv('상태',a.next_exit?'다음 봉 종료 예정':a.status==='open'?'모의 유지':'체결 대기')+kv('진입 / TP / SL',num(a.entry??a.lim)+' / '+num(a.tp)+' / '+num(a.sl))+kv('상위 구조 / 수급 합의',n(c.align)+' / '+n(c.flow_align))+kv('학습 수익 확률',a.prior_n>=40?f(a.p):'표본 부족')+kv('관측 MFE / MAE',f(a.mfe)+' / '+f(a.mae))+'</div>'}h+=details('active','🎯 개선 모델 포지션',b||'진행 없음');let open=new Set([...el.querySelectorAll('details[open][data-lab]')].map(x=>x.dataset.lab));el.innerHTML=h;for(let d of el.querySelectorAll('details[data-lab]'))d.open=open.has(d.dataset.lab)}
@@ -4610,6 +4672,12 @@ def make_app(e,password='',run=True):
                 accuracy_cache = (stamp, result)
 
         _, result = accuracy_cache
+        labels = {'gap': '체결 공백', 'funding_unknown': '펀딩 미확인', 'unfilled': '미체결',
+                  'ambiguous': '체결 순서 불명'}
+        exclusions = ' · '.join(
+            f"{html.escape(labels.get(key, key))} {value}건"
+            for key, value in result['결과미포함'].items()
+        )
         def ratio(value):
             return '—' if value is None else f'{value:.2%}'
 
@@ -4630,6 +4698,7 @@ def make_app(e,password='',run=True):
             "<p>최근 7일의 수급 신호 · 동일 체결 조건 · 검증 30건 미만은 승률과 TP 도달률 표시 보류</p>"
             f"<p>전체 후보 {result['후보']}건 · 미확정 또는 비용 검증 제외 "
             f"{sum(result['결과미포함'].values())}건</p>"
+            f"<p>{exclusions}</p>"
             "<section><table><thead><tr><th>기준</th><th>통과</th><th>비용 검증</th>"
             "<th>TP 도달률</th><th>순수익 승률</th><th>평균 순수익률</th>"
             f"</tr></thead><tbody>{rows}</tbody></table></section></html>"
@@ -4688,7 +4757,7 @@ def make_app(e,password='',run=True):
             except (ValueError,KeyError,TypeError) as ex:raise web.HTTPBadRequest(text=str(ex)[:200])
         return web.json_response(data40(),headers={'Cache-Control':'no-store'})
     async def lifecycle(app):
-        tasks=[asyncio.create_task(f(e)) for f in (collect,backup922,recover,funding_recover42,notify,archive904,archive_gap922,multi_loop915,research_loop10,lag111,macro_loop131,macro_tick131,terminal20_loop,auto40_loop)] if run else []
+        tasks=[asyncio.create_task(f(e)) for f in (collect,backup922,recover,funding_recover42,funding_reconnect42,notify,archive904,archive_gap922,multi_loop915,research_loop10,lag111,macro_loop131,macro_tick131,terminal20_loop,auto40_loop)] if run else []
         yield
         for t in tasks:t.cancel()
         await asyncio.gather(*tasks,return_exceptions=True);e.auto40.db.close();e.macro131.db.close();e.db.close()
