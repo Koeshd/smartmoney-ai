@@ -1,14 +1,14 @@
 import unittest
 
-from chart_research import STEP, replay
+from chart_research import STEP, confluence, replay
 
 
 def bar(index, close=100, high=101, low=99):
-    return dict(s=index * STEP, o=100, h=high, l=low, c=close)
+    return dict(s=index * STEP, o=100, h=high, l=low, c=close, v=1)
 
 
-def flow(long=0, short=0, buy=2, sell=1, status='ok'):
-    return dict(status=status, liq_long=long, liq_short=short, buy=buy, sell=sell)
+def flow(long=0, short=0, buy=2, sell=1, status='ok', oi=None):
+    return dict(status=status, liq_long=long, liq_short=short, buy=buy, sell=sell, oi=oi)
 
 
 class ChartResearchTests(unittest.TestCase):
@@ -39,3 +39,27 @@ class ChartResearchTests(unittest.TestCase):
         self.assertEqual((absorb['s'], absorb['side'], absorb['flow']), (21 * STEP, 1, True))
         observed[3 * STEP] = flow(status='session_partial')
         self.assertFalse(any(m['kind'] == 'absorption' for m in replay(rows, observed, 0, 22 * STEP)))
+
+    def test_confluence_requires_observed_oi_and_directional_cvd(self):
+        for side in (-1, 1):
+            with self.subTest(side=side):
+                rows = [bar(i, 100 + side * i / 2, 101 + side * i / 2, 99 + side * i / 2)
+                        for i in range(15)]
+                flows = {i * STEP: flow(buy=2 + side, sell=2 - side, oi=100 + i)
+                         for i in range(15)}
+                full = confluence(rows, flows, set(), 0, 15 * STEP)
+                self.assertEqual([m['side'] for m in full['signals']], [side])
+                self.assertEqual(full['confluence']['regime'], side)
+                self.assertEqual(confluence(rows, {}, set(), 0, 15 * STEP)['signals'], [])
+                for row in flows.values():
+                    row['oi'] = 100
+                self.assertEqual(confluence(rows, flows, set(), 0, 15 * STEP)['signals'], [])
+
+    def test_anchor_starts_on_failure_and_does_not_bridge_missing_candles(self):
+        rows = [bar(i) for i in range(14)]
+        rows.append(bar(15))
+        output = confluence(rows, {}, {10 * STEP}, 0, 16 * STEP)
+        self.assertEqual(output['vwap'][-1]['anchor'], 10 * STEP)
+        self.assertEqual(output['vwap'][-1]['s'], 13 * STEP)
+        self.assertEqual(output['confluence'], {})
+        self.assertEqual(output['signals'], [])

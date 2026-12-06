@@ -7,6 +7,7 @@ STEP = 180_000
 BASE = 20
 RETEST = 5
 RECOVERY = 3
+HOUR = 20 * STEP
 
 
 def delta(flow):
@@ -85,3 +86,68 @@ def replay(bars, flows, first, end):
             results.extend(dict(mark, s=stamp) for mark in marks.values())
         segment.append(bar)
     return results
+
+
+def confluence(bars, flows, failures, first, end):
+    """Combine anchored price, market regime, and observed trading flow."""
+    segment = []
+    latest_failure = None
+    previous_anchor = previous_position = None
+    previous_side = 0
+    marks, points = [], []
+    detail = {}
+    for bar in bars:
+        s = bar['s']
+        if s + STEP > end:
+            break
+        if segment and segment[-1]['s'] + STEP != s:
+            segment.clear()
+            latest_failure = previous_anchor = previous_position = None
+            previous_side = 0
+        segment.append(bar)
+        if s in failures:
+            latest_failure = s
+        recent_failure = latest_failure is not None and s - latest_failure < HOUR
+        anchor = latest_failure if recent_failure else s // HOUR * HOUR
+        span = (s - anchor) // STEP + 1
+        window = segment[-span:] if len(segment) >= span else []
+        volume = sum(b['v'] for b in window)
+        if not volume:
+            previous_anchor = previous_position = None
+            previous_side = 0
+            detail = {}
+            continue
+        vwap = sum((b['h'] + b['l'] + b['c']) * b['v'] for b in window) / (3 * volume)
+        position = bar['c'] - vwap
+        if s >= first:
+            points.append(dict(s=s, anchor=anchor, price=vwap))
+        trend = 0
+        if len(segment) >= 11:
+            prices = [b['c'] for b in segment[-11:]]
+            displacement = prices[-1] - prices[0]
+            travelled = sum(abs(y - x) for x, y in zip(prices, prices[1:]))
+            if travelled and abs(displacement) >= max(.001 * prices[0], .35 * travelled):
+                trend = 1 if displacement > 0 else -1
+        entries = [flows.get(s - i * STEP) for i in range(4)]
+        deltas = [delta(row) for row in entries]
+        cvd = sum(deltas[:3]) if all(value is not None for value in deltas[:3]) else None
+        oi = None
+        if all(value is not None for value in deltas):
+            now_oi, prior_oi = entries[0]['oi'], entries[-1]['oi']
+            if now_oi is not None and prior_oi is not None and prior_oi > 0:
+                oi = (now_oi - prior_oi) / prior_oi
+        side = 0
+        if len(segment) >= 11 and span >= 3 and oi is not None and oi > 0 and cvd:
+            direction = 1 if cvd > 0 else -1
+            crossing = (previous_anchor == anchor and previous_position is not None
+                        and direction * previous_position <= 0)
+            if direction * position > 0 and (trend == direction or (not trend and crossing)):
+                side = direction
+        if s >= first and side and side != previous_side:
+            marks.append(dict(kind='confluence', result='aligned', side=side, s=s,
+                              level=vwap, regime=trend, flow=True))
+        previous_anchor, previous_position, previous_side = anchor, position, side
+        detail = dict(s=s, vwap=vwap, regime=trend if len(segment) >= 11 else None,
+                      cvd=cvd, oi=oi, side=side, anchor=anchor,
+                      anchor_kind='failure' if recent_failure else 'hour')
+    return dict(signals=marks, vwap=points, confluence=detail)

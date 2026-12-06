@@ -4,7 +4,7 @@ from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
 import chart_research, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.1.17-INDICATORS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.18-CONFLUENCE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | '}
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
@@ -3314,13 +3314,18 @@ def chart_studies(db, tf, bars, first, end):
     if tf != 3 or not bars:
         return dict(signals=[], flow=0, liquidation=0)
     flows = {row['s']: row for row in db.execute(
-        "SELECT s,buy,sell,status,liq_long,liq_short FROM flow1200 WHERE tf=3 AND s>=? AND s+?<=?",
+        "SELECT s,buy,sell,status,liq_long,liq_short,oi FROM flow1200 WHERE tf=3 AND s>=? AND s+?<=?",
         (bars[0]['s'], STEP, end),
     )}
     recent = [flows.get(bar['s']) for bar in bars if bar['s'] + STEP <= end][-20:]
-    return dict(signals=chart_research.replay(bars, flows, first, end),
-                flow=sum(chart_research.delta(row) is not None for row in recent),
-                liquidation=sum(chart_research.liquidations(row) is not None for row in recent))
+    marks = chart_research.replay(bars, flows, bars[0]['s'], end)
+    failures = {mark['s'] for mark in marks if mark['result'] == 'failed'}
+    combined = chart_research.confluence(bars, flows, failures, first, end)
+    combined['signals'].extend(mark for mark in marks if mark['s'] >= first)
+    combined['signals'].sort(key=lambda mark: mark['s'])
+    combined['flow'] = sum(chart_research.delta(row) is not None for row in recent)
+    combined['liquidation'] = sum(chart_research.liquidations(row) is not None for row in recent)
+    return combined
 
 
 class XGBBurstChart:
@@ -5393,7 +5398,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 </header>
 <main>
 <section id="page-chart" class="page" aria-label="BTCUSDT 차트 워크스페이스"><div class="terminal-main"><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">₿</span><span class="asset-name"><b>BTCUSDT</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><button id="macroBanner131">경제지표 · 일정 수집 대기</button><div id="macroRisk131" hidden>경제지표 발표 구간 · 변동성 주의 · 연구 전용</div><article id="chart"><article id="macroPopup131" hidden><div class="bar"><small style="color:#f2c96b">핵심 경제지표</small><b id="macroName131"></b><button id="macroClose131" class="right" aria-label="팝업 닫기">닫기</button></div><small id="macroRaw131"></small><div class="macbody131"><div class="macring131" id="macroRing131"><div><strong id="macroCount131">—</strong><small>발표까지</small></div></div><div><small>시장 예상</small><br><strong id="macroForecast131">—</strong><br><small id="macroPrevious131"></small><br><small id="macroActual131"></small></div></div><div class="bar" id="macroScenario131"><button data-scenario="above" aria-pressed="true">예상 상회</button><button data-scenario="equal">부합</button><button data-scenario="below">예상 하회</button><button data-scenario="all">전체</button></div><div class="macstats131" id="macroStats131"></div><small id="macroSpan131"></small><h2 style="margin-top:10px">발표 후 관측</h2><div id="macroMove131" class="macmove131"></div><small id="macroContext131"></small></article><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>BTCUSDT.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small></div>
-<div hidden><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"></div>
+<div hidden><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"></div>
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
     <div class="indicator-title"><h2 id="indicatorTitle">차트 지표</h2><button type="button" id="closeIndicators" aria-label="지표창 닫기">닫기</button></div>
@@ -5523,6 +5528,7 @@ function xgbBurstMarks112(sources,tf){
 function xgbBurstLabel112(side){return side===1?'⚡ LONG':'⚡ SHORT'}
 function xgbBurstColor112(side){return side===1?'#b7f67f':'#ff8ac4'}
 const indicatorCatalog=[
+ ['confluenceStudy','VWAP·수급 종합 LONG/SHORT','signal','3분 · VWAP, OI·CVD, 추세·횡보 합의'],
  ['breakoutStudy','돌파 안착·실패','signal','3분 · 첫 리테스트와 돌파 실패 표시'],
  ['absorptionStudy','청산 후 흡수','flow','3분 · 청산 집중 후 가격 회복'],
  ['xgbBurst112','XGBoost 급등·급락','signal','3분 · 급변 방향 후보'],
@@ -5540,7 +5546,7 @@ const indicatorCatalog=[
  ['tvGrid403','차트 격자','chart','차트 배경 눈금']
 ];
 const indicatorPanel=$('indicatorPanel'),indicatorList=$('indicatorList'),indicatorSearch=$('indicatorSearch');
-const indicatorThree=new Set(['breakoutStudy','absorptionStudy','xgbBurst112','xgbSelection112']);
+const indicatorThree=new Set(['confluenceStudy','breakoutStudy','absorptionStudy','xgbBurst112','xgbSelection112']);
 let indicatorView='all',indicatorCategory='all',indicatorFavorites=new Set(),indicatorPrefs={};
 try{
  const fav=JSON.parse(localStorage.getItem('smc.indicators.favorites')||'[]');
@@ -5552,7 +5558,7 @@ for(const [id] of indicatorCatalog){
  const control=$(id);
  if(control.type==='checkbox'&&typeof indicatorPrefs[id]==='boolean')control.checked=indicatorPrefs[id];
 }
-for(const id of ['breakoutStudy','absorptionStudy'])$(id).addEventListener('change',draw);
+for(const id of ['confluenceStudy','breakoutStudy','absorptionStudy'])$(id).addEventListener('change',draw);
 function indicatorEnabled(id){
  const control=$(id);
  return control.type==='checkbox'?control.checked:control.getAttribute('aria-pressed')==='true';
@@ -5623,7 +5629,7 @@ function chartStudyMarks(sources,tf){
  if(tf!==3)return [];
  const signals=new Map();
  for(const source of sources)for(const mark of source.chart_studies?.signals||[]){
-  if((mark.kind==='breakout'&&$('breakoutStudy').checked)||(mark.kind==='absorption'&&$('absorptionStudy').checked))
+  if((mark.kind==='breakout'&&$('breakoutStudy').checked)||(mark.kind==='absorption'&&$('absorptionStudy').checked)||(mark.kind==='confluence'&&$('confluenceStudy').checked))
    signals.set(mark.kind+':'+mark.s,mark);
  }
  return [...signals.values()];
@@ -5631,17 +5637,37 @@ function chartStudyMarks(sources,tf){
 function chartStudyLabel(mark){
  if(mark.result==='failed')return '× 돌파 실패';
  const side=mark.side===1?'LONG':'SHORT';
+ if(mark.kind==='confluence')return '◆ 종합 '+side;
  return (mark.kind==='breakout'?'안착 ':'흡수 ')+side+(mark.flow===true?'':' · 후보');
 }
-function chartStudyColor(mark){return mark.result==='failed'?'#eac27e':mark.kind==='absorption'?'#cba4f2':'#8ad8e6'}
+function chartStudyColor(mark){if(mark.kind==='confluence')return mark.side===1?'#7befd6':'#ff9d8a';return mark.result==='failed'?'#eac27e':mark.kind==='absorption'?'#cba4f2':'#8ad8e6'}
 function chartStudyStatus(){
- const el=$('chartStudyStatus'),breakout=$('breakoutStudy').checked,absorption=$('absorptionStudy').checked;
- el.hidden=!(breakout||absorption);
+ const el=$('chartStudyStatus'),breakout=$('breakoutStudy').checked,absorption=$('absorptionStudy').checked,combined=$('confluenceStudy').checked;
+ el.hidden=!(breakout||absorption||combined);
  if(el.hidden)return;
- if($('tf').value!=='3'){el.textContent='돌파·흡수 지표는 3분봉에서 표시';return}
- const data=state?.tf===3?state.chart_studies:null;
- el.textContent=[breakout?'검증 수급 '+(data?.flow??'—')+'/20봉':'',
+ if($('tf').value!=='3'){el.textContent='돌파·흡수·종합 지표는 3분봉에서 표시';return}
+ const data=state?.tf===3?state.chart_studies:null, read=data?.confluence;
+ const trend=read?.regime===1?'상승 추세':read?.regime===-1?'하락 추세':read?.regime===0?'횡보':'장세 대기';
+ const direction=read?.side===1?'LONG':read?.side===-1?'SHORT':'합의 대기';
+ const intake=read?.oi==null||read?.cvd==null?'OI·CVD 자료 대기':'OI '+pct(read.oi)+' · CVD '+num(read.cvd,1)+' BTC';
+ const assessment=combined?trend+' · '+direction+' · '+(read?.vwap?'봉 기반 VWAP '+num(read.vwap,1)+' · ':'')+intake:'';
+ el.textContent=[assessment,breakout?'검증 수급 '+(data?.flow??'—')+'/20봉':'',
   absorption?'청산 관측 '+(data?.liquidation??'—')+'/20봉':''].filter(Boolean).join(' · ');
+}
+function paintStudyVwap(c,sources,tf,coordinate,price){
+ if(tf!==3||!$('confluenceStudy').checked)return;
+ const points=new Map();
+ for(const source of sources)for(const point of source.chart_studies?.vwap||[])points.set(point.s,point);
+ c.save();c.strokeStyle='#ffd39a';c.lineWidth=1.5;c.beginPath();
+ let previous=null;
+ for(const point of [...points.values()].sort((a,b)=>a.s-b.s)){
+  const x=coordinate(point.s),y=price(point.price);
+  if(!Number.isFinite(x)||!Number.isFinite(y)){previous=null;continue}
+  if(previous&&point.anchor===previous.anchor&&point.s-previous.s===180000)c.lineTo(x,y);
+  else c.moveTo(x,y);
+  previous=point;
+ }
+ c.stroke();c.restore();
 }
 function xgbPlan112(visible){
  const latest=state?.xgb_reversal?.latest;
@@ -5710,6 +5736,10 @@ function drawLegacy112(){
   c.fillStyle=xgbBurstColor112(marker.side);
   c.fillText(label,Math.max(left+half,Math.min(plotRight-half,x(i))),yy);
  }
+ paintStudyVwap(c,[state],state.tf,stamp=>{
+  const i=index(stamp);
+  return r[i]?.s===stamp?x(i):null;
+ },y);
  for(const mark of chartStudyMarks([state],state.tf)){
   const i=index(mark.s),bar=r[i];
   if(!bar||bar.s!==mark.s||bar.forming)continue;
@@ -6051,6 +6081,7 @@ function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
   }
  }
  c.save();c.beginPath();c.rect(0,0,w,h);c.clip();
+ paintStudyVwap(c,tvAll112(),state.tf,stamp=>q.rows.has(stamp)?ts.timeToCoordinate(stamp/1000):null,yy);
  if(reserve)paintProfilePoc44(c,profile,2,w-1,2,h-2,reserve,yy,labels);
  if($('structure').checked){
   const hi=q.series.coordinateToPrice(0),lo=q.series.coordinateToPrice(h);
