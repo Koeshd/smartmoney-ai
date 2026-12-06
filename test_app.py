@@ -609,12 +609,41 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages),1)
         self.assertTrue(messages[0][0].startswith('V13 통합 AI | 검증 후보 | LONG'))
 
+    def test_confluence_alert_requires_new_verified_candle_and_queues_once(self):
+        e = self.engine
+        stamp = END
+        close = stamp + app.STEP
+        t = close + 16000
+        e.telegram = e.connected = e.ack = True
+        e.last = t
+        e.insert(3, stamp, (100, 101, 99, 100, 5), 'ws')
+        e.confluence_alert_since = close
+        with patch.object(app, 'chart_studies') as study:
+            app.confluence_alert_tick(e, t)
+            e.research_alerts['confluence'] = True
+            app.confluence_alert_tick(e, t)
+            study.assert_not_called()
+            e.confluence_alert_since = close - 1
+            study.return_value = {'confluence': {'s': stamp, 'oi': None, 'cvd': 2.}, 'signals': []}
+            app.confluence_alert_tick(e, t)
+            self.assertIsNone(e.confluence_alert_checked)
+            mark = dict(kind='confluence', s=stamp, side=1, level=100., regime=1)
+            study.return_value = {'confluence': {'s': stamp, 'oi': .001, 'cvd': 2.}, 'signals': [mark]}
+            app.confluence_alert_tick(e, t)
+            app.confluence_alert_tick(e, t)
+            e.confluence_alert_checked = None
+            app.confluence_alert_tick(e, t)
+        messages = [row['msg'] for row in e.db.execute('SELECT msg FROM outbox')]
+        self.assertEqual(len(messages), 1)
+        self.assertTrue(messages[0].startswith(app.RESEARCH_ALERT_PREFIX['confluence'] + 'LONG'))
+        self.assertIn('OI +0.10%', messages[0])
+
     async def test_research_alert_settings_require_admin_and_persist_independently(self):
         e = self.engine
         e.telegram = True
         headers = {'Authorization': 'Basic ' + base64.b64encode(b'admin:test-secret').decode()}
         settings = '/api/research-alerts'
-        defaults = {'reversal': False, 'multi': False, 'xgb': False}
+        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False}
         async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
             state = await client.get('/api/state?tf=3')
             self.assertEqual((await state.json())['research_alerts'], defaults)
@@ -634,14 +663,14 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await both.json(), dict(defaults, reversal=True, multi=True))
             e.queue_research('multi', '별도로 유지되는 다중 후보')
             xgb = await client.post(settings, headers=headers, json={'xgb': True})
-            self.assertEqual(await xgb.json(), dict.fromkeys(defaults, True))
+            self.assertEqual(await xgb.json(), dict(defaults, reversal=True, multi=True, xgb=True))
             e.queue_research('xgb', '별도로 유지되는 XGBoost 후보')
             disabled = await client.post(settings, headers=headers, json={'reversal': False, 'xgb': False})
             self.assertEqual(await disabled.json(), dict(defaults, multi=True))
             queued = e.db.execute('SELECT msg,status FROM outbox ORDER BY id').fetchall()
             self.assertEqual([r['status'] for r in queued], ['expired', 'pending', 'expired'])
             self.assertIn('다중 후보', app.pending_telegram(e, app.now())['msg'])
-            again = await client.post(settings, headers=headers, json={'reversal': True, 'xgb': True})
+            again = await client.post(settings, headers=headers, json={'reversal': True, 'xgb': True, 'confluence': True})
             self.assertEqual(await again.json(), dict.fromkeys(defaults, True))
             self.assertEqual([r[0] for r in e.db.execute('SELECT status FROM outbox ORDER BY id')],
                              ['expired', 'pending', 'expired'])
