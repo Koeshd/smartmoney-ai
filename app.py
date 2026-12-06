@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.1.5-FLOW-DIAGNOSTICS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.6-FLOW-RECONNECT'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -2110,15 +2110,22 @@ CREATE TABLE IF NOT EXISTS forecast111(s INTEGER,tf INTEGER,strategy TEXT,side I
 class Flow12:
     def __init__(self,e):
         self.e=e;self.db=e.db;self.start=now();self.session=self.start;self.buff={};self.last_book=0;self.wall_ring=[];self.wall_session=None;self.liq_seen=OrderedDict();self.last_tick=0;self.error='';self.last_state=None;self.last_ticker={};self.last_quality_clean=0;self.compare_waiting={}
+        self.processed_through=0
         self.db.executescript('''CREATE TABLE IF NOT EXISTS flow1200(tf INTEGER,s INTEGER,buy REAL,sell REAL,lb REAL,ls REAL,imb REAL,oi REAL,funding REAL,cluster_buy REAL,cluster_sell REAL,liq_long REAL,liq_short REAL,liq_n INTEGER,status TEXT,book_n INTEGER,err REAL,PRIMARY KEY(tf,s));
 CREATE TABLE IF NOT EXISTS walls1200(s INTEGER PRIMARY KEY,bid REAL,bid_usd REAL,ask REAL,ask_usd REAL,mid REAL,session INTEGER);
 CREATE TABLE IF NOT EXISTS compare1200(s INTEGER,tf INTEGER,strategy TEXT,side INTEGER,created INTEGER,xp TEXT,xf TEXT,pp REAL,pf REAL,pc REAL,base REAL,net REAL,y INTEGER,available INTEGER,PRIMARY KEY(s,tf,strategy,side));
 CREATE INDEX IF NOT EXISTS compare1200_pending ON compare1200(y,created);
 CREATE TABLE IF NOT EXISTS model1200(tf INTEGER,kind TEXT,w TEXT,n INTEGER,win INTEGER,PRIMARY KEY(tf,kind));''');self.db.commit()
     def reset(self,t):
-        self.session=t;self.buff.clear();self.last_book=0;self.wall_session=None;self.last_ticker={};self.liq_seen.clear()
+        # 이전 구독에서 분봉 종료까지 수신이 확인된 관측만 확정봉 검증까지 보존한다.
+        for s,a in list(self.buff.items()):
+            if a['session_complete'] or self.session<=s and s+60000<=self.processed_through:
+                a['session_complete']=True
+            else:
+                del self.buff[s]
+        self.session=t;self.processed_through=0;self.last_book=0;self.wall_session=None;self.last_ticker={};self.liq_seen.clear()
     def minute(self,s):
-        return self.buff.setdefault(s,dict(buy=0.,sell=0.,lb=0.,ls=0.,lo=None,hi=None,first=None,last=None,opens=set(),closes=set(),groups={},overflow=False,books={},bad=False,oi=None,funding=None,liq_long=0.,liq_short=0.,liq_n=0))
+        return self.buff.setdefault(s,dict(buy=0.,sell=0.,lb=0.,ls=0.,lo=None,hi=None,first=None,last=None,opens=set(),closes=set(),groups={},overflow=False,books={},bad=False,oi=None,funding=None,liq_long=0.,liq_short=0.,liq_n=0,session_complete=False))
     def trade(self,ts,side,p,q):
         if ts<self.session or not self.e.ack:return
         s=bucket(ts,1);a=self.minute(s);k='buy' if side=='Buy' else 'sell';a[k]+=q
@@ -2139,7 +2146,8 @@ CREATE TABLE IF NOT EXISTS model1200(tf INTEGER,kind TEXT,w TEXT,n INTEGER,win I
         bp,bq=max(b,key=lambda x:x[0]*x[1]);ap,aq=max(a,key=lambda x:x[0]*x[1]);mid=(b[0][0]+a[0][0])/2
         self.wall_ring.append([ts,bp,bp*bq,ap,ap*aq,mid,self.session]);self.wall_ring=self.wall_ring[-120:]
     def invalid_book(self,t):
-        self.minute(bucket(t,1))['bad']=True
+        if self.e.ack and t>=self.session:
+            self.minute(bucket(t,1))['bad']=True
     def ticker(self,ts):
         if ts<self.session or not self.e.ack:return
         a=self.minute(bucket(ts,1))
@@ -2159,18 +2167,20 @@ CREATE TABLE IF NOT EXISTS model1200(tf INTEGER,kind TEXT,w TEXT,n INTEGER,win I
             if x.get('s')!=SYMBOL or side not in ('Buy','Sell') or not self.session<=ts<=t+5000 or ts<t-60000 or not(math.isfinite(p) and math.isfinite(q) and p>0 and q>0):continue
             a=self.minute(bucket(ts,1));a['liq_long' if side=='Buy' else 'liq_short']+=p*q;a['liq_n']+=1
     def finalize(self,t):
-        # Only complete post-subscription minutes; candle confirmation is independent.
+        # 구독 범위와 거래소 확정봉을 각각 확인한다.
         for s,a in sorted(list(self.buff.items())):
             if t<s+76000:continue
+            full=a['session_complete'] or self.session<=s and s+60000<=self.processed_through
+            if not full and self.session<=s and t<s+180000:continue
             r=self.db.execute('SELECT * FROM candles WHERE tf=1 AND s=?',(s,)).fetchone()
             if r is None and t<s+180000:continue
             self.buff.pop(s,None);v=a['buy']+a['sell'];err=abs(v-r['v'])/r['v'] if r and r['v']>0 else None
-            prev=previous1210(self.db,s);grade=minute_check1210(r,v,a['lo'],a['hi'],a['opens'],a['closes'],prev,self.session<=s)
+            prev=previous1210(self.db,s);grade=minute_check1210(r,v,a['lo'],a['hi'],a['opens'],a['closes'],prev,full)
             record1210(self.db,'flow',s,grade,r,v,a['lo'],a['hi'],a['opens'],a['closes'],prev);ok=grade in ('strict','anchored_open')
-            keys=sorted(a['books']);book_ok=self.session<=s and not a['bad'] and len(keys)>=40 and keys[0]<=s//1000+5 and keys[-1]>=s//1000+54 and all(y-x<=10 for x,y in zip(keys,keys[1:]))
+            keys=sorted(a['books']);book_ok=full and not a['bad'] and len(keys)>=40 and keys[0]<=s//1000+5 and keys[-1]>=s//1000+54 and all(y-x<=10 for x,y in zip(keys,keys[1:]))
             clusters=[sum(v for (ts,side),v in a['groups'].items() if side==k and v>=100000) if ok and not a['overflow'] else None for k in ('Buy','Sell')]
-            flow=[a[k] if ok else None for k in ('buy','sell','lb','ls')];liq=[a[k] if self.session<=s else None for k in ('liq_long','liq_short','liq_n')]
-            self.db.execute('INSERT OR IGNORE INTO flow1200 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(1,s,*flow,avg(list(a['books'].values())) if book_ok else None,a['oi'],a['funding'],*clusters,*liq,'ok' if grade=='strict' else 'anchored_open' if ok else 'session_partial' if self.session>s else 'unverified',len(keys),err))
+            flow=[a[k] if ok else None for k in ('buy','sell','lb','ls')];liq=[a[k] if full else None for k in ('liq_long','liq_short','liq_n')]
+            self.db.execute('INSERT OR IGNORE INTO flow1200 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(1,s,*flow,avg(list(a['books'].values())) if book_ok else None,a['oi'],a['funding'],*clusters,*liq,'ok' if grade=='strict' else 'anchored_open' if ok else 'session_partial' if not full else 'unverified',len(keys),err))
     def aggregate(self,t):
         for tf in TFS:
             step=tf*60000;last=bucket(t-16000,tf)-step
@@ -4057,6 +4067,8 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         self.connected=True;self.ack=False;self.since=t;self.last=t;self.flows={};self.bids={};self.asks={};self.u=self.seq=None;self.book_last=0;self.ticker={};self.ticker_ts=0;self.live={};self.stability111.reset(t);self.flow12.reset(t)
     def feed(self,m,t):
         self.feed_legacy(m,t)
+        if self.connected and self.ack and not self.stability111.book_resync:
+            self.flow12.processed_through=t
         try:self.live1212.feed(m,t)
         except Exception as ex:self.live1212.error=type(ex).__name__+' · 실시간 관측 오류';self.live1212.reset(t)
         try:self.execution11.feed(m,t)
