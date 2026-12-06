@@ -40,6 +40,16 @@ def trend_candles(side=1):
     return rows
 
 
+def reversal_candles(side=1, tf=1):
+    rows = []
+    for i in range(30):
+        op, hi, lo, close = (100, 104, 96, 100) if i < 29 else (100, 103, 90, 102)
+        if side == -1:
+            op, hi, lo, close = 200 - op, 200 - lo, 200 - hi, 200 - close
+        rows.append(dict(s=END + (i - 30) * tf * 60000, o=op, h=hi, l=lo, c=close, v=3))
+    return rows
+
+
 class RestCandleTests(unittest.TestCase):
     def test_rejects_invalid_batches(self):
         for row in (candle(END), candle(LATEST + 1), candle(LATEST - 3 * app.STEP),
@@ -180,6 +190,48 @@ class TrendFollowingTests(unittest.TestCase):
                 self.assertNotIn('trend_follow', {plan['strategy'] for plan in plans})
 
 
+class ReversalIndicatorTests(unittest.TestCase):
+    def test_wick_reclaim_identifies_both_extremes_without_future_bars(self):
+        for tf in (1, 3, 5):
+            for side in (1, -1):
+                with self.subTest(tf=tf, side=side):
+                    rows = reversal_candles(side, tf)
+                    detected, features, atr = app.reversal_setup(rows, tf)
+                    self.assertEqual(detected, side)
+                    self.assertTrue(features)
+                    self.assertGreater(atr, 0)
+                    self.assertIsNone(app.reversal_setup(rows[:-1], tf))
+                    self.assertIsNone(app.reversal_setup(rows[1:], tf))
+                    gap = [dict(rows[0], s=rows[0]['s'] - tf * 60000), *rows[1:]]
+                    self.assertIsNone(app.reversal_setup(gap, tf))
+                    unreclaimed = dict(rows[-1], c=95 if side == 1 else 105)
+                    self.assertIsNone(app.reversal_setup([*rows[:-1], unreclaimed], tf))
+
+    def test_label_checks_three_contiguous_future_bars_and_respects_event_order(self):
+        for side in (1, -1):
+            with self.subTest(side=side):
+                current = reversal_candles(side, 3)[-1]
+
+                def future(first, second=(104, 98), third=(103, 97)):
+                    result = []
+                    for i, (high, low) in enumerate((first, second, third), 1):
+                        if side == -1:
+                            high, low = 200 - low, 200 - high
+                        result.append(dict(s=current['s'] + i * app.STEP, h=high, l=low))
+                    return result
+
+                def label(candles):
+                    return app.reversal_label(current, candles, 3, side, 4.)
+
+                self.assertEqual(label(future((107, 99), (106, 89))), 1)
+                self.assertEqual(label(future((104, 89), (108, 95))), 0)
+                self.assertEqual(label(future((108, 89))), 0)
+                quiet = future((104, 99))
+                self.assertEqual(label(quiet), 0)
+                self.assertIsNone(label(quiet[:2]))
+                self.assertIsNone(label([quiet[0], dict(quiet[1], s=quiet[1]['s'] + 60000), quiet[2]]))
+
+
 class DirectionModelValidationTests(unittest.TestCase):
     def test_two_balanced_walk_forward_folds_can_pass_on_one_utc_date(self):
         start = 3 * app.DAY10
@@ -236,8 +288,36 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.directory.cleanup)
         self.db_path = Path(self.directory.name) / 'smc900.sqlite3'
         self.engine = app.Engine(self.db_path)
-        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db):
+        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db,
+                   self.engine.terminal20.reversal_db):
             self.addCleanup(db.close)
+
+    def test_reversal_marker_uses_newest_confirmed_candle_and_stays_fixed(self):
+        e = self.engine
+        terminal = e.terminal20
+        rows = reversal_candles()
+        stamp = rows[-1]['s']
+        for row in rows:
+            e.insert(1, row['s'], tuple(row[k] for k in ('o', 'h', 'l', 'c', 'v')), 'ws_backup')
+        e.insert(1, END, (100, 103, 88, 102, 3), 'ws_backup')
+        side, features, _ = app.reversal_setup(rows, 1)
+        model = dict(ready=True, n=120, w=[2.] + [0.] * len(features), calibration=None)
+        terminal.snapshot['reversal'] = {'1': dict(model, ready=False)}
+        t = END + 16000
+        terminal.started = END - 1000
+        e.connected = e.ack = True
+        e.last = t
+        terminal.reversal_tick(t)
+        self.assertEqual(terminal.reversal_marks(1, stamp - 60000, END + 60000), [])
+        terminal.snapshot['reversal']['1'] = model
+        terminal.reversal_tick(t + 1000)
+        saved = terminal.reversal_marks(1, stamp - 60000, END + 60000)
+        self.assertEqual([(x['s'], x['tf'], x['side']) for x in saved], [(stamp, 1, side)])
+        self.assertGreater(saved[0]['p'], .5)
+        terminal.snapshot['reversal']['1'] = dict(model, w=[3.] + [0.] * len(features))
+        terminal.reversal_tick(t + 2000)
+        self.assertEqual(terminal.reversal_marks(1, stamp - 60000, END + 60000), saved)
+        self.assertEqual(terminal.reversal_marks(3, stamp - 60000, END + 60000), [])
 
     def test_live_models_train_on_causal_disjoint_forecasts(self):
         db = self.engine.db
