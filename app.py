@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.1.3-QUICK-DIRECTION'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.4-FLOW-TRACE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -1810,7 +1810,19 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
                 if not ok:
                     self.tape_failures_recent.append(dict(s=s, grade=grade, at=t,
                                                           main=b['primary'], backup=b['backup']))
-                if ok and b['backup']:self.tape_diag['backup_contributed']+=1
+                if ok and b['backup']:
+                    self.tape_diag['backup_contributed'] += 1
+                    trades = b['seen'].values()
+                    amounts = [math.fsum(q for _,p,q,d in trades if d==side and (not large or p*q>=100000))
+                               for large in (False,True) for side in ('Buy','Sell')]
+                    repaired = self.db.execute("""
+                        INSERT INTO flow1200(tf,s,buy,sell,lb,ls,status,book_n)
+                        VALUES(1,?,?,?,?,?,?,0)
+                        ON CONFLICT(tf,s) DO UPDATE SET buy=excluded.buy,sell=excluded.sell,
+                            lb=excluded.lb,ls=excluded.ls,status=excluded.status
+                        WHERE flow1200.status IN ('unverified','session_partial')
+                    """,(s,*amounts,status)).rowcount
+                    self.tape_diag['flow_recovered'] += repaired
                 if ok and b['retry']:self.tape_diag['retry_recovered']+=1
                 if ok and hasattr(self.e,'terminal20'):
                     try:self.e.terminal20.record_profile(s,grade,b['seen'])
@@ -2142,7 +2154,7 @@ CREATE TABLE IF NOT EXISTS model1200(tf INTEGER,kind TEXT,w TEXT,n INTEGER,win I
                     allflow=all(q['status'] in ('ok','anchored_open') for q in rr);ok=match and allflow;v=sum((q['buy'] or 0)+(q['sell'] or 0) for q in rr);err=abs(v-r['v'])/r['v'] if allflow and r['v']>0 else None;ok=ok and r['v']>0 and abs(v-r['v'])<=max(1e-5,r['v']*.00001)
                     def total(k):return sum(q[k] for q in rr) if all(q[k] is not None for q in rr) else None
                     im=avg([q['imb'] for q in rr]) if all(q['imb'] is not None for q in rr) else None
-                    self.db.execute('INSERT OR IGNORE INTO flow1200 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(tf,s,*[total(k) if ok else None for k in ('buy','sell','lb','ls')],im,rr[-1]['oi'],rr[-1]['funding'],total('cluster_buy') if ok else None,total('cluster_sell') if ok else None,total('liq_long'),total('liq_short'),total('liq_n'),('ok' if all(q['status']=='ok' for q in rr) else 'anchored_open') if ok else 'unverified',sum(q['book_n'] for q in rr),err))
+                    self.db.execute('INSERT INTO flow1200 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tf,s) DO UPDATE SET buy=excluded.buy,sell=excluded.sell,lb=excluded.lb,ls=excluded.ls,status=excluded.status,err=excluded.err WHERE flow1200.status=\'unverified\' AND excluded.status IN (\'ok\',\'anchored_open\')',(tf,s,*[total(k) if ok else None for k in ('buy','sell','lb','ls')],im,rr[-1]['oi'],rr[-1]['funding'],total('cluster_buy') if ok else None,total('cluster_sell') if ok else None,total('liq_long'),total('liq_short'),total('liq_n'),('ok' if all(q['status']=='ok' for q in rr) else 'anchored_open') if ok else 'unverified',sum(q['book_n'] for q in rr),err))
                 # Enrich only previously empty fields of newly collected non-3m candles. No historical labels changed.
                 if tf!=3:
                     q=self.db.execute('SELECT * FROM flow1200 WHERE tf=? AND s=? AND status IN (\'ok\',\'anchored_open\')',(tf,s)).fetchone()
@@ -4217,7 +4229,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         decisions={str(frame):self.terminal20.direction_consensus42(frame,t,current_flow) for frame in (1,3,5)}
         fusion=self.fusion13.state(t)
         signals=final_signals42(self.db,t,decisions,self.connected and self.ack and fusion['quality']['ready'])
-        return dict(version=VERSION,direction42=decisions,final_signals42=signals,quick_direction42=quick_direction42(current_flow,self.connected and self.ack and 0<=t-self.last<30000),horizon_research42=self.terminal20.horizon_research42(t,current_flow),market_flow42=current_flow,terminal20=self.terminal20.state(t,tf,sr),sr132=sr,instant1312=self.instant_context1312(t),macro131=self.macro131.state(t),fusion1300=fusion,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
+        return dict(version=VERSION,direction42=decisions,final_signals42=signals,signal_trace42=dict(candidates=self.db.execute('SELECT count(*) FROM signal1100 WHERE created>=?',(t-86400000,)).fetchone()[0],checked=self.db.execute("SELECT count(*) FROM trade1100 WHERE policy='reference' AND available>=? AND net IS NOT NULL AND entry IS NOT NULL",(t-86400000,)).fetchone()[0],sent=self.db.execute("SELECT count(*) FROM outbox WHERE status='sent' AND at>=? AND msg LIKE 'V13 통합 AI | 검증 후보 | %'",(t-86400000,)).fetchone()[0]),quick_direction42=quick_direction42(current_flow,self.connected and self.ack and 0<=t-self.last<30000),horizon_research42=self.terminal20.horizon_research42(t,current_flow),market_flow42=current_flow,terminal20=self.terminal20.state(t,tf,sr),sr132=sr,instant1312=self.instant_context1312(t),macro131=self.macro131.state(t),fusion1300=fusion,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
 
 def archive_read904(day, targets, opener=urllib.request.urlopen):
     # Official completed UTC daily trade export, not a substitute exchange or fabricated flow.
@@ -4802,7 +4814,8 @@ function renderFinalSignals42(s){
  const quick=s.quick_direction42;
  const validated=Object.values(s.final_signals42||{}).some(p=>p.side);
  const fallback=!validated&&quick?kv('빠른 방향 · '+(quick===1?'LONG':'SHORT'),'1·3·5분 확정봉 중 두 구간 이상 일치 · 진입 검증 대기'):'';
- $('finalSignals42').innerHTML=fallback+(rows||kv('대기','판정 자료 수신 중'));
+ const trace=s.signal_trace42||{}, counts=s.fusion1300?.quality?.coverage||{};
+ $('finalSignals42').innerHTML=fallback+(rows||kv('대기','판정 자료 수신 중'))+kv('최근 24시간 후보 / 비용 검증 / 최종 알림',[trace.candidates,trace.checked,trace.sent].map(v=>v??'—').join(' / '))+kv('최근 4개 3분봉 검증 수급',(counts['3']??'—')+' / 4')+kv('현재 AI 방향 합의',Object.values(s.direction42||{}).filter(d=>d.side).length+'개 시간봉');
  const research=s.horizon_research42||{};
  const direction=v=>v===1?'LONG':v===-1?'SHORT':v===0?'중립':'자료 부족';
  $('horizonResearch42').innerHTML=kv(research.side?'연구 '+direction(research.side):'연구 대기',research.reason||'자료 수신 중')+kv('15분 / 60분 모델',[15,60].map(k=>direction(research.models?.[k])).join(' / '))+kv('1분 / 3분 체결',[1,3].map(k=>direction(research.flow?.[k])).join(' / '));
