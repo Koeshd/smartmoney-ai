@@ -10,6 +10,7 @@ SOURCES = {
     'okx': 'https://www.okx.com/api/v5/market/candles?instId=BTC-USDT-SWAP&bar=3m&limit=6',
     'kraken': 'https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1',
 }
+KRAKEN_TRADES = 'https://api.kraken.com/0/public/Trades'
 
 
 def number(raw):
@@ -53,6 +54,34 @@ def observation(source, payload, stamp):
     return (latest / baseline - 1) * 100 if latest > 0 and baseline > 0 else None
 
 
+def kraken_flow(candles, trades, stamp):
+    """Reconcile signed prints with each official closed one-minute volume."""
+    if candles.get('error') or trades.get('error'):
+        return None
+    candle_sets = [r for k, r in candles['result'].items() if k != 'last']
+    trade_sets = [r for k, r in trades['result'].items() if k != 'last']
+    if len(candle_sets) != 1 or len(trade_sets) != 1:
+        return None
+    expected = {int(row[0]) * 1000: number(row[6]) for row in candle_sets[0][:-1]}
+    counts = {stamp + i * MINUTE: [0., 0.] for i in range(3)}
+    ids = set()
+    for row in trade_sets[0]:
+        at = int(number(row[2]) * 1000)
+        minute = at // MINUTE * MINUTE
+        if minute not in counts:
+            continue
+        side, size = row[3], number(row[1])
+        if len(row) < 7 or row[6] in ids or side not in ('b', 's') or size <= 0:
+            return None
+        ids.add(row[6])
+        counts[minute][side == 's'] += size
+    if any(s not in expected or abs(sum(pair) - expected[s]) > max(1e-7, expected[s]*1e-6)
+           for s, pair in counts.items()):
+        return None
+    buy, sell = map(sum, zip(*counts.values()))
+    return 100 * (buy - sell) / (buy + sell) if buy + sell > 0 else None
+
+
 def session_open(close):
     return 9 <= (close // HOUR + 9) % 24 < 21
 
@@ -68,6 +97,9 @@ def decide(close, local, external, premium=None, funding=None, liquidation=None)
     values = dict(external)
     votes = {name: vote(values.get(name), threshold) for name, threshold in
              (('coinbase', 5), ('binance', 5), ('okx', .04), ('kraken', .04))}
+    signed_kraken = vote(values.get('kraken_flow'), 5)
+    if signed_kraken is not None:
+        votes['kraken'] = signed_kraken
     side = local.get('side', 0)
 
     def result(reason, direction=0):
@@ -81,8 +113,8 @@ def decide(close, local, external, premium=None, funding=None, liquidation=None)
         return result('Bybit VWAP·장세 합의 대기')
     if -side in votes.values():
         return result('거래소 방향 충돌')
-    if sum(direction == side for direction in votes.values()) < 2 or not any(
-            votes[name] == side for name in ('coinbase', 'binance')):
+    signed = (votes['coinbase'], votes['binance'], signed_kraken)
+    if sum(direction == side for direction in votes.values()) < 2 or side not in signed:
         return result('외부 두 거래소 및 체결 방향 확인 대기')
     if (premium is not None and side * premium >= .15
             or funding is not None and side * funding >= .0005):

@@ -4,7 +4,7 @@ from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import chart_research, external_ensemble, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.1.21-EXTERNAL-CONSENSUS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.22-EXTERNAL-CONSENSUS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | '}
@@ -3384,6 +3384,7 @@ class ExternalConsensus:
             self.marks = []
         self.status = dict(side=0, reason='새 확정봉 외부 자료 대기', votes={})
         self.start = now()
+        self.blocked_venues = set()
 
     def snapshot(self, tf, first, end):
         if tf != 3:
@@ -3391,15 +3392,30 @@ class ExternalConsensus:
         return dict(self.status, signals=[m for m in self.marks if first <= m['s'] < end])
 
     async def read_venue(self, session, name, url, stamp):
+        if name in self.blocked_venues:
+            return None, 'HTTP 451'
         try:
             async with session.get(url) as response:
                 response.raise_for_status()
-                value = external_ensemble.observation(name, await response.json(), stamp)
-                return value, '확인' if value is not None else '확정 자료 대기'
+                payload = await response.json()
+            value = external_ensemble.observation(name, payload, stamp)
         except ClientResponseError as error:
+            if error.status == 451:
+                self.blocked_venues.add(name)
             return None, 'HTTP ' + str(error.status)
         except (ClientError, OSError, ValueError, TypeError, KeyError, IndexError):
             return None, '수신 실패'
+        status = '확인' if value is not None else '확정 자료 대기'
+        if name != 'kraken' or value is None:
+            return value, status
+        try:
+            async with session.get(external_ensemble.KRAKEN_TRADES,
+                                   params={'pair': 'XBTUSD', 'since': str(stamp*1000000-1)}) as response:
+                response.raise_for_status()
+                flow = external_ensemble.kraken_flow(payload, await response.json(), stamp)
+        except (ClientError, OSError, ValueError, TypeError, KeyError, IndexError):
+            flow = None
+        return value, '체결 검증' if flow is not None else '가격 확인 · 체결 대기', flow
 
     async def loop(self):
         engine = self.engine
@@ -3427,7 +3443,8 @@ class ExternalConsensus:
         engine = self.engine
         stamp = close - STEP
         names = [name for name in external_ensemble.SOURCES
-                 if name not in venues or venues[name][0] is None]
+                 if name not in venues or venues[name][0] is None
+                 or (name == 'kraken' and len(venues[name]) == 3 and venues[name][2] is None)]
         observed = await asyncio.gather(*(self.read_venue(
             client, name, external_ensemble.SOURCES[name], stamp) for name in names))
         venues.update(zip(names, observed))
@@ -3435,6 +3452,9 @@ class ExternalConsensus:
         if bucket(t - 16000, 3) != close or not external_ensemble.session_open(t):
             return
         values = {name: result[0] for name, result in venues.items()}
+        kraken = venues.get('kraken', ())
+        if len(kraken) == 3:
+            values['kraken_flow'] = kraken[2]
         spot = engine.coinbase42.window(stamp, close, t)
         values['coinbase'] = spot[1] if spot else None
         sources = {name: result[1] for name, result in venues.items()}

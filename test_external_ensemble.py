@@ -1,6 +1,6 @@
 import unittest
 
-from external_ensemble import HOUR, MINUTE, STEP, decide, observation
+from external_ensemble import HOUR, MINUTE, STEP, decide, kraken_flow, observation
 
 
 class ExternalConsensusTests(unittest.TestCase):
@@ -36,3 +36,15 @@ class ExternalConsensusTests(unittest.TestCase):
         self.assertAlmostEqual(observation('kraken', payload, stamp), 3)
         rows.pop(1)
         self.assertIsNone(observation('kraken', payload, stamp))
+
+    def test_kraken_trades_require_volume_reconciliation_and_count_once(self):
+        stamp = 10 * STEP
+        candles = [[(stamp+s*MINUTE)//1000, '100', '100', '100', '100', '100', '1', 1]
+                   for s in range(4)]
+        trades = [['100', '1', (stamp+s*MINUTE)//1000, 'b', 'm', '', s] for s in range(3)]
+        candle_payload = {'result': {'BTC': candles}}
+        self.assertEqual(kraken_flow(candle_payload, {'result': {'BTC': trades}}, stamp), 100)
+        self.assertIsNone(kraken_flow(candle_payload, {'result': {'BTC': trades[:-1]}}, stamp))
+        local = {'side': 1, 'oi': .1, 'cvd': 3}
+        self.assertEqual(decide(HOUR, local, {'kraken': .1, 'kraken_flow': 10})['side'], 0)
+        self.assertEqual(decide(HOUR, local, {'kraken_flow': 10, 'okx': .08})['side'], 1)
