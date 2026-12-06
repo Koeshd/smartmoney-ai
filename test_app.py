@@ -616,6 +616,9 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         close = END // (24 * hour) * (24 * hour) + hour
         stamp, t = close - app.STEP, close + 17000
         engine.connected = engine.ack = True
+        engine.telegram = True
+        engine.research_alerts['external'] = True
+        engine.external_alert_since = close - 1
         engine.last = t
         detail = {'s': stamp, 'oi': .001, 'cvd': 5, 'side': 1}
         market = {'end': close, 'premium': None, 'liquidation': {}}
@@ -625,14 +628,20 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
               patch.object(app, 'chart_studies', return_value={'confluence': detail}),
               patch.object(app, 'market_flow42', return_value=market),
               patch.object(study, 'read_venue', side_effect=feed)):
-            await study.evaluate(None, t, close, {})
-            await study.evaluate(None, t, close, {})
+            venues = {}
+            await study.evaluate(None, t, close, venues)
+            await study.evaluate(None, t, close, venues)
+            await app.ExternalConsensus(engine).evaluate(None, t, close, venues)
         self.assertEqual(study.status['side'], 1)
         marks = study.snapshot(3, stamp, close)['signals']
         self.assertEqual(len(marks), 1)
         self.assertEqual(marks[0]['side'], 1)
         self.assertEqual(app.ExternalConsensus(engine).snapshot(3, stamp, close)['signals'], marks)
         self.assertEqual(study.snapshot(5, stamp, close)['signals'], [])
+        messages = [row['msg'] for row in engine.db.execute('SELECT msg FROM outbox')]
+        self.assertEqual(len(messages), 1)
+        self.assertTrue(messages[0].startswith(app.RESEARCH_ALERT_PREFIX['external'] + 'LONG'))
+        self.assertIn('Binance, OKX, Kraken', messages[0])
 
     def test_confluence_alert_requires_new_verified_candle_and_queues_once(self):
         e = self.engine
@@ -668,7 +677,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.telegram = True
         headers = {'Authorization': 'Basic ' + base64.b64encode(b'admin:test-secret').decode()}
         settings = '/api/research-alerts'
-        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False}
+        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False}
         async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
             state = await client.get('/api/state?tf=3')
             self.assertEqual((await state.json())['research_alerts'], defaults)
@@ -695,7 +704,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             queued = e.db.execute('SELECT msg,status FROM outbox ORDER BY id').fetchall()
             self.assertEqual([r['status'] for r in queued], ['expired', 'pending', 'expired'])
             self.assertIn('다중 후보', app.pending_telegram(e, app.now())['msg'])
-            again = await client.post(settings, headers=headers, json={'reversal': True, 'xgb': True, 'confluence': True})
+            again = await client.post(settings, headers=headers, json={
+                'reversal': True, 'xgb': True, 'confluence': True, 'external': True})
             self.assertEqual(await again.json(), dict.fromkeys(defaults, True))
             self.assertEqual([r[0] for r in e.db.execute('SELECT status FROM outbox ORDER BY id')],
                              ['expired', 'pending', 'expired'])
