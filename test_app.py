@@ -1,3 +1,4 @@
+import base64
 import sqlite3
 import datetime
 import json
@@ -306,9 +307,12 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         t = END + 16000
         terminal.started = END - 1000
         e.connected = e.ack = True
+        e.telegram = True
+        e.research_alerts['reversal'] = True
         e.last = t
         terminal.reversal_tick(t)
         self.assertEqual(terminal.reversal_marks(1, stamp - 60000, END + 60000), [])
+        self.assertIsNone(app.pending_telegram(e, app.now()))
         terminal.snapshot['reversal']['1'] = model
         terminal.reversal_tick(t + 1000)
         saved = terminal.reversal_marks(1, stamp - 60000, END + 60000)
@@ -318,6 +322,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         terminal.reversal_tick(t + 2000)
         self.assertEqual(terminal.reversal_marks(1, stamp - 60000, END + 60000), saved)
         self.assertEqual(terminal.reversal_marks(3, stamp - 60000, END + 60000), [])
+        self.assertEqual(e.db.execute('SELECT count(*) FROM outbox').fetchone()[0], 1)
+        self.assertIsNotNone(app.pending_telegram(e, app.now()))
 
     def test_live_models_train_on_causal_disjoint_forecasts(self):
         db = self.engine.db
@@ -514,6 +520,76 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         messages = self.engine.db.execute('SELECT msg FROM outbox').fetchall()
         self.assertEqual(len(messages),1)
         self.assertTrue(messages[0][0].startswith('V13 통합 AI | 검증 후보 | LONG'))
+
+    async def test_research_alert_settings_require_admin_and_persist_independently(self):
+        e = self.engine
+        e.telegram = True
+        headers = {'Authorization': 'Basic ' + base64.b64encode(b'admin:test-secret').decode()}
+        settings = '/api/research-alerts'
+        defaults = {'reversal': False, 'multi': False}
+        async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
+            state = await client.get('/api/state?tf=3')
+            self.assertEqual((await state.json())['research_alerts'], defaults)
+            denied = await client.post(settings, json={'reversal': True})
+            self.assertEqual(denied.status, 401)
+            for body in ({}, [], {'unknown': True}, {'multi': 1}, {'reversal': True, 'multi': 'off'}):
+                with self.subTest(body=body):
+                    invalid = await client.post(settings, headers=headers, json=body)
+                    self.assertEqual(invalid.status, 400)
+                    self.assertEqual(e.research_alerts, defaults)
+
+            enabled = await client.post(settings, headers=headers, json={'reversal': True})
+            self.assertEqual(enabled.status, 200)
+            self.assertEqual(await enabled.json(), {'reversal': True, 'multi': False})
+            e.queue_research('reversal', '저장 이후 최초 반전 후보')
+            both = await client.post(settings, headers=headers, json={'multi': True})
+            self.assertEqual(await both.json(), {'reversal': True, 'multi': True})
+            e.queue_research('multi', '별도로 유지되는 다중 후보')
+            disabled = await client.post(settings, headers=headers, json={'reversal': False})
+            self.assertEqual(await disabled.json(), {'reversal': False, 'multi': True})
+            queued = e.db.execute('SELECT msg,status FROM outbox ORDER BY id').fetchall()
+            self.assertEqual([r['status'] for r in queued], ['expired', 'pending'])
+            self.assertIn('다중 후보', app.pending_telegram(e, app.now())['msg'])
+            again = await client.post(settings, headers=headers, json={'reversal': True})
+            self.assertEqual(await again.json(), {'reversal': True, 'multi': True})
+            self.assertEqual(e.db.execute('SELECT status FROM outbox ORDER BY id').fetchone()[0], 'expired')
+
+        reopened = app.Engine(self.db_path)
+        try:
+            self.assertEqual(reopened.research_alerts, {'reversal': True, 'multi': True})
+        finally:
+            for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.macro131.db, reopened.db):
+                db.close()
+
+    async def test_telegram_dispatch_keeps_final_and_test_ahead_of_opted_in_research(self):
+        e = self.engine
+        e.telegram = True
+        e.queue_research('reversal', '기본 꺼짐')
+        e.queue_research('multi', '기본 꺼짐')
+        self.assertIsNone(app.pending_telegram(e, app.now()))
+
+        e.research_alerts['reversal'] = True
+        e.queue_research('reversal', '선택한 반전 후보')
+        e.queue_research('multi', '꺼져 있는 다중 후보')
+        e.queue('V13 통합 AI | 검증 후보 | LONG')
+        e.db.execute('INSERT INTO outbox(at,msg) VALUES (?,?)', (app.now(), app.TELEGRAM_COPY_TEST))
+        dispatched = []
+        for _ in range(2):
+            next_message = app.pending_telegram(e, app.now())
+            dispatched.append(next_message['msg'])
+            e.db.execute("UPDATE outbox SET status='sent' WHERE id=?", (next_message['id'],))
+        self.assertCountEqual(dispatched, ['V13 통합 AI | 검증 후보 | LONG', app.TELEGRAM_COPY_TEST])
+        self.assertIn('선택한 반전 후보', app.pending_telegram(e, app.now())['msg'])
+
+        e.research_alerts['reversal'] = False
+        self.assertIsNone(app.pending_telegram(e, app.now()))
+
+    def test_telegram_research_price_buttons_use_korean_labels_and_exact_values(self):
+        message = '다중 SMC 연구\n📍 지정가  49,999.50\n🎯 목표가  50,200.00\n🛑 손절가  49,900.25'
+        payload = app.telegram_payload('test-chat', message)
+        buttons = payload['reply_markup']['inline_keyboard'][0]
+        self.assertEqual([(b['text'], b['copy_text']['text']) for b in buttons],
+                         [('지정가 복사', '49999.50'), ('목표가 복사', '50200.00'), ('손절가 복사', '49900.25')])
 
     async def test_home_exposes_final_direction_and_waits_with_no_ready_model(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
