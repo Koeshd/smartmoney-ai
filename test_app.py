@@ -293,6 +293,42 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                    self.engine.terminal20.reversal_db):
             self.addCleanup(db.close)
 
+    async def test_xgb_chart_replays_history_without_alert_and_reports_one_new_signal(self):
+        engine=self.engine
+        chart=engine.terminal20.xgb
+        step=app.STEP
+        old=END
+        new=old+step
+        engine.telegram=engine.connected=engine.ack=True
+        engine.research_alerts['xgb']=True
+        def marker(s):
+            return dict(s=s,side=1,p=.72,entry=100.,sl=90.,tp1=110.,tp2=115.,tp3=120.,
+                        active=True,stop=90.,hits=[False]*3,closed_s=None,status='open',last_s=s)
+
+        engine.insert(3,old,(98,102,97,100,5),'ws')
+        with patch.object(app.xgb_reversal,'replay',return_value=([marker(old)],None)):
+            await chart.update(3,old+step+16000)
+        self.assertEqual(engine.db.execute('SELECT count(*) FROM outbox').fetchone()[0],0)
+        engine.insert(3,new,(99,103,98,100,5),'ws')
+        t=new+step+16000
+        with (patch.object(app,'now',return_value=t),
+              patch.object(app.xgb_reversal,'replay',return_value=([marker(new)],None)) as replay):
+            await chart.update(3,t)
+            await chart.update(3,t+1000)
+            replay.assert_called_once()
+            queued=[row[0] for row in engine.db.execute('SELECT msg FROM outbox')]
+            self.assertEqual(len(queued),1)
+            self.assertTrue(queued[0].startswith(app.RESEARCH_ALERT_PREFIX['xgb']))
+            async with TestClient(TestServer(app.make_app(engine,run=False))) as client:
+                async with client.get('/api/state?tf=3') as response:
+                    data=(await response.json())['xgb_reversal']
+                self.assertEqual([row['s'] for row in data['signals']],[old,new])
+                self.assertEqual(data['latest']['s'],new)
+                async with client.get(f'/api/chart-history?tf=3&before={new}') as response:
+                    historical=(await response.json())['xgb_reversal']
+                self.assertEqual([row['s'] for row in historical['signals']],[old])
+                self.assertIsNone(historical['latest'])
+
     def test_reversal_marker_uses_newest_confirmed_candle_and_stays_fixed(self):
         e = self.engine
         terminal = e.terminal20
@@ -526,13 +562,13 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.telegram = True
         headers = {'Authorization': 'Basic ' + base64.b64encode(b'admin:test-secret').decode()}
         settings = '/api/research-alerts'
-        defaults = {'reversal': False, 'multi': False}
+        defaults = {'reversal': False, 'multi': False, 'xgb': False}
         async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
             state = await client.get('/api/state?tf=3')
             self.assertEqual((await state.json())['research_alerts'], defaults)
-            denied = await client.post(settings, json={'reversal': True})
+            denied = await client.post(settings, json={'xgb': True})
             self.assertEqual(denied.status, 401)
-            for body in ({}, [], {'unknown': True}, {'multi': 1}, {'reversal': True, 'multi': 'off'}):
+            for body in ({}, [], {'unknown': True}, {'multi': 1}, {'reversal': True, 'multi': 'off'}, {'xgb': 1}):
                 with self.subTest(body=body):
                     invalid = await client.post(settings, headers=headers, json=body)
                     self.assertEqual(invalid.status, 400)
@@ -540,23 +576,27 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
             enabled = await client.post(settings, headers=headers, json={'reversal': True})
             self.assertEqual(enabled.status, 200)
-            self.assertEqual(await enabled.json(), {'reversal': True, 'multi': False})
+            self.assertEqual(await enabled.json(), dict(defaults, reversal=True))
             e.queue_research('reversal', '저장 이후 최초 반전 후보')
             both = await client.post(settings, headers=headers, json={'multi': True})
-            self.assertEqual(await both.json(), {'reversal': True, 'multi': True})
+            self.assertEqual(await both.json(), dict(defaults, reversal=True, multi=True))
             e.queue_research('multi', '별도로 유지되는 다중 후보')
-            disabled = await client.post(settings, headers=headers, json={'reversal': False})
-            self.assertEqual(await disabled.json(), {'reversal': False, 'multi': True})
+            xgb = await client.post(settings, headers=headers, json={'xgb': True})
+            self.assertEqual(await xgb.json(), dict.fromkeys(defaults, True))
+            e.queue_research('xgb', '별도로 유지되는 XGBoost 후보')
+            disabled = await client.post(settings, headers=headers, json={'reversal': False, 'xgb': False})
+            self.assertEqual(await disabled.json(), dict(defaults, multi=True))
             queued = e.db.execute('SELECT msg,status FROM outbox ORDER BY id').fetchall()
-            self.assertEqual([r['status'] for r in queued], ['expired', 'pending'])
+            self.assertEqual([r['status'] for r in queued], ['expired', 'pending', 'expired'])
             self.assertIn('다중 후보', app.pending_telegram(e, app.now())['msg'])
-            again = await client.post(settings, headers=headers, json={'reversal': True})
-            self.assertEqual(await again.json(), {'reversal': True, 'multi': True})
-            self.assertEqual(e.db.execute('SELECT status FROM outbox ORDER BY id').fetchone()[0], 'expired')
+            again = await client.post(settings, headers=headers, json={'reversal': True, 'xgb': True})
+            self.assertEqual(await again.json(), dict.fromkeys(defaults, True))
+            self.assertEqual([r[0] for r in e.db.execute('SELECT status FROM outbox ORDER BY id')],
+                             ['expired', 'pending', 'expired'])
 
         reopened = app.Engine(self.db_path)
         try:
-            self.assertEqual(reopened.research_alerts, {'reversal': True, 'multi': True})
+            self.assertEqual(reopened.research_alerts, dict.fromkeys(defaults, True))
         finally:
             for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.macro131.db, reopened.db):
                 db.close()
@@ -566,11 +606,14 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.telegram = True
         e.queue_research('reversal', '기본 꺼짐')
         e.queue_research('multi', '기본 꺼짐')
+        e.queue_research('xgb', '기본 꺼짐')
         self.assertIsNone(app.pending_telegram(e, app.now()))
 
         e.research_alerts['reversal'] = True
         e.queue_research('reversal', '선택한 반전 후보')
         e.queue_research('multi', '꺼져 있는 다중 후보')
+        e.research_alerts['xgb'] = True
+        e.queue_research('xgb', '선택한 XGBoost 후보')
         e.queue('V13 통합 AI | 검증 후보 | LONG')
         e.db.execute('INSERT INTO outbox(at,msg) VALUES (?,?)', (app.now(), app.TELEGRAM_COPY_TEST))
         dispatched = []
@@ -582,6 +625,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('선택한 반전 후보', app.pending_telegram(e, app.now())['msg'])
 
         e.research_alerts['reversal'] = False
+        self.assertIn('선택한 XGBoost 후보', app.pending_telegram(e, app.now())['msg'])
+        e.research_alerts['xgb'] = False
         self.assertIsNone(app.pending_telegram(e, app.now()))
 
     def test_telegram_research_price_buttons_use_korean_labels_and_exact_values(self):
