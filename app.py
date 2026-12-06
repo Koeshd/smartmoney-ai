@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.1.0-FINAL-SIGNAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.2-FINAL-FREQUENCY'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -166,11 +166,11 @@ def direction_vote(value, threshold):
 def horizon_confirmation42(votes,frames):
     flow = {str(row['minutes']):direction_vote(row.get('futures_delta'),5)
             for row in frames if row['minutes'] in (1,3)}
-    side = votes.get('15',0)
-    if side not in (1,-1) or votes.get('60')!=side:
-        reason = '15·60분 연구 모델 방향 합의 대기'
-    elif any(flow.get(tf)!=side for tf in ('1','3')):
-        reason = '같은 방향의 1·3분 체결 델타 대기'
+    side = votes.get('15') or votes.get('60') or 0
+    if len(votes)!=2 or side not in (1,-1) or -side in votes.values():
+        reason = '15·60분 연구 방향 부족 또는 충돌'
+    elif side not in flow.values() or -side in flow.values():
+        reason = '1·3분 체결 델타 확인 대기 또는 충돌'
     else:
         return dict(side=side,reason='모의 연구 후보',models=votes,flow=flow)
     return dict(side=0,reason=reason,models=votes,flow=flow)
@@ -182,7 +182,7 @@ def consensus42(probabilities, frame, market):
         p = probabilities.get(name)
         models[name] = None if p is None else 1 if p>=.55 else -1 if p<=.45 else 0
     votes = [models[name] for name in ('price','structure','flow') if models[name] in (-1,1)]
-    side = votes[0] if len(votes)>=2 and len(set(votes))==1 else 0
+    side = 1 if votes.count(1)>=2 else -1 if votes.count(-1)>=2 else 0
     futures = direction_vote(frame.get('futures_delta'), 5)
     spot = direction_vote(frame.get('spot_delta'), 5)
     oi = frame.get('oi')
@@ -2565,7 +2565,11 @@ CREATE TABLE IF NOT EXISTS quality1300(s INTEGER PRIMARY KEY,ok INTEGER,total IN
                 continue
             # Only independently promoted TP challengers can alter the default deterministic choice.
             r,f=max(options,key=lambda x:(bool(x[1]['duel']['tp']['promoted'] and x[1]['local_ready']), x[1]['net'] if x[1]['duel']['tp']['promoted'] and x[1]['local_ready'] and x[1]['net'] is not None else -1, x[0]['tier']=='flow',-group.index(x[0])))
-            evidence=self.evidence(r,m);evidence['consensus42']=decision;qualified=bool(q['ready'] and (r['tier']!='flow' or q['coverage'].get(str(tf),0)==4) and f['local_ready'] and all(f['duel'][k]['promoted'] for k in ('early','mid','tp')) and all(f['chosen'][k]=='challenger' for k in ('early','mid','tp')) and f['p']['tp'] is not None and f['p']['tp']>=.55)
+            evidence=self.evidence(r,m);evidence['consensus42']=decision
+            qualified=bool(q['ready'] and (r['tier']!='flow' or q['coverage'].get(str(tf),0)==4)
+                           and f['local_ready'] and f['duel']['tp']['promoted']
+                           and f['chosen']['tp']=='challenger' and f['p']['tp'] is not None
+                           and f['p']['tp']>=.55)
             start=bucket(t,tf)+tf*60000
             self.db.execute('INSERT OR IGNORE INTO fusion1300(s,tf,side,strategy,tier,regime,created,start,lim,tp,sl,features,forecast,qualified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(s,tf,r['side'],r['strategy'],r['tier'],m['regime'],t,start,r['lim'],r['tp'],r['sl'],json.dumps(evidence),json.dumps(f,allow_nan=False),int(qualified)))
             current = final_signals42(self.db,t,{str(tf):decision},q['ready'])[str(tf)] if qualified else {}
