@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import chart_research, external_ensemble, operations, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.2.0-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.3.0-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3552,12 +3552,13 @@ class ExternalConsensus:
                                                 bars[-1]['c'] if detail and bars else None)
         result = external_ensemble.decide(close, detail, values, market['premium'], funding, reaction, micro)
         side = result['side']
-        local_pulse = any(m['kind']=='confluence' and m['s']==stamp for m in study.get('signals', ()))
+        local_valid = (detail.get('side') in (-1, 1) and detail.get('oi') is not None
+                       and detail.get('cvd') is not None)
         venue_count = sum(values.get(name) is not None for name in ('coinbase','binance','okx'))
         venue_count += int(values.get('kraken') is not None or values.get('kraken_flow') is not None)
         comparable = venue_count >= 2 and any(values.get(name) is not None
                                                for name in ('coinbase','binance','kraken_flow'))
-        if local_pulse and (comparable or t-close>=75000):
+        if local_valid and (comparable or t-close>=75000):
             base = external_ensemble.decide(close, detail, values, market['premium'], funding, reaction)
             groups = ['bybit_observed']
             if comparable:
@@ -3571,7 +3572,9 @@ class ExternalConsensus:
                 candidates = json.loads(saved[0]) if saved else []
                 if not candidates or stamp > candidates[-1]['s']:
                     candidates.append(dict(s=stamp, at=t, side=detail['side'], groups=groups,
-                                           id=operations.signal_id('comparison',stamp,3,detail['side'])))
+                                           id=operations.signal_id('comparison',stamp,3,detail['side']),
+                                           venue_count=venue_count, external_reason=base['reason'],
+                                           liquidity_reason=result['reason']))
                     engine.db.execute("INSERT OR REPLACE INTO meta922(k,v) VALUES('ops_candidates',?)",
                                       (json.dumps(candidates[-1000:]),))
         previous = self.marks[-1] if self.marks else None
@@ -6202,8 +6205,13 @@ function renderOps(){
  }).join('')).join('');
  $('opsBoard').innerHTML='<div class="scroll"><table><thead><tr><th>지표</th><th>방향</th><th>평가/후보</th><th>TP1</th><th>평균 손익</th><th>연속 손실</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
   '<small>비교군은 당시 외부 체결이 관측된 동일 Bybit 후보에서 출발합니다. 결측·동봉 순서 미확정은 성과 분모에서 제외합니다.</small>';
+ const causeLabels={price_missing:'가격봉 누락',oi_missing:'OI 미수신',pending:'체결 검증 기록 없음',
+  session_partial:'구독 구간 불완전',aggregate_unverified:'분봉 집계 검증 미완료',
+  unverified:'체결 미검증',missing:'체결 또는 기준봉 누락',volume_mismatch:'거래량 불일치',
+  overflow:'체결 저장 한도 초과'};
  $('opsRecovery').innerHTML=d.coverage.map(r=>kv(r.tf+'분 · 최근 '+r.total+'봉',
-  '가격 '+r.price+' · 검증 체결 '+r.trades+' · OI '+r.oi)+(r.gaps.length?kv('가격 공백',r.gaps.map(date).join(' / ')):'')).join('')+
+  '가격 '+r.price+' · 검증 체결 '+r.trades+' · OI '+r.oi)+(r.gaps.length?kv('가격 공백',r.gaps.map(date).join(' / ')):'')+
+  (Object.keys(r.causes||{}).length?kv('관측 원인 · 중복 집계',Object.entries(r.causes).map(([k,n])=>(causeLabels[k]||(k.startsWith('ohlc_')?'OHLC 불일치':k))+' '+n+'봉').join(' · ')):'')).join('')+
   kv('수집 상태',state?.rest_error||'가격은 거래소 확정봉, 체결·OI는 확인된 실측 자료로 복구');
  renderOpsTrace();
 }
@@ -6218,6 +6226,7 @@ function renderOpsTrace(){
   const o=r.outcome;
   return '<details><summary>'+esc(date(r.at)+' · '+(opsNames[r.groups[0]]||r.groups[0])+' · '+(r.side===1?'LONG':'SHORT'))+
   '</summary>'+candle(r)+kv('신호 ID',r.id)+tag(r)+kv('공통 모의평가',opsStatus[o.status]||o.status)+
+  (r.external_reason?kv('외부 비교',r.venue_count+'개 거래소 · '+r.external_reason)+kv('대량 체결·호가 비교',r.liquidity_reason):'')+
   kv('진입 / TP1 / SL',[o.entry,o.tp,o.sl].map(v=>num(v)).join(' / '))+
   (o.start?kv('진입 시각',date(o.start)):'')+(o.end?kv('확인 봉 마감 / 가격',date(o.end)+' · '+num(o.exit)):'')+
   kv('거래당 손익',pct(o.gross))+'</details>';

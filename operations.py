@@ -1,6 +1,6 @@
 """Comparable zero-fee signal evaluation and read-only operational coverage."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from statistics import fmean
 
 from external_ensemble import session_open
@@ -91,6 +91,11 @@ def missing_price_window(db, tf, end, count=350):
 
 def coverage(db, end, count=20):
     output = []
+    first = end // (5 * MINUTE) * (5 * MINUTE) - count * 5 * MINUTE
+    minute_quality = dict(db.execute(
+        "SELECT s,grade FROM quality1210 WHERE kind='flow' AND s>=? AND s<?", (first, end)))
+    minute_states = dict(db.execute('SELECT s,status FROM flow1200 WHERE tf=1 AND s>=? AND s<?',
+                                    (first, end)))
     for tf in (1, 3, 5):
         step = tf * MINUTE
         closed = end // step * step
@@ -101,7 +106,20 @@ def coverage(db, end, count=20):
         price = {r[0] for r in db.execute(
             'SELECT s FROM candles WHERE tf=? AND s>=? AND s<?', (tf, start, closed))}
         times = list(range(start, closed, step))
+        causes = Counter()
+        for stamp in times:
+            if stamp not in price:
+                causes['price_missing'] += 1
+            elif stamp in verified:
+                if verified[stamp]['oi'] is None:
+                    causes['oi_missing'] += 1
+            else:
+                missing = {minute_quality.get(s, minute_states.get(s, 'pending'))
+                           for s in range(stamp, stamp + step, MINUTE)
+                           if minute_states.get(s) not in ('ok', 'anchored_open')}
+                causes.update(missing or {'aggregate_unverified'})
         output.append(dict(tf=tf, total=count, price=len(price), trades=len(verified),
                            oi=sum(row['oi'] is not None for row in verified.values()),
+                           causes=dict(causes),
                            gaps=[s for s in times if s not in price][-5:]))
     return output
