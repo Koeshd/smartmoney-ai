@@ -1,6 +1,7 @@
 """Closed BTC market inputs for the external consensus chart study."""
 
 from math import isfinite
+from statistics import median
 
 STEP = 180_000
 MINUTE = 60_000
@@ -92,7 +93,40 @@ def vote(value, threshold):
     return 1 if value >= threshold else -1 if value <= -threshold else 0
 
 
-def decide(close, local, external, premium=None, funding=None, liquidation=None):
+def microstructure(flow, walls, price):
+    large = None
+    if flow and flow['status'] in ('ok', 'anchored_open'):
+        buy, sell = flow['cluster_buy'], flow['cluster_sell']
+        if buy is not None and sell is not None:
+            large = 1 if buy >= 100000 and buy >= 1.5 * sell else (
+                -1 if sell >= 100000 and sell >= 1.5 * buy else 0)
+    pressure = None
+    if len(walls) >= 3 and price and price > 0 and len({w['session'] for w in walls}) == 1:
+        # Count only walls within 0.20% of the confirmed close, using median
+        # snapshot size so one isolated order cannot veto the signal.
+        bid = median(w['bid_usd'] if 0 < price - w['bid'] <= price * .002 else 0 for w in walls)
+        ask = median(w['ask_usd'] if 0 < w['ask'] - price <= price * .002 else 0 for w in walls)
+        pressure = 1 if bid >= 100000 and bid >= 2 * ask else (
+            -1 if ask >= 100000 and ask >= 2 * bid else 0)
+    return dict(large=large, wall=pressure)
+
+
+def heat_cells(walls):
+    """Keep the largest actual bid and ask observation per chart candle."""
+    cells = {}
+    for row in walls:
+        stamp = row['s'] // STEP * STEP
+        for direction, column in ((1, 'bid'), (-1, 'ask')):
+            price, usd = row[column], row[column + '_usd']
+            if not price or not usd or price <= 0 or usd <= 0:
+                continue
+            key = stamp, direction
+            if key not in cells or cells[key]['usd'] < usd:
+                cells[key] = dict(s=stamp, side=direction, price=price, usd=usd)
+    return list(cells.values())
+
+
+def decide(close, local, external, premium=None, funding=None, liquidation=None, micro=None):
     """Require a local setup and two aligned external venues, including signed flow."""
     values = dict(external)
     votes = {name: vote(values.get(name), threshold) for name, threshold in
@@ -121,4 +155,8 @@ def decide(close, local, external, premium=None, funding=None, liquidation=None)
         return result('선물 프리미엄·펀딩 과열')
     if liquidation == -side:
         return result('청산 이후 가격 반응 충돌')
+    if micro and micro.get('large') == -side:
+        return result('검증 대량 체결 방향 충돌')
+    if micro and micro.get('wall') == -side:
+        return result('근접 호가벽 압력 충돌')
     return result('거래소 합의', side)
