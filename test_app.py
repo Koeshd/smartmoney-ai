@@ -350,6 +350,37 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reopened.state(3, stamp, stamp + app.STEP)['signals'][0]['selected'])
         self.assertNotIn('selection', reopened.state(1, stamp, stamp + app.STEP))
 
+    async def test_xgb_burst_waits_for_verified_minutes_and_serves_3m_only(self):
+        engine = self.engine
+        burst = engine.terminal20.burst
+        stamp = END
+        confirmed = stamp + app.STEP
+        observed = confirmed + 16000
+        candle = dict(s=stamp, o=100., h=101., l=99., c=100., v=5.)
+        mark = dict(s=stamp, confirmed=confirmed, side=-1, p=.57, entry=100., threshold=.3)
+        engine.insert(3, stamp, (100, 101, 99, 100, 5), 'ws')
+        with (patch.object(burst, 'read_source', side_effect=[([], {}), ([candle], {})]) as read,
+              patch.object(burst.tracker, 'update', return_value=([mark], {'ready': True, 'n': 650})) as model):
+            await burst.update(observed)
+            self.assertIsNone(burst.last)
+            self.assertIn('수신 대기', burst.state(3, stamp, confirmed)['status'])
+            await burst.update(observed + 1000)
+            model.assert_not_called()
+            await burst.update(observed + 12000)
+            await burst.update(observed + 13000)
+            self.assertEqual(read.call_count, 2)
+            model.assert_called_once()
+        async with TestClient(TestServer(app.make_app(engine, run=False))) as client:
+            async with client.get('/api/state?tf=3') as response:
+                active = (await response.json())['xgb_burst']
+                self.assertEqual(active['signals'], [mark])
+                self.assertTrue(active['ready'])
+            async with client.get(f'/api/chart-history?tf=3&before={confirmed}') as response:
+                self.assertEqual((await response.json())['xgb_burst']['signals'], [mark])
+            async with client.get('/api/state?tf=5') as response:
+                self.assertEqual((await response.json())['xgb_burst']['signals'], [])
+            self.assertEqual(engine.db.execute('SELECT count(*) FROM outbox').fetchone()[0], 0)
+
     def test_reversal_marker_uses_newest_confirmed_candle_and_stays_fixed(self):
         e = self.engine
         terminal = e.terminal20
