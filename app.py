@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import chart_research, external_ensemble, operations, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.3.0-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.3.1-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3494,9 +3494,8 @@ class ExternalConsensus:
                 t = now()
                 close = bucket(t - 16000, 3)
                 stamp = close - STEP
-                if close <= self.start or not (external_ensemble.session_open(close) and external_ensemble.session_open(t)):
-                    reason = '새 확정봉 대기' if close <= self.start else '거래 시간 밖 · KST 09–21시'
-                    self.status = dict(side=0, reason=reason, votes={})
+                if close <= self.start:
+                    self.status = dict(side=0, reason='새 확정봉 대기', votes={})
                 elif 0 <= t - close < 2 * STEP and not any(m['s'] == stamp for m in self.marks[-1:]):
                     if attempted.get('stamp') != stamp:
                         attempted = dict(stamp=stamp, next=0, venues={})
@@ -3518,7 +3517,7 @@ class ExternalConsensus:
             client, name, external_ensemble.SOURCES[name], stamp) for name in names))
         venues.update(zip(names, observed))
         t = now()
-        if bucket(t - 16000, 3) != close or not external_ensemble.session_open(t):
+        if bucket(t - 16000, 3) != close:
             return
         values = {name: result[0] for name, result in venues.items()}
         kraken = venues.get('kraken', ())
@@ -3550,7 +3549,8 @@ class ExternalConsensus:
             recent_walls = []
         micro = external_ensemble.microstructure(blocks, recent_walls,
                                                 bars[-1]['c'] if detail and bars else None)
-        result = external_ensemble.decide(close, detail, values, market['premium'], funding, reaction, micro)
+        result = external_ensemble.decide(close, detail, values, market['premium'], funding, reaction, micro,
+                                          all_hours=True)
         side = result['side']
         local_valid = (detail.get('side') in (-1, 1) and detail.get('oi') is not None
                        and detail.get('cvd') is not None)
@@ -3559,7 +3559,8 @@ class ExternalConsensus:
         comparable = venue_count >= 2 and any(values.get(name) is not None
                                                for name in ('coinbase','binance','kraken_flow'))
         if local_valid and (comparable or t-close>=75000):
-            base = external_ensemble.decide(close, detail, values, market['premium'], funding, reaction)
+            base = external_ensemble.decide(close, detail, values, market['premium'], funding, reaction,
+                                            all_hours=True)
             groups = ['bybit_observed']
             if comparable:
                 groups.append('matched_bybit')
@@ -3578,7 +3579,8 @@ class ExternalConsensus:
                     engine.db.execute("INSERT OR REPLACE INTO meta922(k,v) VALUES('ops_candidates',?)",
                                       (json.dumps(candidates[-1000:]),))
         previous = self.marks[-1] if self.marks else None
-        if side and not (previous and (stamp <= previous['s']
+        live_session = external_ensemble.session_open(close) and external_ensemble.session_open(t)
+        if live_session and side and not (previous and (stamp <= previous['s']
                         or previous['side'] == side and stamp - previous['s'] < 5 * STEP)):
             ref = operations.signal_id('external', stamp, 3, side)
             mark = dict(kind='external', result='aligned', side=side, s=stamp, at=t, id=ref,
@@ -3596,6 +3598,8 @@ class ExternalConsensus:
                         f'\nBybit 검증 수급 확인 · 외부 합의 {aligned}\n신호 ID {ref}')
             self.marks = marks
         self.status = dict(result, s=stamp, sources=sources, micro=micro)
+        if not live_session:
+            self.status.update(side=0, reason='24시간 연구 수집 중 · 외부시장 알림 KST 09–21시')
 
 
 class XGBBurstChart:
@@ -5732,7 +5736,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 </dialog><details id="chartMeta"><summary>차트 데이터 · 판정 상세</summary><small id="chartStudyDetail" class="charthelp" hidden></small><div id="tvProfileStatus44" hidden></div><div id="tvStatus112">차트 로딩 중</div><small id="reversalStatus112" class="charthelp" hidden></small><small id="xgbStatus112" class="charthelp" aria-live="polite" hidden></small><small id="xgbSelectionStatus112" class="charthelp" aria-live="polite" hidden></small><small id="xgbBurstStatus112" class="charthelp" aria-live="polite" hidden></small><small class="charthelp" id="ohlc">십자선 · 핀치 확대 · 과거봉 조회</small><small class="charthelp">🐋 검증된 대량 체결 합계(BTC) · 주체 식별 불가</small></details><a class="tv-credit" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charting by TradingView</a></article></div><aside class="terminal-aside" aria-label="시장 분석"><article><h2>AI 방향 합의</h2><div id="direction42">판정 대기</div></article><article><h2>현물·선물 수급</h2><div id="marketFlow42">관측 대기</div></article><article id="srPanel132"><h2>핵심 지지 · 저항</h2><div id="terminal20Home" class="v20section"></div><details><summary>기존 10봉 도달 통계 · 상세</summary><div id="srBody132">분석 대기</div></details></article><article><details><summary>경제지표 일정 · Macro AI</summary><div id="macroList131"></div><h2 style="margin-top:12px">최근 발표 반응</h2><div id="macroHistory131"></div><small id="macroSource131"></small></details></article><article><div class="titlebar"><h2>최근 전략 후보</h2><button class="linkbtn" data-go="signals">전체 보기 ›</button></div><div id="latestSignal"></div></article><article><div class="titlebar"><h2>실시간 상태</h2><span id="modebadge" class="pill">—</span></div><div id="summary" class="summary" style="margin-top:12px"></div><div id="homeReady"></div><div id="compHome" class="statusline"></div><div id="marketHome930" class="statusline"></div><button class="linkbtn" data-go="scan">상세 진단 ›</button></article></aside></section>
 <section id="page-signals" class="page" hidden><article class="signal-focus"><h2>현재 AI 진입 판정</h2><div id="signalPipeline42"></div><div id="finalSignals42">판정 대기</div></article><article class="signal-horizon"><h2>15·60분 방향 연구</h2><div id="horizonResearch42">자료 수신 중</div></article><details class="signal-log"><summary>연구 후보와 종료 기록</summary><small>KST 봉 마감 기준</small><div class="compsel" style="margin:10px 0"><select id="signalSource1211" aria-label="신호 엔진"><option value="all">모든 연구 엔진</option><option value="multi">다중 SMC 연구</option><option value="full">전체 수급 연구</option><option value="aux">보조 연구</option><option value="strict">엄격 SMC 연구</option><option value="v10">V10 독립 검증</option><option value="v11">V11 독립 검증</option></select></div><div class="filters" id="filters"><button data-filter="all" aria-pressed="true">전체</button><button data-filter="open">진행</button><button data-filter="waiting">대기</button><button data-filter="closed">종료</button></div><small id="signalCount1211"></small><div id="signalList"></div></details><article class="signal-paper"><h2>엄격 SMC 모의 포지션</h2><div id="position"></div><details><summary>엄격 SMC 거래 이력</summary><div class="scroll"><table><thead><tr><th>시각</th><th>방향</th><th>AI TP</th><th>상태</th><th>순수익</th></tr></thead><tbody id="trades"></tbody></table></div></details></article></section>
 <section id="page-scan" class="page" hidden><div class="titlebar"><h2>연구 성과</h2><span class="tag">최근 30일</span></div>
-<article id="operationsBoard"><h2>통합 성과 · KST 09–21시</h2>
+<article id="operationsBoard"><h2>통합 성과 · 24시간</h2>
 <small>최근 7일 · 관측 뒤 첫 완전한 1분봉 시가 · 15분간 ±0.30% · 수수료 0</small>
 <div id="opsBoard">자료 수신 대기</div></article>
 <article><h2>데이터 복구 상태</h2><div id="opsRecovery">자료 수신 대기</div></article>
@@ -5853,7 +5857,7 @@ function xgbBurstLabel112(side){return side===1?'⚡ LONG':'⚡ SHORT'}
 function xgbBurstColor112(side){return side===1?'#b7f67f':'#ff8ac4'}
 const indicatorCatalog=[
  ['externalHeatmap','호가 유동성 히트맵','flow','3분 · 관측된 매수·매도 호가벽'],
- ['externalStudy','외부시장 종합 LONG/SHORT','signal','3분 · 현물·선물 교차 확인 · KST 09–21시'],
+ ['externalStudy','외부시장 종합 LONG/SHORT','signal','3분 · 24시간 연구 수집 · 알림 KST 09–21시'],
  ['confluenceStudy','VWAP·수급 종합 LONG/SHORT','signal','3분 · VWAP, OI·CVD, 추세·횡보 합의'],
  ['breakoutStudy','돌파 안착·실패','signal','3분 · 첫 리테스트와 돌파 실패 표시'],
  ['absorptionStudy','청산 후 흡수','flow','3분 · 청산 집중 후 가격 회복'],

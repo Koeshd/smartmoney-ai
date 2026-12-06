@@ -3,7 +3,6 @@
 from collections import Counter, defaultdict
 from statistics import fmean
 
-from external_ensemble import session_open
 
 MINUTE = 60_000
 WEEK = 7 * 24 * 60 * MINUTE
@@ -68,8 +67,6 @@ def summary(results):
 def report(candidates, prices, end):
     groups, trace = defaultdict(list), []
     for candidate in sorted(candidates, key=lambda item: item['at']):
-        if not session_open(candidate['at']):
-            continue
         result = evaluate(candidate, prices, end)
         for group in candidate['groups']:
             groups[group, candidate['side']].append(result)

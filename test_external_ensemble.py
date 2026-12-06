@@ -43,6 +43,8 @@ class ExternalConsensusTests(unittest.TestCase):
         self.assertEqual(decide(HOUR, local, dict(data, kraken=-.08))['side'], 0)
         self.assertEqual(decide(HOUR, local, {'okx': .08, 'kraken': .12})['side'], 0)
         self.assertEqual(decide(12 * HOUR, local, data)['side'], 0)
+        self.assertEqual(decide(12 * HOUR, local, data, all_hours=True)['side'], 1)
+        self.assertEqual(decide(12 * HOUR, local, data, funding=.001, all_hours=True)['side'], 0)
         self.assertEqual(decide(HOUR, dict(local, oi=None), data)['side'], 0)
         short = {'side': -1, 'oi': .01, 'cvd': -5}
         self.assertEqual(decide(HOUR, short, {'binance': -10, 'kraken': -.08})['side'], -1)

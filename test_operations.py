@@ -20,14 +20,14 @@ class OperationTests(unittest.TestCase):
         del prices[4*minute]
         self.assertEqual(operations.evaluate(record, prices, 17*minute)['status'],'gap')
 
-    def test_rollup_counts_outcomes_and_excludes_signals_outside_kst_session(self):
+    def test_rollup_includes_signals_day_and_night(self):
         minute = operations.MINUTE
         inside = dict(at=minute, side=-1, groups=['matched_bybit','matched_external'], id='inside')
         outside = dict(at=12*60*minute, side=1, groups=['matched_bybit'], id='outside')
-        board, trace = operations.report([inside,outside],{},100*minute)
-        self.assertEqual(len(board), 2)
+        board, trace = operations.report([inside,outside],{},800*minute)
+        self.assertEqual(len(board), 3)
         self.assertTrue(all(row['unverified']==1 and row['evaluated']==0 for row in board))
-        self.assertEqual([row['id'] for row in trace], ['inside'])
+        self.assertEqual([row['id'] for row in trace], ['outside','inside'])
 
     def test_repair_window_starts_at_the_first_missing_candle(self):
         db = sqlite3.connect(':memory:')

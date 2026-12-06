@@ -126,7 +126,7 @@ def heat_cells(walls):
     return list(cells.values())
 
 
-def decide(close, local, external, premium=None, funding=None, liquidation=None, micro=None):
+def decide(close, local, external, premium=None, funding=None, liquidation=None, micro=None, *, all_hours=False):
     """Require a local setup and two aligned external venues, including signed flow."""
     values = dict(external)
     votes = {name: vote(values.get(name), threshold) for name, threshold in
@@ -139,7 +139,7 @@ def decide(close, local, external, premium=None, funding=None, liquidation=None,
     def result(reason, direction=0):
         return dict(side=direction, reason=reason, votes=votes)
 
-    if not session_open(close):
+    if not all_hours and not session_open(close):
         return result('거래 시간 밖 · KST 09–21시')
     if local.get('oi') is None or local.get('cvd') is None:
         return result('Bybit 검증 OI·CVD 자료 대기')
