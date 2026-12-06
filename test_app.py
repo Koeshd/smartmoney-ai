@@ -103,7 +103,7 @@ class MarketFlowTests(unittest.TestCase):
         self.assertEqual(app.consensus42(models,frame,market)['side'],1)
         self.assertEqual(app.consensus42(dict(models,flow=.35),frame,market)['side'],1)
         self.assertEqual(app.consensus42(dict(models,flow=.35,combined=.35),frame,market)['side'],0)
-        self.assertEqual(app.consensus42({'price': .6,'combined': .7},frame,market)['side'],0)
+        self.assertEqual(app.consensus42({'combined': .7},frame,market)['side'],0)
         for bad_frame in (dict(frame, spot_delta=-12), dict(frame, futures_delta=None),
                           dict(frame, price=-.1)):
             self.assertEqual(app.consensus42(models,bad_frame,market)['side'],0)
@@ -113,6 +113,25 @@ class MarketFlowTests(unittest.TestCase):
         self.assertEqual(app.consensus42(
             {'price': .40, 'structure': .45}, {'futures_delta': -12}, {'premium': 0}
         )['side'],-1)
+
+    def test_relaxed_consensus_accepts_one_verified_vote_with_both_trade_feeds(self):
+        for side,probability in ((1,.53),(-1,.47)):
+            with self.subTest(side=side):
+                frame={'futures_delta':side*3,'spot_delta':side*3}
+                decision=app.consensus42({'structure':probability},frame,{})
+                self.assertEqual((decision['side'],decision['agreement']),(side,'relaxed'))
+                for change in ({'spot_delta':None},{'spot_delta':-side*5},{'futures_delta':side*2.99}):
+                    blocked=app.consensus42({'structure':probability},dict(frame,**change),{})
+                    self.assertEqual(blocked['side'],0)
+                opposition=app.consensus42({'structure':probability,'flow':1-probability},frame,{})
+                self.assertEqual(opposition['side'],0)
+                veto=app.consensus42({'structure':probability,'combined':1-probability},frame,{})
+                self.assertEqual(veto['side'],0)
+        weak_frame={'futures_delta':4,'spot_delta':4}
+        lowered_flow=app.consensus42({'price':.62,'structure':.59},weak_frame,{})
+        self.assertEqual((lowered_flow['side'],lowered_flow['agreement']),(1,'relaxed'))
+        self.assertEqual(app.consensus42({'price':.529},weak_frame,{})['side'],0)
+        self.assertEqual(app.consensus42({'price':.53},weak_frame,{'premium':.15})['side'],0)
 
     def test_spot_flow_uses_taker_side_and_rejects_missing_trade_ids(self):
         flow = app.CoinbaseFlow()
@@ -291,6 +310,24 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(decision['models']['price'])
         self.assertEqual(decision['models']['structure'], 1)
         self.assertEqual(decision['side'], 0)
+
+    def test_relaxed_consensus_uses_only_its_own_timeframe_model_and_trade_feeds(self):
+        e=self.engine
+        terminal=e.terminal20
+        e.connected=e.ack=True
+        e.last=END
+        terminal.snapshot['models']={
+            f'{tf}:5:price':dict(ready=True,n=150,w=[bias]+[0.]*len(app.V20_EXPERTS['price']))
+            for tf,bias in ((1,.16),(3,-.16),(5,-.16))
+        }
+        market={'frames':[{'minutes':1,'futures_delta':4,'spot_delta':4},
+                          {'minutes':3,'futures_delta':-4,'spot_delta':-4},
+                          {'minutes':5,'futures_delta':-4,'spot_delta':None}]}
+        with patch.object(terminal,'features',return_value=(END,[0.]*10,'range',1.)):
+            decisions=[terminal.direction_consensus42(tf,END,market) for tf in (1,3,5)]
+        self.assertEqual([(r['side'],r['agreement']) for r in decisions],
+                         [(1,'relaxed'),(-1,'relaxed'),(0,None)])
+        self.assertIn('Coinbase 현물 체결 압력 확인 대기',decisions[2]['reasons'])
 
     def test_chart_profile_only_displays_verified_quote_volume_in_its_window(self):
         terminal = self.engine.terminal20

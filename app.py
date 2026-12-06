@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.1.9-LIVE-FIRST'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.10-FLEX-CONSENSUS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -177,14 +177,27 @@ def horizon_confirmation42(votes,frames):
 
 
 def consensus42(probabilities, frame, market):
-    models = {}
-    for name in ('price','structure','flow','combined'):
-        p = probabilities.get(name)
-        models[name] = None if p is None else 1 if p>=.55 else -1 if p<=.45 else 0
-    votes = [models[name] for name in ('price','structure','flow') if models[name] in (-1,1)]
-    side = 1 if votes.count(1)>=2 else -1 if votes.count(-1)>=2 else 0
-    futures = direction_vote(frame.get('futures_delta'), 5)
-    spot = direction_vote(frame.get('spot_delta'), 5)
+    experts=('price','structure','flow')
+    def model_votes(high,low):
+        values=((name,probabilities.get(name)) for name in (*experts,'combined'))
+        return {name:None if p is None else 1 if p>=high else -1 if p<=low else 0 for name,p in values}
+
+    models=model_votes(.55,.45)
+    votes=[models[name] for name in experts]
+    side=1 if votes.count(1)>=2 else -1 if votes.count(-1)>=2 else 0
+    futures=direction_vote(frame.get('futures_delta'),5)
+    spot=direction_vote(frame.get('spot_delta'),5)
+    relaxed=False
+    if not side or futures!=side:
+        flexible=model_votes(.53,.47)
+        aligned={flexible[name] for name in experts if flexible[name] in (-1,1)}
+        flexible_side=next(iter(aligned)) if len(aligned)==1 else 0
+        flexible_futures=direction_vote(frame.get('futures_delta'),3)
+        flexible_spot=direction_vote(frame.get('spot_delta'),3)
+        # 같은 시간봉에서 검증 AI 한 개와 두 시장의 체결이 확인되면 완화 경로를 사용한다.
+        if not side or flexible_side==flexible_futures==flexible_spot==side:
+            models,side,futures,spot=flexible,flexible_side,flexible_futures,flexible_spot
+            relaxed=True
     oi = frame.get('oi')
     interest = direction_vote(frame.get('price'), .04) if oi is not None and oi >= .05 else None
     liquidation = market.get('liquidation', {})
@@ -194,7 +207,8 @@ def consensus42(probabilities, frame, market):
     inputs = dict(futures=futures,spot=spot,interest=interest,liquidation=reaction,premium=premium)
     reasons = []
     if not side:
-        reasons.append('검증 모델 두 개 이상 방향 합의 필요')
+        conflict=1 in models.values() and -1 in models.values()
+        reasons.append('검증 AI 방향 충돌' if conflict else '검증 AI 방향 확인 대기')
     else:
         if models['combined'] == -side:
             reasons.append('종합 모델 역방향')
@@ -202,9 +216,12 @@ def consensus42(probabilities, frame, market):
             reasons.append('Bybit 체결 압력 확인 대기')
         if -side in (spot,interest,reaction):
             reasons.append('현물·미결제약정·청산 반응 중 역방향 관측')
+        elif relaxed and spot!=side:
+            reasons.append('Coinbase 현물 체결 압력 확인 대기')
         if premium == side:
             reasons.append('선물 프리미엄 과열')
-    return dict(side=side if not reasons else 0,models=models,market=inputs,reasons=reasons)
+    agreement=('relaxed' if relaxed else 'standard') if not reasons else None
+    return dict(side=side if agreement else 0,agreement=agreement,models=models,market=inputs,reasons=reasons)
 
 
 def quick_direction42(market,connected):
@@ -4937,7 +4954,7 @@ function renderMarketFlow42(z){
 function renderDirection42(views){
  const labels={price:'가격 AI',structure:'구조 AI',flow:'수급 AI',combined:'종합 AI',futures:'선물 체결',spot:'현물 체결',interest:'OI·가격',liquidation:'청산 반응',premium:'프리미엄'};
  const direction=v=>v===1?'LONG':v===-1?'SHORT':v===0?'중립':'자료 부족';
- $('direction42').innerHTML=Object.entries(views||{}).map(([tf,v])=>'<details'+(tf==='3'?' open':'')+'><summary><b>'+esc(tf)+'분 · '+(v.side?direction(v.side):'대기')+'</b></summary><small>'+Object.entries({...v.models,...v.market}).map(([k,n])=>esc(labels[k]||k)+' '+direction(n)).join(' · ')+'</small>'+Object.entries(v.diagnostics||{}).map(([name,d])=>kv(labels[name]||name,d.reason+' · '+(d.source==='live'?'실시간':d.source==='history'?'과거':'학습')+' '+d.n+'건 · 연구 '+direction(d.research))).join('')+(v.reasons.length?'<p>'+v.reasons.map(esc).join(' · ')+'</p>':'')+'</details>').join('');
+ $('direction42').innerHTML=Object.entries(views||{}).map(([tf,v])=>'<details'+(tf==='3'?' open':'')+'><summary><b>'+esc(tf)+'분 · '+(v.side?direction(v.side)+(v.agreement==='relaxed'?' · 완화 합의':''):'대기')+'</b></summary><small>'+Object.entries({...v.models,...v.market}).map(([k,n])=>esc(labels[k]||k)+' '+direction(n)).join(' · ')+'</small>'+Object.entries(v.diagnostics||{}).map(([name,d])=>kv(labels[name]||name,d.reason+' · '+(d.source==='live'?'실시간':d.source==='history'?'과거':'학습')+' '+d.n+'건 · 연구 '+direction(d.research))).join('')+(v.reasons.length?'<p>'+v.reasons.map(esc).join(' · ')+'</p>':'')+'</details>').join('');
 }
 function renderFinalSignals42(s){
  const rows=Object.entries(s.final_signals42||{}).map(([tf,p])=>{
