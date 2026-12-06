@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.0.9-HORIZON-RESEARCH'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.0-FINAL-SIGNAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -2568,7 +2568,8 @@ CREATE TABLE IF NOT EXISTS quality1300(s INTEGER PRIMARY KEY,ok INTEGER,total IN
             evidence=self.evidence(r,m);evidence['consensus42']=decision;qualified=bool(q['ready'] and (r['tier']!='flow' or q['coverage'].get(str(tf),0)==4) and f['local_ready'] and all(f['duel'][k]['promoted'] for k in ('early','mid','tp')) and all(f['chosen'][k]=='challenger' for k in ('early','mid','tp')) and f['p']['tp'] is not None and f['p']['tp']>=.55)
             start=bucket(t,tf)+tf*60000
             self.db.execute('INSERT OR IGNORE INTO fusion1300(s,tf,side,strategy,tier,regime,created,start,lim,tp,sl,features,forecast,qualified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(s,tf,r['side'],r['strategy'],r['tier'],m['regime'],t,start,r['lim'],r['tp'],r['sl'],json.dumps(evidence),json.dumps(f,allow_nan=False),int(qualified)))
-            if self.e.telegram and (qualified or os.getenv('TELEGRAM_FUSION13_RESEARCH','0')=='1'):
+            current = final_signals42(self.db,t,{str(tf):decision},q['ready'])[str(tf)] if qualified else {}
+            if self.e.telegram and current.get('created')==t and current.get('strategy')==r['strategy']:
                 fmt=lambda v:'표본 부족' if v is None else f'{v:.1%}'
                 self.e.queue(f'V13 통합 AI | {"검증 후보" if qualified else "연구 후보"} | {"LONG" if r["side"]==1 else "SHORT"}\nBTCUSDT · {tf}분 · {STRATEGIES915.get(r["strategy"],r["strategy"])}\n{alert_time(s,tf)}\n\n'+alert_prices(r['lim'],r['tp'],r['sl'])+f'\n초반 방향 {fmt(f["p"]["early"])} · 중반 {fmt(f["p"]["mid"])}\nTP 도달 {fmt(f["p"]["tp"])} (모의체결 조건부)\n예상 순수익 {fmt(f["net"])} · 손실 시 평균 {fmt(f["loss"])}\n검증 체결 {f["net_n"]}건 · 모의 연구 · 자동 주문 없음')
         self.db.commit();self.error=''
@@ -3970,7 +3971,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
     def note(self,reason):
         self.reason=reason;self.db.execute('INSERT INTO diagnostic VALUES(?,1) ON CONFLICT(reason) DO UPDATE SET n=n+1',(reason,))
     def queue(self,msg):
-        if self.telegram:
+        if self.telegram and msg.startswith('V13 통합 AI | 검증 후보 | '):
             # Warning only; never suppress the legacy research signal or change its evaluation.
             if hasattr(self,'macro131') and ('신규 신호' in msg or '통합 AI' in msg):
                 try:risk=self.macro131.risk(now())
@@ -4700,7 +4701,7 @@ async def notify(e):
     async with ClientSession(timeout=ClientTimeout(total=12)) as sess:
         while True:
             t=now();e.db.execute("UPDATE outbox SET status='expired' WHERE status='pending' AND at<?",(t-300000,));e.db.commit()
-            r=e.db.execute("SELECT * FROM outbox WHERE status='pending' AND next<=? ORDER BY id LIMIT 1",(t,)).fetchone()
+            r=e.db.execute("SELECT * FROM outbox WHERE status='pending' AND next<=? AND (msg LIKE 'V13 통합 AI | 검증 후보 | %' OR msg=?) ORDER BY id LIMIT 1",(t,TELEGRAM_COPY_TEST)).fetchone()
             if r:
                 ok=False;wait=15
                 try:
@@ -5042,6 +5043,19 @@ def make_app(e,password='',run=True):
                         start = stamp - 7 * 86400000
                         report = compare_accuracy42(db,start,stamp)
                         report['model_audit'] = model_audit42(db,start,stamp)
+                        split = start + 4*86400000
+                        report['audit_windows'] = [
+                            ('이전 4일',model_audit42(db,start,split)),
+                            ('이후 3일',model_audit42(db,split,stamp)),
+                        ]
+                        report['trace'] = db.execute("""
+                            SELECT s.created,s.tf,s.side,s.strategy,t.status,t.reason,t.lim,t.tp,t.sl,t.net,
+                                   json_extract(s.context,'$.horizon_research42.reason') AS horizon_reason,
+                                   json_extract(s.context,'$.horizon_research42.side') AS horizon_side
+                            FROM signal1100 s JOIN trade1100 t USING(s,tf,strategy,side)
+                            WHERE t.policy='reference' AND s.created>=? AND s.created<?
+                            ORDER BY s.created DESC LIMIT 50
+                        """,(start,stamp)).fetchall()
                         return report
                     finally:
                         db.close()
@@ -5069,6 +5083,19 @@ def make_app(e,password='',run=True):
             for name, m in result['정책별'].items()
         )
         audit = result['model_audit']
+        trace_rows = ''.join('<tr>'+''.join(
+            '<td>'+html.escape(str(value))+'</td>' for value in (
+                datetime.datetime.fromtimestamp(r['created']/1000,datetime.timezone(datetime.timedelta(hours=9))).strftime('%m/%d %H:%M'),
+                r['tf'], 'LONG' if r['side']==1 else 'SHORT', STRATEGIES915.get(r['strategy'],r['strategy']),
+                r['horizon_reason'] or '기록 대기', labels.get(r['reason'],r['reason'] or r['status']),
+                *('—' if r[key] is None else f"{r[key]:,.2f}" for key in ('lim','tp','sl')), ratio(r['net'])
+            ))+'</tr>' for r in result['trace'])
+        windows = ''.join(
+            '<tr><td>'+name+'</td><td>'+label+'</td><td>'+str(m['candidates'])+'</td><td>'+str(m['verified'])
+            +'</td><td>'+ratio(m['tp'])+'</td><td>'+ratio(m['net'])+'</td></tr>'
+            for name,window in result['audit_windows']
+            for label,m in window['regimes']['전체'].items() if label in ('전체 기록','최종 합의','15·60분 수급 확인')
+        )
         regime_names = {'up':'상승','down':'하락','range':'횡보','volatile':'급변','transition':'전환'}
         tables = []
         for regime, group in audit['regimes'].items():
@@ -5101,7 +5128,13 @@ def make_app(e,password='',run=True):
             f"<h2>AI 사전 판단 비교</h2><p>최근 7일 저장 {audit['recorded']}건 · "
             "1·3·5분 기준 거래 · 시간봉과 방향별로 5분당 첫 후보 · 검증 30건 미만 성과 표시 보류</p>"
             "<p>각 모델이 같은 방향을 낸 기존 진입가·TP·SL 후보의 비용 검증 결과입니다.</p>"
-            + ''.join(tables) + "</html>"
+            + ''.join(tables) +
+            "<h2>시간순 독립 비교</h2><p>각 구간 종료 전에 확정된 거래만 집계합니다.</p>"
+            "<section><table><thead><tr><th>평가 구간</th><th>정책</th><th>후보</th><th>검증</th>"
+            f"<th>TP 도달률</th><th>평균 순수익률</th></tr></thead><tbody>{windows}</tbody></table></section>"
+            "<h2>최근 후보 추적</h2><section><table><thead><tr><th>등록 KST</th><th>분봉</th><th>방향</th>"
+            "<th>전략</th><th>15·60분 판정</th><th>체결 결과</th><th>지정가</th><th>TP</th><th>SL</th><th>순수익률</th>"
+            f"</tr></thead><tbody>{trace_rows}</tbody></table></section></html>"
         ))
 
     async def health(req):return web.json_response(dict(server='ok',version=VERSION))
