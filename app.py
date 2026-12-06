@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
-VERSION='V40.3.0-CHART-PRO'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V41.0.0'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 
@@ -1075,14 +1075,31 @@ def space10(path):
     total=sum(p.stat().st_size for p in Path(path).parent.glob(Path(path).name+'*') if p.is_file())
     return total<100*1024**2 and shutil.disk_usage(Path(path).parent).free>64*1024**2
 
+def parse_rest_candles(payload, step, start, end):
+    if not isinstance(payload, dict) or payload.get('retCode') != 0:
+        raise ValueError('Bybit REST 응답 실패')
+    result = payload.get('result')
+    if (not isinstance(result, dict) or result.get('category') != 'linear'
+            or result.get('symbol') != SYMBOL or not isinstance(result.get('list'), list)):
+        raise ValueError('Bybit REST 응답 형식 불일치')
+    candles = {}
+    for row in result['list']:
+        if not isinstance(row, list) or len(row) < 6:
+            raise ValueError('Bybit REST 봉 형식 불일치')
+        try:
+            stamp = int(str(row[0]))
+            values = tuple(map(float, row[1:6]))
+        except (TypeError, ValueError, OverflowError) as ex:
+            raise ValueError('Bybit REST 봉 값 오류') from ex
+        if stamp % step or not start <= stamp < end or stamp in candles or not valid(*values):
+            raise ValueError('Bybit REST 봉 범위 또는 값 오류')
+        candles[stamp] = values
+    return candles
+
+
 def restrows10(payload,start,end):
-    if payload.get('retCode')!=0 or payload.get('result',{}).get('category')!='linear' or payload['result'].get('symbol')!=SYMBOL:raise ValueError('Bybit REST schema')
-    out={}
-    for a in payload['result']['list']:
-        s=int(a[0]);z=tuple(map(float,a[1:6]))
-        if s%MIN10 or not start<=s<end or not valid(*z) or s in out:raise ValueError('invalid historical kline')
-        out[s]=(s,*z,None,None,None,None,None,'rest10')
-    return list(out.values())
+    return [(stamp,*values,None,None,None,None,None,'rest10')
+            for stamp,values in parse_rest_candles(payload,MIN10,start,end).items()]
 
 def archive_day10(day,opener=urllib.request.urlopen):
     # Official public trade archive only; do not invent empty bars or infer book snapshots.
@@ -4024,15 +4041,21 @@ async def recover(e):
             for tf in (3,1,5,15,60,240):
                 if now()<e.rest_due.get(tf,0):continue
                 try:
-                    t=now();step=tf*60000;last=bucket(t-20000,tf)-step
-                    if tf==3:last=min(last,bucket(t)-2*STEP)
-                    async with sess.get(REST,params=dict(category='linear',symbol=SYMBOL,interval=str(tf),end=last+step-1,limit=350)) as resp:
-                        resp.raise_for_status();p=await resp.json()
-                    if p['retCode']!=0 or p['result']['symbol']!=SYMBOL or p['result']['category']!='linear':raise ValueError('REST 응답 불일치')
-                    for r in p['result']['list']:
-                        a=int(r[0]);v=tuple(map(float,r[1:6]))
-                        if a%step==0 and a<=last and valid(*v):e.insert(tf,a,v)
-                    e.db.commit();e.rest_errors.pop(tf,None);e.rest_due[tf]=now()+120000
+                    step = tf * 60000
+                    end = bucket(now() - 20000, tf)
+                    limit = 350
+                    async with sess.get(REST, params=dict(category='linear', symbol=SYMBOL,
+                            interval=str(tf), end=end-1, limit=limit)) as resp:
+                        resp.raise_for_status()
+                        payload = await resp.json()
+                    rows = parse_rest_candles(payload, step, end-limit*step, end)
+                    if not rows:
+                        raise ValueError('Bybit REST 확정봉 없음')
+                    with e.db:
+                        for stamp, values in rows.items():
+                            e.insert(tf, stamp, values)
+                    e.rest_errors.pop(tf, None)
+                    e.rest_due[tf] = now() + 120000
                 except asyncio.CancelledError:raise
                 except Exception as ex:
                     status=getattr(ex,'status',0);e.rest_errors[tf]=f'{type(ex).__name__} · HTTP {status or "응답 오류"}';e.rest_due[tf]=now()+(3600000 if status==403 else 120000)
