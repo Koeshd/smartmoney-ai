@@ -161,6 +161,34 @@ class TrendFollowingTests(unittest.TestCase):
                 self.assertNotIn('trend_follow', {plan['strategy'] for plan in plans})
 
 
+class DirectionModelValidationTests(unittest.TestCase):
+    def test_two_balanced_walk_forward_folds_can_pass_on_one_utc_date(self):
+        start = 3 * app.DAY10
+        data = [(start + i * 300000, start + (i + 1) * 300000,
+                 [1.0 if i % 2 else -1.0], i % 2) for i in range(100)]
+        with patch.object(app, 'v20_fit', return_value=[0.0, 6.0]):
+            model = app.v20_train(data, (0,))
+            self.assertTrue(model['ready'])
+            self.assertEqual(model['days'], 1)
+            self.assertEqual(len(model['folds']), 2)
+            self.assertFalse(app.v20_train(data[:-1], (0,))['ready'])
+            delayed = [(origin, data[77][0], features, label) for origin, _, features, label in data[:55]]
+            self.assertFalse(app.v20_train([*delayed, *data[55:]], (0,))['ready'])
+            for first, stop in ((55, 77), (77, 100)):
+                with self.subTest(holdout=(first, stop)):
+                    one_sided = [*data[:first],
+                                 *((origin, end, [1.0], 1) for origin, end, _, _ in data[first:stop]),
+                                 *data[stop:]]
+                    self.assertFalse(app.v20_train(one_sided, (0,))['ready'])
+
+    def test_live_direction_verification_uses_samples_score_and_drift(self):
+        evidence = dict(n=100, days=1, brier=.20, base=.23, drift=False)
+        self.assertTrue(app.v201_live_pass(evidence))
+        for failure in (dict(n=99), dict(brier=.23), dict(drift=True)):
+            with self.subTest(failure=failure):
+                self.assertFalse(app.v201_live_pass(dict(evidence, **failure)))
+
+
 class FakeSession:
     def __init__(self, body):
         self.body = body
@@ -191,6 +219,78 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.engine = app.Engine(self.db_path)
         for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db):
             self.addCleanup(db.close)
+
+    def test_live_models_train_on_causal_disjoint_forecasts(self):
+        db = self.engine.db
+        asof = END
+        minute = 60000
+
+        def add(minutes_before, features, y, created_offset=-18000, available=None):
+            start = asof - minutes_before * minute
+            created = start + created_offset
+            label_at = start + 5 * minute + 45000 if available is None else available
+            db.execute('''INSERT INTO forecast2000(tf,s,horizon,created,start,x,y,available)
+                          VALUES (1,?,5,?,?,?,?,?)''',
+                       (start - minute, created, start, json.dumps(features), y, label_at))
+            return created, label_at, features, y
+
+        price = add(20, [.10] * 10, 1)
+        flow = add(10, [-.20] * 14, 0, created_offset=-29000)
+        add(12, [.30] * 14, 1)
+        add(30, [.40] * 10, 1, available=asof - 25 * minute - 1)
+        add(40, [.50] * 10, 1, available=asof)
+        add(50, [.60] * 10, 1, created_offset=0)
+        db.commit()
+
+        def capture(data, indices):
+            return dict(n=len(data), ready=False, examples=list(data))
+
+        with patch.object(app, 'v20_train', side_effect=capture):
+            models = app.v20_live_models(self.db_path, asof)['models']
+        for name in ('price', 'structure', 'combined'):
+            with self.subTest(expert=name):
+                self.assertCountEqual(models[f'1:5:{name}']['examples'], [price, flow])
+                self.assertEqual(models[f'1:5:{name}']['source'], 'live')
+        self.assertEqual(models['1:5:flow']['examples'], [flow])
+
+    def test_ready_live_models_take_precedence_over_history(self):
+        terminal = self.engine.terminal20
+        price = '1:5:price'
+        structure = '1:5:structure'
+        history = {price: dict(ready=True, n=400, source='history'),
+                   structure: dict(ready=True, n=300, source='history')}
+        live = {price: dict(ready=True, n=100, source='live'),
+                structure: dict(ready=False, n=500, source='live')}
+        terminal.use_models({'models': history}, {'at': END, 'models': live})
+        self.assertEqual(terminal.snapshot['models'], {price: live[price], structure: history[structure]})
+
+    def test_live_direction_excludes_drifted_model_without_prior_dashboard_request(self):
+        e = self.engine
+        terminal = e.terminal20
+        t = END + 16000
+        for row in trend_candles():
+            e.insert(1, row['s'], tuple(row[k] for k in ('o', 'h', 'l', 'c', 'v')), 'ws_backup')
+        e.connected = e.ack = True
+        e.last = t
+        terminal.snapshot['models'] = {
+            f'1:5:{name}': dict(ready=True, n=120, w=[2.0] + [0.0] * len(app.V20_EXPERTS[name]))
+            for name in ('price', 'structure')
+        }
+        recorded = json.dumps({'price': .9, 'structure': .1})
+        for i in range(20):
+            start = END - (i + 2) * 300000
+            e.db.execute('''INSERT INTO forecast2000(tf,s,horizon,created,start,p,base,y,available)
+                            VALUES (1,?,5,?,?,?,.5,0,?)''',
+                         (start - 60000, start - 30000, start, recorded, start + 316000))
+
+        self.assertEqual(terminal.cache, {})
+        market = {'frames': [{'minutes': 1, 'futures_delta': 10}], 'premium': 0}
+        decision = terminal.direction_consensus42(1, t, market)
+        self.assertEqual(decision['diagnostics']['price']['research'], 1)
+        self.assertEqual(decision['diagnostics']['price']['reason'], '최근 성능 저하')
+        self.assertIsNone(decision['models']['price'])
+        self.assertEqual(decision['models']['structure'], 1)
+        self.assertEqual(decision['side'], 0)
 
     def test_chart_profile_only_displays_verified_quote_volume_in_its_window(self):
         terminal = self.engine.terminal20
@@ -369,6 +469,48 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(forecast['net'])
         self.assertIsNone(forecast['challenger']['tp'])
         self.assertFalse(forecast['local_ready'])
+
+    async def test_fusion_can_qualify_with_three_six_hour_blocks_in_one_day(self):
+        fusion = self.engine.fusion13
+        candidate = dict(tf=1, tier='price', strategy='trend_follow', side=1)
+
+        def outcomes(count, blocks):
+            per_block = (count + blocks - 1) // blocks
+            rows = []
+            for i in range(count):
+                block, position = divmod(i, per_block)
+                created = 3 * app.DAY10 + block * 6 * 3600000 + position * 300000
+                win = i % 4 != 0
+                rows.append(dict(candidate, created=created, regime='up', early=None, mid=None,
+                                 vnet=.02 if win else -.005, vstatus='TP' if win else 'SL',
+                                 f={'base': {'tp': .5}, 'challenger': {'tp': .9 if win else .1}}))
+            return rows
+
+        history = outcomes(100, 3)
+        self.assertTrue(fusion.duel(history)['tp']['promoted'])
+        self.assertFalse(fusion.duel(history[:-1])['tp']['promoted'])
+        self.assertFalse(fusion.duel(outcomes(100, 2))['tp']['promoted'])
+        local = outcomes(40, 3)
+        result = fusion.forecast(candidate, {'regime': 'up'}, history, local)
+        self.assertEqual(result['net_n'], 40)
+        self.assertEqual(result['days'], 1)
+        self.assertGreater(result['lower'], 0)
+        self.assertGreaterEqual(result['pf'], 1.3)
+        self.assertTrue(result['local_ready'])
+        for condition, ineligible in (('sample count', local[:-1]), ('block count', outcomes(40, 2))):
+            with self.subTest(condition=condition):
+                self.assertFalse(fusion.forecast(candidate, {'regime': 'up'}, history, ineligible)['local_ready'])
+        uneven = [dict(row, vnet=.02, vstatus='TP') if i < 32 else dict(row, vnet=-.03, vstatus='SL')
+                  for i, row in enumerate(outcomes(48, 3))]
+        conservative = fusion.forecast(candidate, {'regime': 'up'}, history, uneven)
+        self.assertGreaterEqual(conservative['pf'], 1.3)
+        self.assertLess(conservative['lower'], 0)
+        self.assertFalse(conservative['local_ready'])
+        low_pf = [dict(row, vnet=.002) if row['vstatus'] == 'TP' else row for row in outcomes(48, 3)]
+        low_factor = fusion.forecast(candidate, {'regime': 'up'}, history, low_pf)
+        self.assertGreater(low_factor['lower'], 0)
+        self.assertLess(low_factor['pf'], 1.3)
+        self.assertFalse(low_factor['local_ready'])
 
     async def test_audit_only_scores_prospective_matching_candidates_available_before_cutoff(self):
         db = self.engine.db

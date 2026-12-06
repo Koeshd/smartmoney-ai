@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.1.8-CHART-PROFILE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.1.9-LIVE-FIRST'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -2507,6 +2507,9 @@ def performance1220(e,t):
 
 
 # V13: prospective shadow competition. No changes to legacy trades/models or orders.
+FUSION_BLOCK_MS=6*3600000
+FUSION_MIN_BLOCKS=3
+
 class Fusion13:
     def __init__(self,e):
         self.e=e;self.db=e.db;self.last=0;self.cache={};self.error='';self.started=now();self.quality_slot=None;self.repair_at=0
@@ -2557,8 +2560,8 @@ CREATE TABLE IF NOT EXISTS quality1300(s INTEGER PRIMARY KEY,ok INTEGER,total IN
             for r in rows:
                 y=self.labels(r,k);b=r['f'].get('base',{}).get(k);c=r['f'].get('challenger',{}).get(k)
                 if y is not None and b is not None and c is not None:a.append((r['created'],(b-y)**2,(c-y)**2))
-            n=len(a);days=len({x[0]//86400000 for x in a});base=avg([x[1] for x in a]);challenger=avg([x[2] for x in a]);recent=a[-max(20,n//3):];recent_b=avg([x[1] for x in recent]);recent_c=avg([x[2] for x in recent]);promoted=bool(n>=100 and days>=5 and challenger+0.005<base and recent_c<=recent_b)
-            out[k]=dict(n=n,days=days,base=base,challenger=challenger,promoted=promoted)
+            n=len(a);days=len({x[0]//86400000 for x in a});blocks=len({x[0]//FUSION_BLOCK_MS for x in a});base=avg([x[1] for x in a]);challenger=avg([x[2] for x in a]);recent=a[-max(20,n//3):];recent_b=avg([x[1] for x in recent]);recent_c=avg([x[2] for x in recent]);promoted=bool(n>=100 and blocks>=FUSION_MIN_BLOCKS and challenger+0.005<base and recent_c<=recent_b)
+            out[k]=dict(n=n,days=days,blocks=blocks,base=base,challenger=challenger,promoted=promoted)
         return out
     def forecast(self,r,m,history,shadows=None):
         pool=[x for x in history if x['tf']==r['tf'] and x['tier']==r['tier']]
@@ -2572,12 +2575,12 @@ CREATE TABLE IF NOT EXISTS quality1300(s INTEGER PRIMARY KEY,ok INTEGER,total IN
             ns[k]=cn if use or trend_follow else bn
             chosen[k]='challenger' if use else 'pending' if trend_follow else 'base'
         # Conservative net estimates use only a single matched, filled cohort.
-        values=[x['vnet'] for x in local if x['vnet'] is not None];n=len(values);days=len({x['created']//86400000 for x in local if x['vnet'] is not None});loss=[v for v in values if v<0];gain=sum(v for v in values if v>0);net=avg(values);daily=defaultdict(list)
+        values=[x['vnet'] for x in local if x['vnet'] is not None];n=len(values);days=len({x['created']//86400000 for x in local if x['vnet'] is not None});loss=[v for v in values if v<0];gain=sum(v for v in values if v>0);net=avg(values);blocks=defaultdict(list)
         for x in local:
-            if x['vnet'] is not None:daily[x['created']//86400000].append(x['vnet'])
-        d=[avg(v) for v in daily.values()];mu=avg(d);lower=mu-2*math.sqrt(sum((v-mu)**2 for v in d)/(len(d)-1)/len(d)) if len(d)>=5 else None
+            if x['vnet'] is not None:blocks[x['created']//FUSION_BLOCK_MS].append(x['vnet'])
+        d=[avg(v) for v in blocks.values()];mu=avg(d);lower=mu-2*math.sqrt(sum((v-mu)**2 for v in d)/(len(d)-1)/len(d)) if len(d)>=FUSION_MIN_BLOCKS else None
         pf=gain/-sum(loss) if loss else None
-        return dict(p=p,n=ns,base=base,challenger=challenger,chosen=chosen,duel=duel,net=net if n>=20 else None,loss=avg(loss) if n>=20 and len(loss)>=5 else None,net_n=n,days=days,pf=pf,lower=lower,win=avg([int(v>0) for v in values]) if n else None,local_ready=bool(n>=40 and days>=5 and lower is not None and lower>0 and pf is not None and pf>=1.3))
+        return dict(p=p,n=ns,base=base,challenger=challenger,chosen=chosen,duel=duel,net=net if n>=20 else None,loss=avg(loss) if n>=20 and len(loss)>=5 else None,net_n=n,days=days,blocks=len(d),pf=pf,lower=lower,win=avg([int(v>0) for v in values]) if n else None,local_ready=bool(n>=40 and lower is not None and lower>0 and pf is not None and pf>=1.3))
     def evidence(self,r,m):
         side=r['side'];tf=r['tf'];ref=m.get('ref');atr=m.get('atr');levels=m.get('above' if side==1 else 'below',[]);other=m.get('below' if side==1 else 'above',[])
         def align(x):return None if x is None else max(0.,min(1.,.5+.5*side*x))
@@ -2911,6 +2914,8 @@ V20_H=(5,15,30,60)
 V20_TF=(1,3,5)
 V20_M=60000
 V20_MIN=30
+V20_TRAIN_CAP=288
+V20_LIVE_REFRESH=5*V20_M
 V201_MIN=12
 V201_BASE_MIN=8
 V20_EXPERTS={'price':(0,1,2,3,4,5),'structure':(0,6,7,8,9),'combined':tuple(range(10)),'flow':tuple(range(14))}
@@ -2940,7 +2945,7 @@ def v20_fit(data,idx):
 
 def v20_train(data,idx):
     # Two chronological holdouts; all training labels end before each test origin.
-    data=sorted(data,key=lambda z:z[0]);n=len(data)
+    data=sorted(data,key=lambda z:z[0])[-V20_TRAIN_CAP:];n=len(data)
     days=len({r[0]//86400000 for r in data});wins=sum(r[3] for r in data)
     prior=(wins+1)/(n+2) if n else None
     # Warm-up estimates are shrunk toward a smoothed historical prior; never qualify.
@@ -2953,8 +2958,8 @@ def v20_train(data,idx):
     if n<100:return early
     scores=[];folds=[];calibration=None;cal_test=None
     for a,b in ((.55,.77),(.77,1.0)):
-        test=data[int(n*a):int(n*b)];train=[r for r in data[:int(n*a)] if r[1]<=test[0][0]]
-        if len(train)<40 or len(test)<20 or len({r[3] for r in train})<2:continue
+        test=data[int(n*a):int(n*b)];train=[r for r in data[:int(n*a)] if r[1]<test[0][0]]
+        if len(train)<40 or len(test)<20 or len({r[3] for r in train})<2 or len({r[3] for r in test})<2:continue
         w=v20_fit(train,idx);base=(sum(r[3] for r in train)+1)/(len(train)+2);pred=[(v20_prob(w,r[2],idx),r[3],base) for r in test]
         if a==.55:
             groups=[[z for z in pred if min(4,int(z[0]*5))==i] for i in range(5)]
@@ -2969,8 +2974,8 @@ def v20_train(data,idx):
     if len(folds)!=2:
         if early['warmup']:early['w']=v20_fit(data,idx)
         return dict(early,reason='시간순 검증 부족',folds=folds)
-    bs=avg([(p-y)**2 for p,y,_ in scores]);base=avg([(b-y)**2 for _,y,b in scores]);days=len({r[0]//86400000 for r in data});ready=days>=5 and bs+.002<base and all(f['brier']<=f['base']+.005 for f in folds)
-    return dict(n=n,days=days,test=len(scores),brier=bs,base=base,folds=folds,calibration=calibration,cal_test=cal_test,ready=ready,w=v20_fit(data,idx),prior=(sum(r[3] for r in data)+1)/(n+2),reason='시간순 비교 통과' if ready else '학습 일수 5일 미만' if days<5 else '기준 모델 우위 미확인',warmup=not ready)
+    bs=avg([(p-y)**2 for p,y,_ in scores]);base=avg([(b-y)**2 for _,y,b in scores]);ready=bs+.002<base and all(f['brier']<=f['base']+.005 for f in folds)
+    return dict(n=n,days=days,test=len(scores),brier=bs,base=base,folds=folds,calibration=calibration,cal_test=cal_test,ready=ready,w=v20_fit(data,idx),prior=prior,reason='시간순 비교 통과' if ready else '기준 모델 우위 미확인',warmup=not ready)
 
 def v201_research(models,tf,h,x,ps,selected):
     if selected and selected in ps:return ps[selected],selected,'historical'
@@ -2983,7 +2988,7 @@ def v201_research(models,tf,h,x,ps,selected):
     return None,None,'waiting'
 
 def v201_live_pass(b):
-    return bool(b.get('n',0)>=100 and b.get('days',0)>=5 and b.get('brier') is not None and b.get('base') is not None and b['brier']+.002<b['base'] and not b.get('drift'))
+    return bool(b.get('n',0)>=100 and b.get('brier') is not None and b.get('base') is not None and b['brier']+.002<b['base'] and not b.get('drift'))
 
 def v201_macro_status(m,t):
     if not m.enabled:return '경제지표 연구 비활성'
@@ -3041,7 +3046,7 @@ def v20_history(path,hist,t):
             for h in hs:
                 if len(future)<h:continue
                 z=future[:h];ret=z[-1]['c']/z[0]['o']-1
-                if ret!=0:cohorts[h].append((origin,origin+h*V20_M,x,int(ret>0)))
+                if ret!=0:cohorts[h].append((origin,origin+h*V20_M+16000,x,int(ret>0)))
                 hi=max(r['h'] for r in z);lo=min(r['l'] for r in z);seen=set()
                 for a in cand:
                     k=(h,a['side'],a['band'])
@@ -3052,22 +3057,35 @@ def v20_history(path,hist,t):
         for h,ds in cohorts.items():
             samples[f'{tf}:{h}']=len(ds)
             for name,idx in V20_EXPERTS.items():
-                if name!='flow':models[f'{tf}:{h}:{name}']=v20_train(ds,idx)
+                if name!='flow':models[f'{tf}:{h}:{name}']=dict(v20_train(ds,idx),source='history')
         sr[str(tf)]={':'.join(map(str,k)):v for k,v in levels.items()}
-    # Flow uses genuine pre-recorded features and finalized independent labels only.
+    return dict(at=t,minutes=len(rows),models=models,sr=sr,samples=samples)
+
+def v20_live_models(path,t):
+    # 예측 당시 저장된 입력과 실제 확정 시각이 있는 결과만 사용한다.
+    models={}
     db=sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
     try:
         for tf in V20_TF:
             for h in V20_H:
-                a=[];last=0
-                for created,start,x,y,available in db.execute('SELECT created,start,x,y,available FROM forecast2000 WHERE tf=? AND horizon=? AND y IN (0,1) AND available<? ORDER BY start DESC LIMIT 6000',(tf,h,t)):
-                    if last and last-start<h*V20_M:continue
+                price=[];flow=[];last_price=last_flow=None;step=h*V20_M
+                rows=db.execute('''SELECT created,start,x,y,available FROM forecast2000
+                    WHERE tf=? AND horizon=? AND y IN (0,1) AND available<?
+                      AND created<start AND available>=start+horizon*60000
+                    ORDER BY start DESC,created LIMIT 6000''',(tf,h,t))
+                for created,start,x,y,available in rows:
                     vals=json.loads(x)
-                    if len(vals)!=14:continue
-                    last=start;a.append((start,start+h*V20_M,vals,y))
-                models[f'{tf}:{h}:flow']=v20_train(a,V20_EXPERTS['flow'])
+                    if len(vals) not in (10,14):continue
+                    row=(created,available,vals,y)
+                    if len(price)<V20_TRAIN_CAP and (last_price is None or last_price-start>=step):
+                        price.append(row);last_price=start
+                    if len(vals)==14 and len(flow)<V20_TRAIN_CAP and (last_flow is None or last_flow-start>=step):
+                        flow.append(row);last_flow=start
+                    if len(price)==len(flow)==V20_TRAIN_CAP:break
+                for name,idx in V20_EXPERTS.items():
+                    models[f'{tf}:{h}:{name}']=dict(v20_train(flow if name=='flow' else price,idx),source='live')
     finally:db.close()
-    return dict(at=t,minutes=len(rows),models=models,sr=sr,samples=samples)
+    return dict(at=t,models=models)
 
 def v20_policy(rows,side,tp_dist,sl_dist,managed,cost):
     if not rows or not v20_contiguous(rows,V20_M):return dict(status='gap',net=None)
@@ -3093,7 +3111,7 @@ def v20_policy(rows,side,tp_dist,sl_dist,managed,cost):
 
 class Terminal20:
     def __init__(self,e,path):
-        self.e=e;self.db=e.db;self.path=Path(path);self.snapshot={};self.error='';self.worker='시작 대기';self.last_repair=0;self.last=0;self.cache={};self.repair_n=0;self.started=now()
+        self.e=e;self.db=e.db;self.path=Path(path);self.snapshot={};self.error='';self.worker='시작 대기';self.last_repair=0;self.last=0;self.cache={};self.score_cache={};self.repair_n=0;self.started=now()
         self.db.executescript('''CREATE TABLE IF NOT EXISTS forecast2000(tf INTEGER,s INTEGER,horizon INTEGER,created INTEGER,start INTEGER,x TEXT,regime TEXT,p TEXT,base REAL,selected TEXT,y INTEGER,available INTEGER,PRIMARY KEY(tf,s,horizon));
 CREATE INDEX IF NOT EXISTS forecast2000_pending ON forecast2000(available,start);
 CREATE INDEX IF NOT EXISTS forecast2000_tf_start ON forecast2000(tf,horizon,start);
@@ -3101,6 +3119,14 @@ CREATE INDEX IF NOT EXISTS forecast2000_tf_avail ON forecast2000(tf,horizon,avai
 CREATE TABLE IF NOT EXISTS profile2000(s INTEGER PRIMARY KEY,bin REAL,profile TEXT,grade TEXT);
 CREATE TABLE IF NOT EXISTS policy2000(tf INTEGER,slot INTEGER,s INTEGER,strategy TEXT,side INTEGER,created INTEGER,start INTEGER,td REAL,sd REAL,cost TEXT,result TEXT,available INTEGER,PRIMARY KEY(tf,slot));
 CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);''');self.db.commit()
+    def use_models(self,history,live):
+        models=dict(history.get('models',{}))
+        for key,model in live.get('models',{}).items():
+            prior=models.get(key)
+            if model['ready'] or prior is None or (not prior['ready'] and model['n']>=prior['n']):
+                models[key]=model
+        self.snapshot=dict(history,models=models,live_at=live.get('at'))
+        self.cache={}
     def record_profile(self,s,grade,seen):
         if not seen or self.e.execution11.disk_mode!='normal':return
         # Source is the same deduplicated, OHLCV-validated trade buffer; use quote-volume by price.
@@ -3142,7 +3168,7 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
         f = self.features(tf,t)
         live = self.e.connected and self.e.ack and 0<=t-self.e.last<30000
         models = self.snapshot.get('models', {})
-        board = self.cache.get('forecast',{}).get(f'{tf}:5',{}).get('board',{})
+        board = self.scoreboard(tf,5,t) if live and f and models else {}
         for name, indices in V20_EXPERTS.items():
             model = models.get(f'{tf}:5:{name}', {})
             reason = model.get('reason') or '모델 학습 대기'
@@ -3165,13 +3191,13 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
                             reason = '실시간 판정 참여'
                         else:
                             reason = '확률 보정 표본 부족'
-            diagnostics[name] = dict(n=model.get('n',0),reason=reason,research=research)
+            diagnostics[name] = dict(n=model.get('n',0),reason=reason,research=research,source=model.get('source'))
         decision = consensus42(probabilities,frame,market)
         decision['diagnostics'] = diagnostics
         return decision
 
     def register(self,t):
-        models=self.snapshot.get('models',{});start=bucket(t,1)+V20_M;previous=self.cache.get('forecast') or (self.metrics(t) if any(m.get('ready') for m in models.values()) else {})
+        models=self.snapshot.get('models',{});start=bucket(t,1)+V20_M
         for tf in V20_TF:
             if not (self.e.connected and self.e.ack and 0<=t-self.e.last<30000):continue
             f=self.features(tf,t)
@@ -3179,7 +3205,7 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
             s,x,reg,atr=f
             for h in V20_H:
                 if self.db.execute("SELECT 1 FROM forecast2000 WHERE tf=? AND horizon=? AND start>? AND p!='{}' LIMIT 1",(tf,h,start-h*V20_M)).fetchone():continue
-                ps={};ready=[];prior=None
+                ps={};ready=[];prior=None;board=None
                 for name,idx in V20_EXPERTS.items():
                     m=models.get(f'{tf}:{h}:{name}',{})
                     if max(idx)>=len(x) or not m.get('w'):continue
@@ -3188,8 +3214,9 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
                         weight=min(.8,m['n']/100);p=m['prior']+(p-m['prior'])*weight;q=None
                     ps[name]=p if q is None else q
                     if name=='combined':prior=m['prior']
-                    drift=previous.get(f'{tf}:{h}',{}).get('board',{}).get(name,{}).get('drift',False)
-                    if m['ready'] and not drift:ready.append((name,m['brier']-m['base']))
+                    if m['ready']:
+                        if board is None:board=self.scoreboard(tf,h,t)
+                        if not board[name]['drift']:ready.append((name,m['brier']-m['base']))
                 # Keep raw expert forecasts for audit; only validated historical model enters selected stream.
                 ready.sort(key=lambda z:z[1]);selected=ready[0][0] if ready else None
                 rp,rm,stage=v201_research(models,tf,h,x,ps,selected)
@@ -3245,20 +3272,28 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
         out.update(poc=poc,vah=allpx[hi],val=allpx[lo],chart_levels=list(chart.values()),
                    levels=[dict(price=p,buy=d[p][0],sell=d[p][1]) for p in sorted(d,key=lambda p:sum(d[p]),reverse=True)[:10]])
         return out
+    def scoreboard(self,tf,h,t):
+        # 방향 판단과 화면에서 같은 사전 예측의 최근 성과를 사용한다.
+        key=(tf,h);cached=self.score_cache.get(key)
+        if cached and 0<=t-cached[0]<30000:return cached[1]
+        rows=self.db.execute('SELECT start,p,base,y,selected FROM forecast2000 WHERE tf=? AND horizon=? AND available<? AND y IN (0,1) ORDER BY start DESC LIMIT 2000',(tf,h,t)).fetchall()
+        z=[(r,json.loads(r['p'])) for r in rows];board={}
+        for name in (*V20_EXPERTS,'selected','research'):
+            scores=[];last=None
+            for r,ps in z:
+                p=ps.get(r['selected'] if name=='selected' else name);b=r['base'];y=r['y']
+                if p is None or b is None:continue
+                if last is not None and last-r['start']<h*V20_M:continue
+                last=r['start'];scores.append((p,y,b,r['start']))
+                if len(scores)==V20_TRAIN_CAP:break
+            n=len(scores);recent=scores[:max(20,n//3)];drift=bool(len(recent)>=20 and avg([(p-y)**2 for p,y,_,_ in recent])>avg([(b-y)**2 for _,y,b,_ in recent])+.01);bins=[[a for a in scores if min(4,int(a[0]*5))==i] for i in range(5)];ece=sum(len(g)*abs(avg([a[0] for a in g])-avg([a[1] for a in g])) for g in bins if g)/n if n else None;board[name]=dict(drift=drift,ece=ece,n=n,days=len({a[3]//86400000 for a in scores}),accuracy=avg([int((p>=.5)==bool(y)) for p,y,_,_ in scores]),brier=avg([(p-y)**2 for p,y,_,_ in scores]),base=avg([(b-y)**2 for _,y,b,_ in scores]))
+        self.score_cache[key]=(t,board)
+        return board
     def metrics(self,t):
         out={};models=self.snapshot.get('models',{})
         for tf in V20_TF:
             for h in V20_H:
-                rows=self.db.execute('SELECT * FROM forecast2000 WHERE tf=? AND horizon=? AND available<? AND y IN (0,1) ORDER BY start DESC LIMIT 2000',(tf,h,t)).fetchall()
-                z=[(r,json.loads(r['p'])) for r in rows];board={}
-                for name in (*V20_EXPERTS,'selected','research'):
-                    scores=[];last=0
-                    for r,ps in z:
-                        p=ps.get(r['selected'] if name=='selected' else name);b=r['base'];y=r['y']
-                        if p is None or b is None:continue
-                        if last and last-r['start']<h*V20_M:continue
-                        last=r['start'];scores.append((p,y,b,r['start']))
-                    n=len(scores);recent=scores[:max(20,n//3)];drift=bool(len(recent)>=20 and avg([(p-y)**2 for p,y,_,_ in recent])>avg([(b-y)**2 for _,y,b,_ in recent])+.01);bins=[[a for a in scores if min(4,int(a[0]*5))==i] for i in range(5)];ece=sum(len(g)*abs(avg([a[0] for a in g])-avg([a[1] for a in g])) for g in bins if g)/n if n else None;board[name]=dict(drift=drift,ece=ece,n=n,days=len({a[3]//86400000 for a in scores}),accuracy=avg([int((p>=.5)==bool(y)) for p,y,_,_ in scores]),brier=avg([(p-y)**2 for p,y,_,_ in scores]),base=avg([(b-y)**2 for _,y,b,_ in scores]))
+                board=self.scoreboard(tf,h,t)
                 latest=self.db.execute("SELECT * FROM forecast2000 WHERE tf=? AND horizon=? AND p!='{}' ORDER BY created DESC LIMIT 1",(tf,h)).fetchone();p=json.loads(latest['p']) if latest else {};sel=latest['selected'] if latest else None
                 fresh=bool(latest and t<latest['start']+h*V20_M and t>=latest['created'])
                 value=p.get('research',p.get(sel)) if fresh else None;rm=p.get('_research_model',sel);stage=p.get('_research_stage','historical' if sel else 'waiting')
@@ -3270,7 +3305,7 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
                 if value is not None:reason='기준 빈도만 표시' if stage=='baseline' else '독립 검증 통과' if verified else m.get('reason','독립 평가 대기') if stage=='warmup' else '실시간 독립 검증 대기'
                 degraded=bool(value is not None and (board.get(rm,{}).get('drift') or board['research']['drift'] or (stage=='historical' and not m.get('ready') and bool(m))))
                 if degraded:reason='최근 성능 저하 또는 재검증 미통과 · 연구 전용';verified=False
-                out[f'{tf}:{h}']=dict(p=value,selected=sel,display_model=rm,stage='verified' if verified else 'degraded' if degraded else stage if value is not None else 'waiting',reason=reason,at=latest['created'] if latest else None,valid_until=latest['start']+h*V20_M if latest else None,regime=latest['regime'] if latest else None,verified=verified,board=board,progress=dict(n=hist.get('n',0),days=hist.get('days',0),min_n=100,min_days=5,early_min=V201_MIN,baseline_min=V201_BASE_MIN),experts={name:{k:v for k,v in models.get(f'{tf}:{h}:{name}',{}).items() if k!='w'} for name in V20_EXPERTS})
+                out[f'{tf}:{h}']=dict(p=value,selected=sel,display_model=rm,stage='verified' if verified else 'degraded' if degraded else stage if value is not None else 'waiting',reason=reason,at=latest['created'] if latest else None,valid_until=latest['start']+h*V20_M if latest else None,regime=latest['regime'] if latest else None,verified=verified,board=board,progress=dict(n=hist.get('n',0),days=hist.get('days',0),min_n=100,source=hist.get('source'),early_min=V201_MIN,baseline_min=V201_BASE_MIN),experts={name:{k:v for k,v in models.get(f'{tf}:{h}:{name}',{}).items() if k!='w'} for name in V20_EXPERTS})
         return out
     def policy_stats(self,t):
         rows=self.db.execute('SELECT result,side,tf,created FROM policy2000 WHERE available<? ORDER BY start DESC LIMIT 1500',(t,)).fetchall();pairs=[];excluded=0;fail=defaultdict(int)
@@ -3295,7 +3330,7 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
         self.settle(t);self.register(t);self.db.commit();self.last=t;self.error=''
     def state(self,t,tf,sr):
         if not self.cache or t-self.cache['at']>=30000:
-            self.cache=dict(at=t,worker=self.worker,error=self.error,trained_at=self.snapshot.get('at'),history_minutes=self.snapshot.get('minutes',0),forecast=self.metrics(t),profile=self.profile(t),policy=self.policy_stats(t),repair=self.repair_n,quality=self.e.fusion13.quality(t),pending=self.db.execute('SELECT count(*) FROM forecast2000 WHERE available IS NULL').fetchone()[0],excluded=dict(self.db.execute('SELECT y,count(*) FROM forecast2000 WHERE y<0 GROUP BY y')))
+            self.cache=dict(at=t,worker=self.worker,error=self.error,trained_at=self.snapshot.get('at'),live_trained_at=self.snapshot.get('live_at'),history_minutes=self.snapshot.get('minutes',0),forecast=self.metrics(t),profile=self.profile(t),policy=self.policy_stats(t),repair=self.repair_n,quality=self.e.fusion13.quality(t),pending=self.db.execute('SELECT count(*) FROM forecast2000 WHERE available IS NULL').fetchone()[0],excluded=dict(self.db.execute('SELECT y,count(*) FROM forecast2000 WHERE y<0 GROUP BY y')))
         out=dict(self.cache);levels=[];stats=self.snapshot.get('sr',{}).get(str(tf),{})
         for z in sr.get('levels',[]):
             q=dict(z);q['horizons']={}
@@ -3311,19 +3346,27 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
         return out
 
 async def terminal20_loop(e):
-    x=e.terminal20;next_train=0;job=None
+    x=e.terminal20;next_history=next_live=0;history={};live={};job=None;source=None
     try:
         while True:
             t=now()
             if job and job.done():
-                try:x.snapshot=job.result();x.worker='시간순 학습 완료';x.cache={}
+                try:
+                    if source=='live':live=job.result();x.worker='실시간 확정 표본 학습 완료'
+                    else:history=job.result();x.worker='과거 확정봉 비교 완료'
+                    x.use_models(history,live)
                 except Exception as ex:x.worker='학습 실패: '+type(ex).__name__
                 job=None
-            if not job and t>=next_train and e.execution11.disk_mode=='normal':
-                x.worker='독립 역사 학습 중';next_train=t+1800000;job=asyncio.create_task(asyncio.to_thread(v20_history,x.path,e.research10.path,t))
             try:x.tick(t)
             except asyncio.CancelledError:raise
             except Exception as ex:e.db.rollback();x.error=type(ex).__name__+': '+str(ex)[:120];x.cache={}
+            if not job and e.execution11.disk_mode=='normal':
+                if t>=next_live:
+                    source='live';next_live=t+V20_LIVE_REFRESH;x.worker='실시간 확정 표본 학습 중'
+                    job=asyncio.create_task(asyncio.to_thread(v20_live_models,x.path,t))
+                elif t>=next_history:
+                    source='history';next_history=t+1800000;x.worker='과거 확정봉 비교 중'
+                    job=asyncio.create_task(asyncio.to_thread(v20_history,x.path,e.research10.path,t))
             await asyncio.sleep(10)
     finally:
         if job:job.cancel()
@@ -4894,7 +4937,7 @@ function renderMarketFlow42(z){
 function renderDirection42(views){
  const labels={price:'가격 AI',structure:'구조 AI',flow:'수급 AI',combined:'종합 AI',futures:'선물 체결',spot:'현물 체결',interest:'OI·가격',liquidation:'청산 반응',premium:'프리미엄'};
  const direction=v=>v===1?'LONG':v===-1?'SHORT':v===0?'중립':'자료 부족';
- $('direction42').innerHTML=Object.entries(views||{}).map(([tf,v])=>'<details'+(tf==='3'?' open':'')+'><summary><b>'+esc(tf)+'분 · '+(v.side?direction(v.side):'대기')+'</b></summary><small>'+Object.entries({...v.models,...v.market}).map(([k,n])=>esc(labels[k]||k)+' '+direction(n)).join(' · ')+'</small>'+Object.entries(v.diagnostics||{}).map(([name,d])=>kv(labels[name]||name,d.reason+' · 학습 '+d.n+'건 · 연구 '+direction(d.research))).join('')+(v.reasons.length?'<p>'+v.reasons.map(esc).join(' · ')+'</p>':'')+'</details>').join('');
+ $('direction42').innerHTML=Object.entries(views||{}).map(([tf,v])=>'<details'+(tf==='3'?' open':'')+'><summary><b>'+esc(tf)+'분 · '+(v.side?direction(v.side):'대기')+'</b></summary><small>'+Object.entries({...v.models,...v.market}).map(([k,n])=>esc(labels[k]||k)+' '+direction(n)).join(' · ')+'</small>'+Object.entries(v.diagnostics||{}).map(([name,d])=>kv(labels[name]||name,d.reason+' · '+(d.source==='live'?'실시간':d.source==='history'?'과거':'학습')+' '+d.n+'건 · 연구 '+direction(d.research))).join('')+(v.reasons.length?'<p>'+v.reasons.map(esc).join(' · ')+'</p>':'')+'</details>').join('');
 }
 function renderFinalSignals42(s){
  const rows=Object.entries(s.final_signals42||{}).map(([tf,p])=>{
@@ -5178,9 +5221,9 @@ let fusionKey13='';
 function render13(s){let z=s.fusion1300||{},q=z.quality||{},tf=$('perfTf1220').value,el=$('fusionCard13'),a=tf==='all'?Object.values(z.latest||{}).sort((x,y)=>y.created-x.created)[0]:z.latest?.[tf],key=[z.at,tf,s.connected].join(':');if(key===fusionKey13)return;fusionKey13=key;let f=a?.forecast||{},p=f.p||{},ns=f.n||{},side=a?.side===1?'LONG':a?.side===-1?'SHORT':'방향 대기',dir=a?.side===1?'상승':a?.side===-1?'하락':'방향',fresh=a&&Date.now()-a.created<Math.max(180000,a.tf*120000)&&Date.now()>=a.created-5000,verified=fresh&&a?.qualified&&q.ready&&s.connected;
 const cell=(l,v,n,cl='')=>'<div><small>'+esc(l)+'</small><b class="'+cl+'">'+(v==null?'—':(100*v).toFixed(1)+'%')+'</b><small>'+esc(n)+'</small></div>';
 let bars=[['가격 구조','structure'],['실제 수급','flow'],['유동성 분석','liquidity'],['상위 시간봉','higher'],['시장 국면','regime']].map(([l,k])=>{let v=a?.features?.[k];return '<div class="fusionbar13"><span>'+l+'</span><div><i style="width:'+ (v==null?0:Math.max(0,Math.min(100,100*v)))+'%"></i></div><b>'+ (v==null?'—':Math.round(v*100)+'%')+'</b></div>'}).join('');
-el.innerHTML='<div class="titlebar"><h2 class="'+(a?.side===1?'pos':a?.side===-1?'neg':'')+'">'+esc(side)+' · 통합 AI</h2><span class="tag">'+(verified?'검증 후보':fresh?'연구 후보':a?'최근 기록':'표본 수집')+'</span></div><div class="perfsub1220">'+(a?esc(a.tf+'분 · '+(s.multi915?.strategies?.[a.strategy]||a.strategy)+' · '+time1211(a.created)+' KST'):'신규 신호부터 독립 사전 예측 기록')+'</div><div class="perfgrid1220 fusiongrid13">'+cell('초반 '+dir+' 확률',p.early,(ns.early||0)+'건')+cell('중반 '+dir+' 확률',p.mid,(ns.mid||0)+'건')+cell('TP 도달 확률',p.tp,(ns.tp||0)+'건')+'</div><div class="fusioncaption13">방향 일치도 · 규칙 점수 (확률 아님)</div>'+bars+'<div class="perfgrid1220 fusiongrid13">'+cell('예상 순수익',f.net,(f.net_n||0)+'건',f.net>0?'pos':f.net<0?'neg':'')+cell('손실 시 평균',f.loss,'비용 반영','neg')+'<div><small>검증 체결 표본</small><b>'+esc(f.net_n||0)+'회</b><small>'+esc(f.days||0)+'일</small></div></div>'+(a?'<div class="fusionplan13">지정가 '+num(a.lim,2)+' · TP '+num(a.tp,2)+' · SL '+num(a.sl,2)+'</div>':'')+'<div class="perfsub1220">1봉·3봉 방향은 사전 예측 이후 첫 전체 봉 시가 기준. TP·손익은 모의체결 조건부. 표본 20건 미만 미표시. 실거래 아님.</div>';
+el.innerHTML='<div class="titlebar"><h2 class="'+(a?.side===1?'pos':a?.side===-1?'neg':'')+'">'+esc(side)+' · 통합 AI</h2><span class="tag">'+(verified?'검증 후보':fresh?'연구 후보':a?'최근 기록':'표본 수집')+'</span></div><div class="perfsub1220">'+(a?esc(a.tf+'분 · '+(s.multi915?.strategies?.[a.strategy]||a.strategy)+' · '+time1211(a.created)+' KST'):'신규 신호부터 독립 사전 예측 기록')+'</div><div class="perfgrid1220 fusiongrid13">'+cell('초반 '+dir+' 확률',p.early,(ns.early||0)+'건')+cell('중반 '+dir+' 확률',p.mid,(ns.mid||0)+'건')+cell('TP 도달 확률',p.tp,(ns.tp||0)+'건')+'</div><div class="fusioncaption13">방향 일치도 · 규칙 점수 (확률 아님)</div>'+bars+'<div class="perfgrid1220 fusiongrid13">'+cell('예상 순수익',f.net,(f.net_n||0)+'건',f.net>0?'pos':f.net<0?'neg':'')+cell('손실 시 평균',f.loss,'비용 반영','neg')+'<div><small>검증 체결 표본</small><b>'+esc(f.net_n||0)+'회</b><small>'+esc(f.blocks==null?(f.days||0)+'일 관측':f.blocks+'개 시간 구간')+'</small></div></div>'+(a?'<div class="fusionplan13">지정가 '+num(a.lim,2)+' · TP '+num(a.tp,2)+' · SL '+num(a.sl,2)+'</div>':'')+'<div class="perfsub1220">1봉·3봉 방향은 사전 예측 이후 첫 전체 봉 시가 기준. TP·손익은 모의체결 조건부. 표본 20건 미만 미표시. 실거래 아님.</div>';
 $('quality13').innerHTML='<div class="titlebar"><h2>데이터 품질</h2><span class="tag '+(q.ready?'pos':'')+'">'+(q.ready?'정상':'검증 대기')+'</span></div><div class="perfgrid1220">'+cell('틱 검증 정상률',q.rate,(q.ok||0)+' / '+(q.total||30)+'봉')+'<div><small>보조 수집</small><b>'+ (q.backup?'연결':'대기')+'</b><small>이중 연결</small></div><div><small>수급 1·3·5분</small><b class="fusioncoverage13">'+[1,3,5].map(h=>q.coverage?.[h]??0).join(' / ')+'</b><small>각 최근 4봉</small></div></div><div class="perfsub1220">'+esc(q.action||'수집 대기')+' · '+esc(Object.entries(q.counts||{}).map(([k,v])=>({ok:'엄격',anchored_open:'시가 앵커',missing:'미수집',ohlc_mismatch:'OHLC 불일치',volume_mismatch:'거래량 불일치',session_partial:'연결 공백',overflow:'한도 초과'})[k]||k).map((v,i)=>v+' '+Object.values(q.counts||{})[i]).join(' · '))+'</div>';
-let duel=f.duel||{};$('duel13').innerHTML='<div class="perfsub1220">사전 예측 '+(z.counts?.total||0)+'건 · 경쟁 계획 '+(z.counts?.shadow||0)+'건 · 검증 후보 '+(z.counts?.qualified||0)+'건 · 방향 충돌 '+(z.counts?.conflicts||0)+'건</div>'+['early','mid','tp'].map((k,i)=>{let d=duel[k]||{};return '<div class="kv"><span>'+['초반','중반','TP'][i]+' 모델 경쟁</span><b>'+ (d.promoted?'개선 모델':'기준 모델')+' · '+(d.n||0)+'건</b></div><div class="perfsub1220">Brier '+num(d.base,4)+' → '+num(d.challenger,4)+' · '+(d.days||0)+'일</div>'}).join('')+'<div class="perfsub1220">100개 사전 평가·5일 이상, 최근 성능 유지 시 개선 모델 사용. 조건 미달 시 기준 모델 유지.</div>'+ (z.board||[]).filter(r=>tf==='all'||String(r.tf)===tf).slice(0,60).map(r=>'<div class="perfcard1220"><h3>'+esc(r.tf+'분 · '+r.strategy+(r.side===1?' LONG':r.side===-1?' SHORT':'')+' · '+r.regime+' · '+(r.tier==='flow'?'수급':'가격'))+'</h3><div class="perfsub1220">체결 '+r.n+'건 · 승률 '+pct(r.win)+' · 순수익 '+pct(r.net)+' · 초반 '+pct(r.early)+' · 중반 '+pct(r.mid)+'</div></div>').join('')+(z.error?'<div class="perfsub1220">'+esc(z.error)+'</div>':'');}
+let duel=f.duel||{};$('duel13').innerHTML='<div class="perfsub1220">사전 예측 '+(z.counts?.total||0)+'건 · 경쟁 계획 '+(z.counts?.shadow||0)+'건 · 검증 후보 '+(z.counts?.qualified||0)+'건 · 방향 충돌 '+(z.counts?.conflicts||0)+'건</div>'+['early','mid','tp'].map((k,i)=>{let d=duel[k]||{};return '<div class="kv"><span>'+['초반','중반','TP'][i]+' 모델 경쟁</span><b>'+ (d.promoted?'개선 모델':'기준 모델')+' · '+(d.n||0)+'건</b></div><div class="perfsub1220">Brier '+num(d.base,4)+' → '+num(d.challenger,4)+' · '+(d.blocks==null?(d.days||0)+'일 관측':d.blocks+'개 시간 구간')+'</div>'}).join('')+'<div class="perfsub1220">독립 사전 평가 100건 이상, 서로 다른 6시간 구간 3개와 최근 성능 기준을 충족할 때 개선 모델을 사용합니다. 조건 미달 시 기준 모델 유지.</div>'+ (z.board||[]).filter(r=>tf==='all'||String(r.tf)===tf).slice(0,60).map(r=>'<div class="perfcard1220"><h3>'+esc(r.tf+'분 · '+r.strategy+(r.side===1?' LONG':r.side===-1?' SHORT':'')+' · '+r.regime+' · '+(r.tier==='flow'?'수급':'가격'))+'</h3><div class="perfsub1220">체결 '+r.n+'건 · 승률 '+pct(r.win)+' · 순수익 '+pct(r.net)+' · 초반 '+pct(r.early)+' · 중반 '+pct(r.mid)+'</div></div>').join('')+(z.error?'<div class="perfsub1220">'+esc(z.error)+'</div>':'');}
 
 let perfKey1220='';
 function perfCell1220(label,v,n,min=20){return '<div><small>'+esc(label)+'</small><b class="'+(n<min?'low1220':'')+'">'+(v==null?'—':(100*v).toFixed(1)+'%')+'</b><small>'+esc(n)+'건'+(n<min?' · 잠정':'')+'</small></div>'}
@@ -5272,7 +5315,7 @@ function macroClock131(){let e=macro131?.focus,t=Date.now()+macroOffset131,dt=e?
 $('macroClose131').onclick=()=>{let e=macro131?.focus;if(e)macroDismiss131=e.id+':'+e.ts;macroManual131='';macroClock131()};$('macroBanner131').onclick=()=>{let e=macro131?.focus;if(e){macroDismiss131='';macroManual131=e.id+':'+e.ts;$('macroPopup131').hidden=false;$('macroPopup131').scrollIntoView({block:'nearest'});}};$('macroScenario131').onclick=ev=>{let b=ev.target.closest('[data-scenario]');if(b){macroGroup131=b.dataset.scenario;renderMacroStats131()}};setInterval(macroClock131,1000);
 
 
-function render20(s){let z=s.terminal20||{},el=$('terminal20Body'),home=$('terminal20Home');if(!el)return;let tf=Number(s.tf),f=[1,3,5].includes(tf)?tf:3,board=z.forecast||{},q=z.quality||{},pr=z.profile||{},pol=z.policy||{},p=pol.policies||{},sel=h=>board[f+':'+h]||{},fresh=h=>z.connected?sel(h).p:null,fmt=x=>pct(x),v=h=>{let a=sel(h),x=fresh(h),g=a.progress||{},b=a.board?.research||{},stage={verified:'독립 검증 통과',historical:'시간순 검증 · 실시간 대기',warmup:'초기 연구 추정',baseline:'과거 빈도 (예측 아님)',degraded:'성능 경고 · 연구 전용',waiting:'예측 대기'}[a.stage]||'예측 대기';return '<div class="v20tile"><small>'+h+'분 방향 · '+stage+'</small><strong class="'+(x==null?'':x>.5?'pos':x<.5?'neg':'')+'">'+(x==null?'—':x===.5?'균형 50%':(x>.5?'상승 ':'하락 ')+fmt(Math.max(x,1-x)))+'</strong><small>상승 '+fmt(x)+' / 하락 '+fmt(x==null?null:1-x)+'</small><small>학습 '+(g.n||0)+'/100 · '+(g.days||0)+'/5일</small><div class="v201bar"><i style="width:'+Math.min(100,g.n||0)+'%"></i></div><small>연구 평가 '+(b.n||0)+'건 · 적중 '+fmt(b.accuracy)+'</small><small>선별 검증 '+(a.board?.selected?.n||0)+'/100</small><small>'+esc(a.reason||'학습 대기')+'</small></div>'},rows=(z.levels||[]).map(a=>'<tr><td class="'+(a.side===1?'neg':'pos')+'">'+(a.side===1?'저항 ':'지지 ')+num(a.price,1)+'</td><td>'+a.strength+'/5</td>'+[5,15,30,60].map(h=>'<td>'+fmt(a.horizons?.[h]?.hit)+'</td>').join('')+'</tr>').join(''),lev=rows?'<div class="v20scroll"><table class="v20table"><thead><tr><th>레벨</th><th>강도</th><th>5분</th><th>15분</th><th>30분</th><th>60분</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="v20note">유효 지지·저항 후보 대기</div>',lab=z.connected?'': '<div class="v20note">실시간 연결 미확인 · 현재 방향 확률 숨김</div>';if(home){home.innerHTML='<div class="v20title"><h3>V20 지지·저항 도달 통계</h3><small>최소 30건</small></div>'+lev+'<div class="v20note">확정봉 거리 유사 사례 · 도달 확률은 반등 확률과 다름</div>'}
+function render20(s){let z=s.terminal20||{},el=$('terminal20Body'),home=$('terminal20Home');if(!el)return;let tf=Number(s.tf),f=[1,3,5].includes(tf)?tf:3,board=z.forecast||{},q=z.quality||{},pr=z.profile||{},pol=z.policy||{},p=pol.policies||{},sel=h=>board[f+':'+h]||{},fresh=h=>z.connected?sel(h).p:null,fmt=x=>pct(x),v=h=>{let a=sel(h),x=fresh(h),g=a.progress||{},b=a.board?.research||{},stage={verified:'독립 검증 통과',historical:'시간순 검증 · 실시간 대기',warmup:'초기 연구 추정',baseline:'과거 빈도 (예측 아님)',degraded:'성능 경고 · 연구 전용',waiting:'예측 대기'}[a.stage]||'예측 대기';return '<div class="v20tile"><small>'+h+'분 방향 · '+stage+'</small><strong class="'+(x==null?'':x>.5?'pos':x<.5?'neg':'')+'">'+(x==null?'—':x===.5?'균형 50%':(x>.5?'상승 ':'하락 ')+fmt(Math.max(x,1-x)))+'</strong><small>상승 '+fmt(x)+' / 하락 '+fmt(x==null?null:1-x)+'</small><small>학습 '+(g.n||0)+'/100 · '+esc(g.source==='live'?'실시간 확정':g.source==='history'?'과거 확정봉':'표본 수집')+'</small><div class="v201bar"><i style="width:'+Math.min(100,g.n||0)+'%"></i></div><small>연구 평가 '+(b.n||0)+'건 · 적중 '+fmt(b.accuracy)+'</small><small>선별 검증 '+(a.board?.selected?.n||0)+'/100</small><small>'+esc(a.reason||'학습 대기')+'</small></div>'},rows=(z.levels||[]).map(a=>'<tr><td class="'+(a.side===1?'neg':'pos')+'">'+(a.side===1?'저항 ':'지지 ')+num(a.price,1)+'</td><td>'+a.strength+'/5</td>'+[5,15,30,60].map(h=>'<td>'+fmt(a.horizons?.[h]?.hit)+'</td>').join('')+'</tr>').join(''),lev=rows?'<div class="v20scroll"><table class="v20table"><thead><tr><th>레벨</th><th>강도</th><th>5분</th><th>15분</th><th>30분</th><th>60분</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="v20note">유효 지지·저항 후보 대기</div>',lab=z.connected?'': '<div class="v20note">실시간 연결 미확인 · 현재 방향 확률 숨김</div>';if(home){home.innerHTML='<div class="v20title"><h3>V20 지지·저항 도달 통계</h3><small>최소 30건</small></div>'+lev+'<div class="v20note">확정봉 거리 유사 사례 · 도달 확률은 반등 확률과 다름</div>'}
 let key=[z.at,tf,z.connected,z.macro_status,JSON.stringify(Object.values(board).map(a=>[a.p,a.stage,a.reason])),JSON.stringify(z.levels||[])].join(':');if(el.dataset.key===key)return;el.dataset.key=key;let opened=new Set([...el.querySelectorAll('details[open]')].map(x=>x.dataset.k));let names={price:'가격 AI',structure:'구조 AI',combined:'종합 AI',flow:'수급 AI',selected:'선별 AI',research:'표시 연구 AI',baseline:'과거 빈도'};let modelRows=[5,15,30,60].map(h=>{let a=sel(h);return '<details data-k="h'+h+'"><summary>'+h+'분 AI 비교 · '+(a.selected?esc(names[a.selected]||a.selected):'선별 대기')+'</summary><div class="v20scroll"><table class="v20table"><thead><tr><th>모델</th><th>학습</th><th>방향 적중</th><th>Brier</th><th>기준</th></tr></thead><tbody>'+Object.keys(names).filter(k=>k!=='baseline').map(k=>{let b=a.board?.[k]||{},m=a.experts?.[k]||{};return '<tr><td>'+names[k]+'<small style="display:block">'+esc(b.drift?'최근 성능 저하':m.reason||'독립 평가')+'</small></td><td>'+(m.n??'—')+'<small style="display:block">'+(m.days==null?'':m.days+'일')+'</small></td><td>'+fmt(b.accuracy)+' ('+(b.n||0)+')</td><td>'+num(b.brier,3)+'</td><td>'+num(b.base,3)+'</td></tr>'}).join('')+'</tbody></table></div>'+kv('최근 성능 저하',a.board?.selected?.drift?'감지':'미확인')+kv('확률 오차 ECE',fmt(a.board?.selected?.ece))+'</details>'}).join('');let profileRows=(pr.levels||[]).map(a=>'<tr><td>'+num(a.price,1)+'</td><td class="pos">'+num(a.buy,0)+'</td><td class="neg">'+num(a.sell,0)+'</td></tr>').join('');let levelDetails=(z.levels||[]).map(a=>'<details data-k="l'+a.price+'"><summary>'+num(a.price,1)+' · '+a.strength+'/5</summary>'+[5,15,30,60].map(h=>{let b=a.horizons?.[h]||{};return kv(h+'분 · '+(b.n||0)+'건','도달 '+fmt(b.hit)+' / 반등 '+fmt(b.bounce)+' / 돌파 '+fmt(b.breakout))}).join('')+'</details>').join('');el.innerHTML='<div class="v20sub">'+f+'분 입력 · 미래 5/15/30/60분 방향 · 보합 제외 · '+esc(z.worker||'대기')+'</div>'+lab+'<div class="v20note">초기 연구는 12개 이상 및 양방향 3건 이상 · 8건 이상은 과거 빈도만 표시 가능 · 검증 완료와 별도</div><div class="v20grid">'+[5,15,30,60].map(v).join('')+'</div><div class="v20section"><h3>데이터 신뢰도</h3>'+kv('검증 체결봉',(q.ok??0)+' / '+(q.total??30))+kv('역사 학습 가격봉',(z.history_minutes??0).toLocaleString())+kv('평가 대기',z.pending??0)+kv('가격 복구 (이번 실행)',z.repair??0)+kv('저장 상태',q.disk||'대기')+kv('오류',z.error||'없음')+kv('경제지표 위험',z.macro_status||'위험 판단 불가 · 일정 미확보')+kv('경제지표 일정',s.macro131?.focus?.label||'일정 미확보')+kv('이벤트 반응 표본',s.macro131?.samples??0)+'</div><div class="v20section"><h3>지지·저항</h3>'+lev+levelDetails+'<div class="v20note">반등/돌파는 도달한 사례의 해당 시간 종료 종가 기준. 중립 별도. 표본 부족은 —.</div></div><div class="v20section"><h3>실제 체결 가격대 · USDT</h3>'+kv('검증 범위',(pr.n||0)+' / 30분')+kv('POC / VAH / VAL',num(pr.poc,1)+' / '+num(pr.vah,1)+' / '+num(pr.val,1))+'<details data-k="profile"><summary>가격대별 매수·매도</summary><div class="v20scroll"><table class="v20table"><thead><tr><th>가격</th><th>매수</th><th>매도</th></tr></thead><tbody>'+profileRows+'</tbody></table></div></details><div class="v20note">검증된 분만 집계 · 부분 관측은 전체 시장 거래량 아님</div></div><div class="v20section"><h3>AI 모델 경쟁</h3>'+modelRows+'</div><div class="v20section"><h3>포지션 관리 실험</h3><div class="v20grid">'+['fixed','managed'].map(k=>'<div class="v20tile"><small>'+(k==='fixed'?'고정 TP/SL':'다음 봉 추적 손절')+'</small><strong>'+fmt(p[k]?.net)+'</strong><small>승률 '+fmt(p[k]?.win)+' · PF '+num(p[k]?.pf,2)+'</small><small>비용 +0.05% '+fmt(p[k]?.stress)+'</small></div>').join('')+'</div>'+kv('동일 계획 비교',(pol.paired||0)+'건 · 제외 '+(pol.excluded||0))+kv('순수익 개선 하한',fmt(pol.lower))+kv('적응 정책',pol.promoted?'독립 비교 통과':'검증 대기')+kv('평가 대기',pol.pending||0)+(z.active||[]).map(a=>kv(a.tf+'분 '+(a.side===1?'LONG':'SHORT'), '목표 '+fmt(a.td)+' / 손절 '+fmt(a.sd))).join('')+'<div class="v20note">다음 전체 1분봉 시가 진입 가정 · 수수료/슬리피지 반영, 펀딩 제외 · 동봉 순서 불명 제외 · 기존 확정 틱 연구와 분리</div></div>';for(let d of el.querySelectorAll('details'))d.open=opened.has(d.dataset.k)}
 
 refresh();setInterval(refresh,3000);
