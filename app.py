@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.0.0-ACCURACY-REPORT'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.0.1-TAPE-QUALITY'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 
@@ -21,7 +21,12 @@ def minute_check1210(r, volume, lo, hi, opens, closes, previous, full=True, over
     if abs(lo-r['l'])>1e-6:bad.append('low')
     if not any(abs(p-r['c'])<1e-6 for p in closes):bad.append('close')
     if not bad:return 'strict'
-    if bad==['open'] and previous is not None and abs(previous-r['o'])<1e-6:return 'anchored_open'
+    # Bybit 봉의 시가가 직전 종가이면 첫 체결 전 시가도 봉의 고가·저가에 포함될 수 있다.
+    if ('open' in bad and 'close' not in bad and previous is not None
+            and abs(previous-r['o']) < 1e-6
+            and abs(max(hi, r['o'])-r['h']) <= 1e-6
+            and abs(min(lo, r['o'])-r['l']) <= 1e-6):
+        return 'anchored_open'
     return 'ohlc_'+ '_'.join(bad)
 
 def record1210(db,kind,s,grade,r,v,lo,hi,opens,closes,previous):
