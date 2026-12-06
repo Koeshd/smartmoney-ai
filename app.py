@@ -3,7 +3,7 @@ import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, t
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from aiohttp import web, ClientError, ClientSession, ClientTimeout, WSMsgType
-VERSION='V42.0.6-DIRECTION-CONSENSUS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.0.7-MODEL-AUDIT'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
@@ -1812,6 +1812,7 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
         if not self.storage_ok:return
         rows=self.db.execute('''SELECT a.* FROM lab940_signal a LEFT JOIN signal1100 b USING(s,tf,strategy,side) WHERE b.s IS NULL AND a.asof>=? AND a.due>? ORDER BY a.asof LIMIT 80''',(t-120000,t)).fetchall()
         metrics = market_flow42(self.e,t) if rows else None
+        directions = {}
         for rr in rows:
             r=dict(rr);side=r['side'];lim=r['lim'];risk=side*(lim-r['sl'])/lim;reward=side*(r['tp']-lim)/lim;atr=r['atr'];key=(r['s'],r['tf'],r['strategy'],side)
             if not 0<risk<=.012 or reward<=0 or not atr:continue
@@ -1832,7 +1833,10 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
             tape_n=self.db.execute("SELECT count(*) FROM tape1100 WHERE s>=? AND s<? AND status='ok'",(bucket(t-16000,1)-4*V11_MIN,bucket(t-16000,1))).fetchone()[0]
             qualified=bool(a['ready'] and screened and pr and tape_n>=3 and not exposed)
             reason='검증 기준 충족' if qualified else '중복 위험 노출' if exposed else '실제 수급 부족' if not full or r['tier']!='flow' else '체결 순서 자료 부족' if tape_n<3 else '독립 검증 표본/성적 부족'
-            context=json.dumps(dict(market_flow42=metrics,compare=cmp,estimate=a,full=full,screened=screened,screened_stats=ps,tape_n=tape_n,score=json.loads(r['context']).get('score'),fees=dict(maker=self.maker,taker=self.taker,slip=self.slip)),allow_nan=False)
+            if r['tf'] not in directions:
+                directions[r['tf']]=self.e.terminal20.direction_consensus42(r['tf'],t,metrics)
+            audit = dict(at=t, **directions[r['tf']])
+            context=json.dumps(dict(direction_audit42=audit,market_flow42=metrics,compare=cmp,estimate=a,full=full,screened=screened,screened_stats=ps,tape_n=tape_n,score=json.loads(r['context']).get('score'),fees=dict(maker=self.maker,taker=self.taker,slip=self.slip)),allow_nan=False)
             if not self.db.execute('INSERT OR IGNORE INTO signal1100 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(*key,r['tier'],reg,t,r['due'],selected,int(qualified),reason,context)).rowcount:continue
             for p in V11_POLICIES:
                 x=ev[p];tp,sl=(r['tp'],r['sl']) if p=='reference' else (adtp,adsl);d=side*(lim-sl)/lim
@@ -2982,22 +2986,37 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
         market = market if market is not None else market_flow42(self.e,t)
         frame = next((row for row in market['frames'] if row['minutes']==tf), {})
         probabilities = {}
+        diagnostics = {}
         f = self.features(tf,t)
-        if f and self.e.connected and self.e.ack and 0<=t-self.e.last<30000:
-            _, x, _, _ = f
-            models = self.snapshot.get('models', {})
-            board = self.cache.get('forecast',{}).get(f'{tf}:5',{}).get('board',{})
-            for name, indices in V20_EXPERTS.items():
-                model = models.get(f'{tf}:5:{name}', {})
-                if not model.get('ready') or board.get(name,{}).get('drift') or max(indices)>=len(x):
-                    continue
-                p = v20_prob(model['w'],x,indices)
-                calibration = model.get('calibration')
-                if calibration:
-                    p = calibration[min(4,int(p*5))]
-                if p is not None and math.isfinite(p):
-                    probabilities[name]=p
-        return consensus42(probabilities,frame,market)
+        live = self.e.connected and self.e.ack and 0<=t-self.e.last<30000
+        models = self.snapshot.get('models', {})
+        board = self.cache.get('forecast',{}).get(f'{tf}:5',{}).get('board',{})
+        for name, indices in V20_EXPERTS.items():
+            model = models.get(f'{tf}:5:{name}', {})
+            reason = model.get('reason') or '모델 학습 대기'
+            research = None
+            if not live:
+                reason = '실시간 연결 대기'
+            elif not f or max(indices)>=len(f[1]):
+                reason = '연속봉 또는 검증 수급 입력 부족'
+            elif model.get('w'):
+                raw = v20_prob(model['w'],f[1],indices)
+                if math.isfinite(raw):
+                    research = 1 if raw>=.55 else -1 if raw<=.45 else 0
+                    if board.get(name,{}).get('drift'):
+                        reason = '최근 성능 저하'
+                    elif model.get('ready'):
+                        calibration = model.get('calibration')
+                        p = calibration[min(4,int(raw*5))] if calibration else raw
+                        if p is not None and math.isfinite(p):
+                            probabilities[name]=p
+                            reason = '실시간 판정 참여'
+                        else:
+                            reason = '확률 보정 표본 부족'
+            diagnostics[name] = dict(n=model.get('n',0),reason=reason,research=research)
+        decision = consensus42(probabilities,frame,market)
+        decision['diagnostics'] = diagnostics
+        return decision
 
     def register(self,t):
         models=self.snapshot.get('models',{});start=bucket(t,1)+V20_M;previous=self.cache.get('forecast') or (self.metrics(t) if any(m.get('ready') for m in models.values()) else {})
@@ -3254,6 +3273,49 @@ def compare_accuracy42(db, start, end):
                          '평균순수익률': stats['avg'], 'Profit Factor': stats['pf'],
                          '관측손실없음': stats['no_loss']}
     return {'후보': len(candidates), '결과미포함': missing, '정책별': metrics}
+
+
+def model_audit42(db,start,end):
+    rows = db.execute("""
+        SELECT s.tf,s.side,s.created,s.regime,s.context,
+               t.status,t.entry,t.fill_ms,t.available,t.net
+        FROM signal1100 s JOIN trade1100 t USING(s,tf,strategy,side)
+        WHERE t.policy='reference' AND s.tf IN (1,3,5) AND s.created>=? AND s.created<?
+          AND json_extract(s.context,'$.direction_audit42.at')=s.created
+        ORDER BY s.created,s.tf,s.side,s.strategy
+    """, (start,end)).fetchall()
+    names = {'all':'전체 기록','price':'가격 AI','structure':'구조 AI','flow':'수급 AI',
+             'combined':'종합 AI','pair':'연구 모델 합의','final':'최종 합의'}
+    groups = defaultdict(dict)
+    for row in rows:
+        decision = json.loads(row['context'])['direction_audit42']
+        research = {k:z['research'] for k,z in decision['diagnostics'].items()}
+        matching = ['all', *(k for k,v in research.items() if v==row['side'])]
+        pool = [research.get(k) for k in ('price','structure','flow')]
+        if pool.count(row['side'])>=2 and -row['side'] not in pool:
+            matching.append('pair')
+        if decision['side']==row['side']:
+            matching.append('final')
+        key=(row['tf'],row['side'],row['created']//300000)
+        for model in matching:
+            groups[('전체',model)].setdefault(key,row)
+            groups[(row['regime'],model)].setdefault(key,row)
+
+    out = {}
+    for regime in sorted({'전체', *(g for g,_ in groups)}):
+        out[regime] = {}
+        for model,label in names.items():
+            candidates = groups[(regime,model)].values()
+            verified = [r for r in candidates if r['status'] in ('TP','SL','timeout')
+                        and r['entry'] is not None and r['net'] is not None
+                        and r['fill_ms'] is not None and r['fill_ms']>r['created']
+                        and r['available'] is not None and r['fill_ms']<=r['available']<end]
+            n = len(verified)
+            out[regime][label] = dict(candidates=len(candidates),verified=n,
+                tp=avg([r['status']=='TP' for r in verified]) if n>=30 else None,
+                win=avg([r['net']>0 for r in verified]) if n>=30 else None,
+                net=avg([r['net'] for r in verified]) if n>=30 else None)
+    return dict(recorded=len(rows),regimes=out)
 
 
 def day40(t):return (t+9*3600000)//86400000
@@ -4653,7 +4715,7 @@ function renderMarketFlow42(z){
 function renderDirection42(views){
  const labels={price:'가격 AI',structure:'구조 AI',flow:'수급 AI',combined:'종합 AI',futures:'선물 체결',spot:'현물 체결',interest:'OI·가격',liquidation:'청산 반응',premium:'프리미엄'};
  const direction=v=>v===1?'LONG':v===-1?'SHORT':v===0?'중립':'자료 부족';
- $('direction42').innerHTML=Object.entries(views||{}).map(([tf,v])=>'<details'+(tf==='3'?' open':'')+'><summary><b>'+esc(tf)+'분 · '+(v.side?direction(v.side):'대기')+'</b></summary><small>'+Object.entries({...v.models,...v.market}).map(([k,n])=>esc(labels[k]||k)+' '+direction(n)).join(' · ')+'</small>'+(v.reasons.length?'<p>'+v.reasons.map(esc).join(' · ')+'</p>':'')+'</details>').join('');
+ $('direction42').innerHTML=Object.entries(views||{}).map(([tf,v])=>'<details'+(tf==='3'?' open':'')+'><summary><b>'+esc(tf)+'분 · '+(v.side?direction(v.side):'대기')+'</b></summary><small>'+Object.entries({...v.models,...v.market}).map(([k,n])=>esc(labels[k]||k)+' '+direction(n)).join(' · ')+'</small>'+Object.entries(v.diagnostics||{}).map(([name,d])=>kv(labels[name]||name,d.reason+' · 학습 '+d.n+'건 · 연구 '+direction(d.research))).join('')+(v.reasons.length?'<p>'+v.reasons.map(esc).join(' · ')+'</p>':'')+'</details>').join('');
 }
 function render(s){state=s;renderDirection42(s.direction42);renderMarketFlow42(s.market_flow42);render20(s);renderSR132(s);renderMacro131(s);render13(s);render1220(s);render1200(s);render111(s);render1100(s);render1000(s);render940(s);render915(s);render904(s);$('version').textContent=s.version+' · 독립 SMC 연구';$('conn').textContent=s.connected?'● 연결':'연결 대기';$('conn').className=s.connected?'pos':'neg';$('price').textContent=num(s.price);let d=s.detail||{},m=s.metrics||{},a=s.active;let flow=d.cvd==null?'—':pct(d.cvd)+' / 대량 '+pct(d.large)+' / 호가 '+pct(d.book);let z=s.research903||{},obs=z.obs||[];$('research903').innerHTML=kv('확정 가격봉',z.price_n+' / 40 이상')+kv('최근 정상 체결봉',z.flow_n+' / 4')+kv('최근 정상 호가봉',z.book_n+' / 4')+kv('최근 분석',z.last_scan==null?'대기':date(z.last_scan))+kv('연구 AI 학습',z.train+'회')+kv('과거 검증 체결봉 보유',z.legacy_total)+kv('과거 검증 체결봉 복구 (이번 시작)',z.imported)+kv('확정봉 합성 (이번 시작)',z.aggregated)+kv('REST 다음 요청 가능',z.rest_retry>Date.now()?date(z.rest_retry):'가능')+kv('복구 오류',z.error||'없음')+obs.map(q=>kv(q.side===1?'LONG 점수':'SHORT 점수',q.score==null?q.reason:q.score+' / '+q.known+' 관측 ('+q.total+' 전체)')+kv('스윕 / 구조', (q.sweep?date(q.sweep):'없음')+' / '+(q.broken?'확인':'대기'))+kv('흡수 / 수급 동의', (q.absorption==null?'미측정':q.absorption?'확인':'미충족')+' / '+(q.aligned??'—')+'개')+kv('CVD / 대량 / 호가',pct(q.cvd)+' / '+pct(q.large)+' / '+pct(q.book))+kv('목표 / 무효화',num(q.tp)+' / '+num(q.sl))+kv('연구 AI TP 추정',pct(q.p))+kv('연구 상태',q.reason)).join('')+(z.stats||[]).map(q=>kv(q.cohort==='historical'?'과거 연구 (학습용)':'실시간 연구 (비교용)',q.settled+' / '+q.candidates+' 종료 · TP '+pct(q.tp)+' · 순수익 '+pct(q.net))+kv('Brier 연구 / 기준',num(q.brier,4)+' / '+num(q.baseline,4))).join('');$('steps').innerHTML=kv('1 매집·분산/흡수',obs.map(q=>(q.side===1?'L ':'S ')+(q.absorption==null?'미측정':q.absorption?'후보 확인':'미충족')).join(' / '))+kv('2 유동성 스윕',obs.map(q=>(q.side===1?'L ':'S ')+(q.sweep?date(q.sweep):'대기')).join(' / '))+kv('3 구조 돌파',obs.map(q=>(q.side===1?'L ':'S ')+(q.broken?'확인':'대기')).join(' / '))+kv('4 실제 수급',z.flow_n+' / 4 정상 체결봉')+kv('5 AI 판단',a?pct(a.p):'엄격 후보 대기 · 연구 '+z.train+'회')+kv('6 모의 진입',a?a.status:'대기')+kv('7 유동성 TP / SL',a?num(a.tp)+' / '+num(a.sl):'방향별 목표는 진단 카드')+kv('8 정식 후보 학습',s.train+'회')+kv('현재 상태',s.reason);$('ai').innerHTML=kv('온라인 학습',s.train+'회')+kv('최근 검증',m.n+' / 40')+kv('Brier AI / 기준',num(m.brier,4)+' / '+num(m.baseline,4))+kv('TP 도달률',pct(m.tp_rate))+kv('평균 순수익',pct(m.avg_net))+kv('AI 승인 비교',m.approved_n+'회 / '+pct(m.approved_net))+kv('검증 상태',m.ready?'기준 충족':'검증 중');$('position').innerHTML=a?kv('방향',a.side===1?'LONG':'SHORT')+kv('상태',a.status)+kv('AI TP 추정',pct(a.p))+kv('진입',num(a.entry))+kv('TP',num(a.tp))+kv('SL',num(a.sl))+kv('현재 순수익',pct(a.unrealized)):kv('진행 중','없음');$('data').innerHTML=Object.entries(s.frames).map(([k,v])=>kv(k+'분 연속봉',v.n+' / '+(v.structure?.trend===1?'상승':v.structure?.trend===-1?'하락':'혼조/대기'))).join('')+kv('이전 확정 가격봉 복구',s.imported_prices+'개'+(s.import_error?' · '+s.import_error:''))+kv('정상 실제 체결봉',s.flow_count)+kv('정상 호가봉',s.book_count)+kv('REST',s.rest_error||'오류 없음')+kv('WS',s.error||'오류 없음')+kv('텔레그램',s.telegram?'활성':'비활성')+kv('알림 전송',JSON.stringify(s.notifications))+kv('볼륨',s.storage?'마운트 확인':'확인 필요');$('blocks').innerHTML=s.blocks.map(x=>kv(x[0],x[1])).join('')||'대기';$('trades').innerHTML=s.history.map(t=>'<tr>'+[date(t.s),t.side===1?'LONG':'SHORT',pct(t.p),t.status,pct(t.net)].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('');render916(s);render920(s);render930(s);draw()}
 // TradingView Lightweight Charts v5 adapter. Existing canvas remains an offline fallback.
@@ -4902,7 +4964,10 @@ def make_app(e,password='',run=True):
                     try:
                         db.row_factory = sqlite3.Row
                         db.execute('BEGIN')
-                        return compare_accuracy42(db, stamp - 7 * 86400000, stamp)
+                        start = stamp - 7 * 86400000
+                        report = compare_accuracy42(db,start,stamp)
+                        report['model_audit'] = model_audit42(db,start,stamp)
+                        return report
                     finally:
                         db.close()
 
@@ -4928,6 +4993,21 @@ def make_app(e,password='',run=True):
             f"<td>{ratio(m['승률'])}</td><td>{ratio(m['평균순수익률'])}</td></tr>"
             for name, m in result['정책별'].items()
         )
+        audit = result['model_audit']
+        regime_names = {'up':'상승','down':'하락','range':'횡보','volatile':'급변','transition':'전환'}
+        tables = []
+        for regime, group in audit['regimes'].items():
+            audit_rows = ''.join(
+                f"<tr><th scope='row'>{html.escape(name)}</th><td>{a['candidates']}</td>"
+                f"<td>{a['verified']}</td><td>{ratio(a['tp'])}</td>"
+                f"<td>{ratio(a['win'])}</td><td>{ratio(a['net'])}</td></tr>"
+                for name,a in group.items()
+            )
+            opening = ' open' if regime=='전체' else ''
+            tables.append(f"<details{opening}><summary>{html.escape(regime_names.get(regime,regime))}</summary>"
+                          "<section><table><thead><tr><th>모델</th><th>후보</th><th>검증</th>"
+                          "<th>TP 도달률</th><th>순수익 승률</th><th>평균 순수익률</th>"
+                          f"</tr></thead><tbody>{audit_rows}</tbody></table></section></details>")
         return web.Response(content_type='text/html', text=(
             "<!doctype html><html lang='ko'><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -4942,7 +5022,11 @@ def make_app(e,password='',run=True):
             f"<p>{exclusions}</p>"
             "<section><table><thead><tr><th>기준</th><th>통과</th><th>비용 검증</th>"
             "<th>TP 도달률</th><th>순수익 승률</th><th>평균 순수익률</th>"
-            f"</tr></thead><tbody>{rows}</tbody></table></section></html>"
+            f"</tr></thead><tbody>{rows}</tbody></table></section>"
+            f"<h2>AI 사전 판단 비교</h2><p>최근 7일 저장 {audit['recorded']}건 · "
+            "1·3·5분 기준 거래 · 시간봉과 방향별로 5분당 첫 후보 · 검증 30건 미만 성과 표시 보류</p>"
+            "<p>각 모델이 같은 방향을 낸 기존 진입가·TP·SL 후보의 비용 검증 결과입니다.</p>"
+            + ''.join(tables) + "</html>"
         ))
 
     async def health(req):return web.json_response(dict(server='ok',version=VERSION))
