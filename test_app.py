@@ -609,6 +609,24 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages),1)
         self.assertTrue(messages[0][0].startswith('V13 통합 AI | 검증 후보 | LONG'))
 
+    def test_operations_flow_recovery_uses_verified_minutes_only(self):
+        e = self.engine
+        t = END + app.STEP + 16000
+        for i in range(3):
+            stamp = END + i * 60000
+            e.insert(1, stamp, (100, 101, 99, 100, 3), 'rest')
+            e.db.execute("""INSERT INTO flow1200(tf,s,buy,sell,oi,status,book_n)
+                         VALUES(1,?,2,1,?, 'ok',0)""", (stamp, 100+i))
+        e.insert(3, END, (100, 101, 99, 100, 9), 'rest')
+        app.repair_recent_flow(e,t)
+        status = e.db.execute('SELECT status,buy,sell,oi FROM flow1200 WHERE tf=3 AND s=?',
+                              (END,)).fetchone()
+        self.assertEqual(tuple(status), ('ok',6,3,102))
+        e.db.execute('UPDATE flow1200 SET oi=NULL WHERE tf=3 AND s=?',(END,))
+        app.repair_recent_flow(e,t)
+        self.assertEqual(e.db.execute('SELECT oi FROM flow1200 WHERE tf=3 AND s=?',(END,)).fetchone()[0],102)
+        self.assertIsNone(e.db.execute('SELECT oi FROM flow1200 WHERE tf=3 AND s=?',(END-app.STEP,)).fetchone())
+
     async def test_external_consensus_records_confirmed_signal_once(self):
         engine = self.engine
         study = engine.terminal20.ensemble

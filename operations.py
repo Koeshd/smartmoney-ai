@@ -1,0 +1,107 @@
+"""Comparable zero-fee signal evaluation and read-only operational coverage."""
+
+from collections import defaultdict
+from statistics import fmean
+
+from external_ensemble import session_open
+
+MINUTE = 60_000
+WEEK = 7 * 24 * 60 * MINUTE
+
+
+def signal_id(kind, stamp, tf, side, strategy=''):
+    suffix = '-' + strategy if strategy else ''
+    return f'{kind}-{stamp}-{tf}-{side}{suffix}'
+
+
+def evaluate(candidate, prices, end):
+    """Enter at the first entire minute after observation, then use symmetric barriers."""
+    start = (candidate['at'] // MINUTE + 1) * MINUTE
+    finish = start + 15 * MINUTE
+    if finish > end:
+        return dict(status='pending')
+    bars = [prices.get(t) for t in range(start, finish, MINUTE)]
+    if any(bar is None for bar in bars):
+        return dict(status='gap')
+    entry = bars[0]['o']
+    side = candidate['side']
+    tp, sl = entry * (1 + side * .003), entry * (1 - side * .003)
+    status, price, event = 'timeout', bars[-1]['c'], finish
+    for bar in bars:
+        top, bottom = (bar['h'], bar['l']) if side == 1 else (bar['l'], bar['h'])
+        opened = bar['o']
+        fail = side * (bottom - sl) <= 0
+        hit = side * (top - tp) >= 0
+        if side * (opened - sl) <= 0:
+            status, price = 'sl', opened
+        elif side * (opened - tp) >= 0:
+            status, price = 'tp', tp
+        elif fail and hit:
+            return dict(status='ambiguous', start=start, entry=entry, tp=tp, sl=sl)
+        elif fail:
+            status, price = 'sl', sl
+        elif hit:
+            status, price = 'tp', tp
+        else:
+            continue
+        event = bar['s'] + MINUTE
+        break
+    return dict(status=status, start=start, entry=entry, tp=tp, sl=sl, exit=price,
+                end=event, gross=side * (price - entry) / entry)
+
+
+def summary(results):
+    complete = sorted((r for r in results if r.get('gross') is not None),
+                      key=lambda r: (r['end'], r['start']))
+    streak = longest = 0
+    for result in complete:
+        streak = streak + 1 if result['gross'] < 0 else 0
+        longest = max(streak, longest)
+    return dict(candidates=len(results), evaluated=len(complete),
+                pending=sum(r['status']=='pending' for r in results),
+                unverified=sum(r['status'] in ('ambiguous','gap') for r in results),
+                tp=sum(r['status']=='tp' for r in complete),
+                mean=fmean(r['gross'] for r in complete) if complete else None,
+                loss_streak=longest if complete else None)
+
+
+def report(candidates, prices, end):
+    groups, trace = defaultdict(list), []
+    for candidate in sorted(candidates, key=lambda item: item['at']):
+        if not session_open(candidate['at']):
+            continue
+        result = evaluate(candidate, prices, end)
+        for group in candidate['groups']:
+            groups[group, candidate['side']].append(result)
+        trace.append(dict(candidate, outcome=result))
+    return (
+        [dict(engine=name, side=side, **summary(values)) for (name, side), values in sorted(groups.items())],
+        trace[-30:][::-1],
+    )
+
+
+def missing_price_window(db, tf, end, count=350):
+    step = tf * MINUTE
+    start = end - count * step
+    found = {row[0] for row in db.execute(
+        'SELECT s FROM candles WHERE tf=? AND s>=? AND s<?', (tf, start, end))}
+    missing = [stamp for stamp in range(start, end, step) if stamp not in found]
+    return (missing[0], end, len(missing)) if missing else None
+
+
+def coverage(db, end, count=20):
+    output = []
+    for tf in (1, 3, 5):
+        step = tf * MINUTE
+        closed = end // step * step
+        start = closed - count * step
+        verified = {r['s']: r for r in db.execute(
+            "SELECT s,oi FROM flow1200 WHERE tf=? AND s>=? AND s<? AND status IN ('ok','anchored_open')"
+            " AND buy IS NOT NULL AND sell IS NOT NULL", (tf, start, closed))}
+        price = {r[0] for r in db.execute(
+            'SELECT s FROM candles WHERE tf=? AND s>=? AND s<?', (tf, start, closed))}
+        times = list(range(start, closed, step))
+        output.append(dict(tf=tf, total=count, price=len(price), trades=len(verified),
+                           oi=sum(row['oi'] is not None for row in verified.values()),
+                           gaps=[s for s in times if s not in price][-5:]))
+    return output
