@@ -329,6 +329,27 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([row['s'] for row in historical['signals']],[old])
                 self.assertIsNone(historical['latest'])
 
+    async def test_xgb_selection_is_saved_on_the_original_3m_marker(self):
+        engine = self.engine
+        chart = engine.terminal20.xgb
+        stamp = END
+        signal = dict(s=stamp, side=1, p=.72, entry=100., sl=90., tp1=110., tp2=115.,
+                      tp3=120., active=True, stop=90., hits=[False]*3,
+                      closed_s=None, status='open', last_s=stamp)
+        engine.insert(3, stamp, (98, 102, 97, 100, 5), 'ws')
+        with (patch.object(app.xgb_reversal, 'replay', return_value=([signal], None)),
+              patch.object(chart, 'fit_selection', return_value=(object(), 250)),
+              patch.object(app.xgb_selection, 'make_features', return_value={stamp: (1.,)*5}),
+              patch.object(app.xgb_selection, 'predict', return_value=.001)):
+            await chart.update(3, stamp + app.STEP + 16000)
+        state = chart.state(3, stamp, stamp + app.STEP)
+        self.assertEqual(state['selection'], {'ready': True, 'n': 250})
+        self.assertTrue(state['signals'][0]['selected'])
+        self.assertEqual(state['signals'][0]['p'], .72)
+        reopened = app.XGBChart(engine, chart.db)
+        self.assertTrue(reopened.state(3, stamp, stamp + app.STEP)['signals'][0]['selected'])
+        self.assertNotIn('selection', reopened.state(1, stamp, stamp + app.STEP))
+
     def test_reversal_marker_uses_newest_confirmed_candle_and_stays_fixed(self):
         e = self.engine
         terminal = e.terminal20
