@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import rf_alerts
+import app
 
 
 class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
@@ -34,10 +35,15 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
         enqueue.assert_called_once()
         kind, message = enqueue.call_args.args
         self.assertEqual(kind,'rf')
-        self.assertIn('LONG\nBTCUSDT · 3분',message)
+        self.assertTrue(message.startswith('🟢 LONG (롱) · BTCUSDT · 3분\n'))
         self.assertIn('📍 진입가 100.00',message)
         self.assertIn('🎯 목표가 104.00',message)
         self.assertIn('🛑 손절가 96.00',message)
+        payload=app.telegram_payload('fixture',app.RESEARCH_ALERT_PREFIX[kind]+message)
+        self.assertTrue(payload['text'].startswith('<b>🟢 LONG (롱) · BTCUSDT · 3분</b>\n⚡ 랜덤 포레스트 · 모의 연구'))
+        self.assertEqual(payload['parse_mode'],'HTML')
+        self.assertEqual([button['copy_text']['text'] for button in payload['reply_markup']['inline_keyboard'][0]],
+                         ['100.00','104.00','96.00'])
 
     async def test_disabling_during_computation_drops_signal(self):
         step = 3 * rf_alerts.MINUTE

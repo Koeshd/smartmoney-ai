@@ -82,10 +82,10 @@ class Alerts:
         previous = e.db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()
         if previous and int(previous[0]) >= stamp:
             return
-        direction = 'LONG' if side == 1 else 'SHORT'
-        body = (f'{direction}\n{self.symbol} · {tf}분 · {alert_time(stamp,tf)} (봉 마감)\n'
-                f'모델 점수 {score:.1%} · 기본 설정\n📍 진입가 {price:,.2f}\n'
-                f'🎯 목표가 {tp:,.2f}\n🛑 손절가 {sl:,.2f}\n모의 연구')
+        direction = '🟢 LONG (롱)' if side == 1 else '🔴 SHORT (숏)'
+        body = (f'{direction} · {self.symbol} · {tf}분\n'
+                f'{alert_time(stamp,tf)} · 확정봉\n모델 점수 {score:.1%} · 기본 설정\n\n'
+                f'📍 진입가 {price:,.2f}\n🎯 목표가 {tp:,.2f}\n🛑 손절가 {sl:,.2f}')
         if e.queue_research('rf', body):
             e.db.execute('INSERT OR REPLACE INTO meta922(k,v) VALUES(?,?)',(key,str(stamp)))
 

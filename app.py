@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.13-LIVE-CANDLES'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.14-RF-TELEGRAM'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -5996,7 +5996,13 @@ TELEGRAM_COPY_TEST = ('🧪 테스트 알림 | 🟢 LONG\n'
 _COPY_PRICE = re.compile(r'^(?P<icon>📍|🎯|🛑)[ \t]+(?:(?P<label>지정가|기준가|진입가|체결가|목표가|손절가|TP|SL)[ \t]+)?(?P<price>(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)$')
 def telegram_payload(chat,msg):
     payload={'chat_id':chat,'text':msg};lines=[];buttons={}
-    for line in msg.split('\n'):
+    source=msg.split('\n')
+    rf_prefix=RESEARCH_ALERT_PREFIX['rf']
+    rf_heading=source[0].removeprefix(rf_prefix)
+    if source[0].startswith(rf_prefix) and rf_heading.startswith(('🟢 LONG (롱) · ','🔴 SHORT (숏) · ')):
+        lines.extend((f'<b>{html.escape(rf_heading)}</b>','⚡ 랜덤 포레스트 · 모의 연구',''))
+        source=source[1:]
+    for line in source:
         m=_COPY_PRICE.fullmatch(line)
         if not m:
             lines.append(html.escape(line));continue
