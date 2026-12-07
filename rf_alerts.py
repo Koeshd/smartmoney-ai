@@ -28,8 +28,9 @@ def calculate(frames):
 
 
 class Alerts:
-    def __init__(self, since):
+    def __init__(self, since, symbol='BTCUSDT'):
         self.since = since
+        self.symbol = symbol
         self.checked = {}
         self.error = ''
 
@@ -70,8 +71,7 @@ class Alerts:
         self.checked.update(checked)
         self.error = ''
 
-    @staticmethod
-    def _enqueue(e, tf, bar, signal, alert_time):
+    def _enqueue(self, e, tf, bar, signal, alert_time):
         stamp, side = bar['s'], signal['side']
         price, tp, sl, score = (signal[k] for k in ('entry','tp','sl','probability'))
         if (signal['s'] != stamp or side not in (1, -1) or price != bar['c']
@@ -83,7 +83,7 @@ class Alerts:
         if previous and int(previous[0]) >= stamp:
             return
         direction = 'LONG' if side == 1 else 'SHORT'
-        body = (f'{direction}\nBTCUSDT · {tf}분 · {alert_time(stamp,tf)} (봉 마감)\n'
+        body = (f'{direction}\n{self.symbol} · {tf}분 · {alert_time(stamp,tf)} (봉 마감)\n'
                 f'모델 점수 {score:.1%} · 기본 설정\n📍 진입가 {price:,.2f}\n'
                 f'🎯 목표가 {tp:,.2f}\n🛑 손절가 {sl:,.2f}\n모의 연구')
         if e.queue_research('rf', body):
