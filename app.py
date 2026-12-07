@@ -4,8 +4,8 @@ from collections import OrderedDict, defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
-import bybit_demo, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V50.1.2-BONUS-TRIAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+import bybit_demo, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
+VERSION='V50.1.3-TOOBIT-PAPER'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3697,6 +3697,34 @@ async def confluence_alert_loop(e):
         await asyncio.sleep(3)
 
 
+async def toobit_paper_loop(e):
+    paper=e.toobit_paper
+    async with ClientSession(timeout=ClientTimeout(total=10)) as client:
+        while True:
+            if e.execution11.writable(now()) and e.execution11.disk_mode=='normal':
+                try:
+                    t=now()
+                    active=paper.active()
+                    params=dict(symbol=toobit_paper.SYMBOL,interval='1m',limit=8)
+                    if active and t-active['last']>6*60000:
+                        start=active['last']+60000
+                        params.update(startTime=start,endTime=min(t-10000,start+100*60000-1),limit=100)
+                    async with client.get(toobit_paper.BASE_URL+'/quote/v1/klines',params=params) as response:
+                        response.raise_for_status()
+                        rows=toobit_paper.closed_candles(await response.json(),now())
+                    if not rows:
+                        raise ValueError('Toobit 확정봉 응답 없음')
+                    paper.run(rows,now())
+                    paper.choose(e.bonus_trial.db,e.db,rows,now())
+                    paper.error=''
+                except (ClientError, asyncio.TimeoutError, ValueError, TypeError, sqlite3.Error) as ex:
+                    code=getattr(ex,'status',None)
+                    paper.error=f'Toobit HTTP {code}' if code else 'Toobit 수집 또는 모의 원장 대기'
+            else:
+                paper.error='저장 공간 보호'
+            await asyncio.sleep(15)
+
+
 class ExternalConsensus:
     def __init__(self, engine):
         self.engine = engine
@@ -4732,7 +4760,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.coinbase42=CoinbaseFlow()
         self.imported_prices=0;self.import_error='';self.rest_errors={};self.rest_due={};self.import_prices(Path(path).parent/'live.sqlite3')
         self.init_research(Path(path).parent/'live.sqlite3');self.token=os.getenv('TELEGRAM_BOT_TOKEN','');self.chat=os.getenv('TELEGRAM_CHAT_ID','');self.telegram=bool(re.fullmatch(r'\d+:[A-Za-z0-9_-]+',self.token) and re.fullmatch(r'-?\d+',self.chat)) and os.getenv('TELEGRAM_RESEARCH','1')=='1'
-        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.auto40=Auto40(self,path);self.bonus_trial=xgb_bonus.Trial(path,now())
+        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.auto40=Auto40(self,path);self.bonus_trial=xgb_bonus.Trial(path,now());self.toobit_paper=toobit_paper.Paper(path,now())
     def init922(self):
         self.db.execute('CREATE TABLE IF NOT EXISTS meta922(k TEXT PRIMARY KEY,v TEXT)')
         self.confluence_alert_since = now()
@@ -6124,7 +6152,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 <input id="demoRef50" autocomplete="off" maxlength="120">
 <label for="demoQty50">BTC 수량</label><input id="demoQty50" inputmode="decimal" placeholder="0.001">
 <div class="ops-switch"><button type="submit" value="place">데모 지정가 제출</button><button type="submit" value="reconcile">체결 대조</button><button type="submit" value="cancel">미체결 취소</button><button type="submit" value="list">최근 주문</button></div></form>
-<div id="demoResult50" role="status"></div></details></article><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></section>
+<div id="demoResult50" role="status"></div></details></article><article><h2>Toobit 모의 자동매매</h2><div id="toobitPaperStatus">Toobit 확정봉 수신 대기</div><div class="ops-switch"><button type="button" id="toobitPaperToggle" disabled>모의 설정</button></div></article><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></section>
 </main><script>
 const $=id=>document.getElementById(id),num=(v,n=2)=>v==null?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n}),pct=v=>v==null?'—':num(v*100,2)+'%',esc=v=>String(v??'—').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])),kv=(a,b)=>'<div class="kv"><span>'+esc(a)+'</span><span>'+esc(b)+'</span></div>',date=v=>new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 let state=null,n=60,offset=0,stateRequest=null,points=new Map(),lastX=null,lastDist=null;
@@ -7270,6 +7298,51 @@ $('demoForm50').addEventListener('submit',async event=>{
  }catch(_){out.textContent='응답 지연 · 다시 제출하기 전에 주문 조회'}
  finally{for(const b of $('demoForm50').querySelectorAll('button'))b.disabled=false}
 });
+let toobitPaperState=null;
+const paperStates={waiting:'지정가 대기',open:'모의 체결',TP:'익절',SL:'손절',timeout:'시간 종료',
+ cancelled:'미체결 취소',unfilled:'미체결',gap:'자료 공백',ambiguous:'봉 안 순서 미확정'};
+function renderToobitPaper(p){
+ toobitPaperState=p;
+ const a=p.active,q=p.stats||{};
+ $('toobitPaperStatus').innerHTML=kv(p.symbol,p.connected?'Toobit 확정봉 연결':p.error||'확정봉 수신 대기')+
+  kv('최근 확정 종가',p.asof?num(p.price,1)+' · '+date(p.asof)+' KST':'—')+
+  kv('신규 모의 주문',p.enabled?'ON':'OFF')+
+  kv('최근 7일 신호 / 평가 거래',(q.signals??0)+' / '+(q.trades??0)+'건')+
+  kv('수수료 차감 평균',pct(q.mean))+
+  (a?kv('현재 모의 주문',(a.side===1?'LONG':'SHORT')+' · '+(paperStates[a.status]||a.status))+
+     kv('지정가 / TP / SL',[a.lim,a.tp,a.sl].map(v=>num(v,1)).join(' / ')):'')+
+  ((p.history||[]).length?'<details><summary>모의 주문 이력</summary>'+
+    p.history.map(r=>kv(date(r.created)+' · '+(r.side===1?'LONG':'SHORT'),
+                       (paperStates[r.status]||r.status)+' · '+pct(r.net))).join('')+'</details>':'')+
+  '<small>SMC 구역·대량 체결 흡수·XGBoost 가점 후보 · Toobit 확정봉 평가 · 페이백 60% 가정</small>';
+ const button=$('toobitPaperToggle');
+ button.textContent=p.enabled?'모의 신규 진입 끄기':'모의 신규 진입 켜기';
+ button.disabled=false;
+}
+async function refreshToobitPaper(){
+ try{
+  const response=await fetch('/api/toobit-paper',{cache:'no-store'});
+  if(!response.ok)throw Error();
+  renderToobitPaper(await response.json());
+ }catch(_){$('toobitPaperStatus').textContent='Toobit 모의 상태 조회 지연'}
+}
+$('toobitPaperToggle').onclick=async()=>{
+ if(!toobitPaperState)return;
+ let password=window.prompt('관리자 비밀번호');
+ if(password===null)return;
+ const headers={'Content-Type':'application/json','X-SMC50':'paper',
+  Authorization:'Basic '+btoa(unescape(encodeURIComponent('admin:'+password)))};
+ password=null;
+ $('toobitPaperToggle').disabled=true;
+ try{
+  const response=await fetch('/api/toobit-paper',{method:'POST',headers,
+   body:JSON.stringify({enabled:!toobitPaperState.enabled})});
+  if(!response.ok)throw Error('저장 실패 · HTTP '+response.status);
+  renderToobitPaper(await response.json());
+ }catch(error){$('toobitPaperStatus').textContent=error.message}
+ finally{$('toobitPaperToggle').disabled=false}
+};
+setInterval(()=>{if(page916==='menu')refreshToobitPaper()},15000);
 function go916(name){
  if(!$('page-'+name))return;
  page916=name;
@@ -7282,7 +7355,7 @@ function go916(name){
  window.scrollTo(0,0);
  if(state)renderPage916(state);
  if(name==='chart')requestAnimationFrame(draw);
- if(name==='menu')refreshTerminal50();
+ if(name==='menu'){refreshTerminal50();refreshToobitPaper()}
 }
 document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>go916(e.dataset.go));
 document.querySelectorAll('[data-tf]').forEach(e=>e.onclick=()=>{$('tf').value=e.dataset.tf;document.querySelectorAll('[data-tf]').forEach(b=>b.setAttribute('aria-pressed',String(b===e)));$('tf').dispatchEvent(new Event('change'))});
@@ -7764,6 +7837,20 @@ def make_app(e,password='',run=True):
                                       backup_at=paper.backup_at,backup_error=paper.backup_error),
                                  headers={'Cache-Control':'no-store'})
 
+    async def toobit_paper_api(req):
+        if req.method=='POST':
+            auth40(req)
+            if req.headers.get('X-SMC50')!='paper' or req.content_type!='application/json':
+                raise web.HTTPForbidden()
+            try:
+                data=await req.json()
+            except (ValueError,TypeError):
+                raise web.HTTPBadRequest(text='모의 설정 형식 오류')
+            if not isinstance(data,dict) or set(data)!={'enabled'} or type(data['enabled']) is not bool:
+                raise web.HTTPBadRequest(text='모의 자동진입 상태를 확인하세요')
+            e.toobit_paper.configure(data['enabled'],now())
+        return web.json_response(e.toobit_paper.state(now()),headers={'Cache-Control':'no-store'})
+
     async def demo47(req):
         auth40(req)
         if req.method=='POST' and (req.headers.get('X-SMC47')!='demo' or req.content_type!='application/json'):
@@ -7832,14 +7919,17 @@ def make_app(e,password='',run=True):
             tasks.append(asyncio.create_task(e.terminal20.burst.loop()))
             tasks.append(asyncio.create_task(e.terminal20.ensemble.loop()))
             tasks.append(asyncio.create_task(confluence_alert_loop(e)))
+            tasks.append(asyncio.create_task(toobit_paper_loop(e)))
             if demo.enabled:
                 tasks.append(asyncio.create_task(reconcile_demo_positions()))
         yield
         for t in tasks:t.cancel()
-        await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.bonus_trial.db.close();e.macro131.db.close();e.db.close()
+        await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.bonus_trial.db.close();e.toobit_paper.db.close();e.macro131.db.close();e.db.close()
     app.router.add_get('/accuracy-v42', accuracy42)
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
+    app.router.add_get('/api/toobit-paper',toobit_paper_api)
+    app.router.add_post('/api/toobit-paper',toobit_paper_api)
     app.router.add_get('/api/demo47',demo47)
     app.router.add_post('/api/demo47',demo47)
     app.router.add_post('/api/research-alerts',research_alerts)

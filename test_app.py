@@ -320,7 +320,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.directory.cleanup)
         self.db_path = Path(self.directory.name) / 'smc900.sqlite3'
         self.engine = app.Engine(self.db_path)
-        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db,self.engine.bonus_trial.db,
+        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db,self.engine.bonus_trial.db,self.engine.toobit_paper.db,
                    self.engine.terminal20.reversal_db):
             self.addCleanup(db.close)
 
@@ -676,6 +676,18 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 response=await client.post('/api/demo47',headers=headers,json={'action':'place','confirm':True})
                 self.assertEqual(response.status,503)
 
+    async def test_toobit_endpoint_can_toggle_only_paper_with_admin_auth(self):
+        async with TestClient(TestServer(app.make_app(self.engine,password='test-pass',run=False))) as client:
+            response=await client.post('/api/toobit-paper',json={'enabled':False})
+            self.assertEqual(response.status,401)
+            auth='Basic '+base64.b64encode(b'admin:test-pass').decode()
+            headers={'Authorization':auth,'X-SMC50':'paper'}
+            response=await client.post('/api/toobit-paper',headers=headers,json={'enabled':True,'live':True})
+            self.assertEqual(response.status,400)
+            response=await client.post('/api/toobit-paper',headers=headers,json={'enabled':False})
+            state=await response.json()
+            self.assertEqual((state['mode'],state['enabled'],state['live']),('PAPER',False,False))
+
     async def test_accuracy_report_handles_empty_database(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
             home = await client.get('/')
@@ -820,7 +832,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         try:
             self.assertEqual(reopened.research_alerts, dict.fromkeys(defaults, True))
         finally:
-            for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,
+            for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,
                        reopened.macro131.db, reopened.db):
                 db.close()
 
