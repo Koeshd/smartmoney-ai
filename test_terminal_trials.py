@@ -23,3 +23,16 @@ class TerminalTrialsTests(unittest.TestCase):
             self.assertEqual(gates[1]['counts'], {'models':1})
             self.assertEqual(records[0]['groups'], ['direction_challenger_3'])
             self.assertEqual(records[0]['at'], 220000)
+
+    def test_footprint_requires_complete_verified_minutes_and_preserves_quote_volume(self):
+        with sqlite3.connect(':memory:') as db:
+            db.row_factory=sqlite3.Row
+            db.execute('CREATE TABLE profile2000(s INTEGER PRIMARY KEY,bin REAL,profile TEXT,grade TEXT)')
+            rows=[(0,10,'[[100,[200,100]]]','strict'),
+                  (60000,10,'[[100,[300,50]]]','anchored_open'),
+                  (120000,10,'[[110,[100,150]]]','invalid')]
+            db.executemany('INSERT INTO profile2000 VALUES(?,?,?,?)',rows)
+            self.assertEqual(terminal_trials.footprint(db,180000)['levels'],[])
+            db.execute("UPDATE profile2000 SET grade='strict' WHERE s=120000")
+            result=terminal_trials.footprint(db,180000)
+            self.assertEqual((result['verified'],result['delta']),(3,300))

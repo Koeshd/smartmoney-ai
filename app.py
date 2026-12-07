@@ -4,8 +4,8 @@ from collections import OrderedDict, defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
-import chart_research, external_ensemble, operations, terminal_trials, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.4.0-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+import chart_research, external_ensemble, operations, terminal_trials, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
+VERSION='V46.0.0-RESEARCH'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3376,6 +3376,32 @@ class XGBChart:
                         f'\n2차 목표가 {signal["tp2"]:,.2f}\n3차 목표\n🎯 목표가 {signal["tp3"]:,.2f}'
                         f'\n신호 ID {operations.signal_id("xgb",s,tf,signal["side"])}'
                         '\n차트 연구용 후보')
+        if tf==3 and self.e.connected and self.e.ack and s==bucket(current-16000,3)-STEP:
+            await self.record_path_trial(rows,s,notices)
+
+    async def record_path_trial(self,rows,stamp,notices):
+        # Ignore historical replay signals and score the latest observable pivot only.
+        if len(rows)<30 or not xgb_first_hit.pivot_side(rows,len(rows)-1):
+            return
+        minutes=self.e.rows(1,stamp+STEP,3*len(rows))
+        score=await asyncio.to_thread(xgb_first_hit.analyze,rows,minutes,stamp+STEP)
+        observed=now()
+        if score is None or stamp!=bucket(observed-16000,3)-STEP:
+            return
+        groups=['xgb_path_population']
+        if any(m['s']==stamp and m['side']==score['side'] for m in notices):
+            groups.append('xgb_path_reference')
+        if score['selected']:
+            groups.append('xgb_path_challenger')
+        ref=operations.signal_id('xgb_path',stamp,3,score['side'])
+        saved=self.e.db.execute("SELECT v FROM meta922 WHERE k='xgb_path_trial'").fetchone()
+        records=json.loads(saved[0]) if saved else []
+        if records and records[-1]['s']>=stamp:
+            return
+        records.append(dict(s=stamp,at=observed,groups=groups,id=ref,**score))
+        with self.e.db:
+            self.e.db.execute("INSERT OR REPLACE INTO meta922(k,v) VALUES('xgb_path_trial',?)",
+                              (json.dumps(records[-1500:]),))
 
     async def loop(self):
         while True:
@@ -3424,7 +3450,7 @@ def operations_snapshot(path,t):
             stamp,side,kind = mark['s'],mark['side'],mark['kind']
             records.append(dict(s=stamp, at=stamp+STEP+16000, side=side,
                                 groups=[kind], id=operations.signal_id(kind,stamp,3,side)))
-        for key in ('ops_candidates','external_consensus_marks','ops_live_studies'):
+        for key in ('ops_candidates','external_consensus_marks','ops_live_studies','xgb_path_trial'):
             saved = db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()
             for mark in json.loads(saved[0]) if saved else []:
                 if not since<=mark.get('at',0)<=t:
@@ -3457,7 +3483,10 @@ def operations_snapshot(path,t):
             ref=msg.rsplit('\n신호 ID ',1)[-1].splitlines()[0]
             if ref in ids:
                 alerts[ref]=status
+        level_audit=terminal_trials.level_results(db,bars,bucket(cutoff,3),sr_reaction132)
         return dict(board=board,trace=trace,paper=paper,alerts=alerts,direction_gates=gates,
+                    level_audit=level_audit,footprint=terminal_trials.footprint(db,bucket(t-95000,3)),
+                    entry_trials=operations.route_report(records,prices,end),
                     coverage=operations.coverage(db,cutoff))
 
 
@@ -3557,6 +3586,9 @@ def capture_direction_trials(e,t):
                 final = final_signals42(e.db,t,{str(tf):decision},e.fusion13.quality(t)['ready'])[str(tf)]
                 stage,reason = ('final','검증 진입 판정') if final['side'] else ('entry',final['reason'])
         terminal_trials.save(e.db,tf,stamp,t,stage,reason,reference,challenger)
+        if tf==3 and t-close<=45000 and close%3600000==0 and ready:
+            levels=sr_state132(e,tf,t,e.live.get('price')).get('levels',())
+            terminal_trials.save_levels(e.db,close,t,levels)
         e.direction_trial_stamps[tf] = stamp
 
 
@@ -5949,6 +5981,9 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 <small>최근 7일 · 관측 뒤 첫 완전한 1분봉 시가 · 15분간 ±0.30% · 수수료 0</small>
 <div id="opsModes" class="ops-switch" aria-label="성과 종류"><button data-ops-mode="live" aria-pressed="true">실시간</button><button data-ops-mode="history" aria-pressed="false">과거 재생</button></div>
 <div id="opsBoard">자료 수신 대기</div></article>
+<article><details open><summary>지지·저항 사전 예측 검증</summary><div id="levelAudit424">자료 수신 대기</div></details></article>
+<article><details><summary>Bybit 검증 풋프린트 · 3분</summary><div id="footprint424">자료 수신 대기</div></details></article>
+<article><details><summary>진입가·목표가·손절가 모의 비교</summary><div id="routeAudit424">자료 수신 대기</div></details></article>
 <article><h2>데이터 복구 상태</h2><div id="opsRecovery">자료 수신 대기</div></article>
 <article><h2>신호·체결·텔레그램 대조</h2>
 <input id="opsSearch" type="search" aria-label="신호 ID 검색" placeholder="텔레그램 신호 ID 검색">
@@ -6425,6 +6460,7 @@ for(const tf of [1,3,5]){
  opsNames['direction_reference_'+tf]=tf+'분 기존 방향';
  opsNames['direction_challenger_'+tf]=tf+'분 개선 연구';
 }
+Object.assign(opsNames,{xgb_path_population:'검증 가능한 반전 후보',xgb_path_reference:'기존 XGBoost',xgb_path_challenger:'TP 선도달 XGBoost'});
 Object.assign(opsNames,{
  confluence_trend:'VWAP·수급 · 추세 지속',confluence_cross:'VWAP·수급 · 횡보 중 회복',
  breakout_flow_aligned:'돌파 안착 · 매도 우세',breakout_flow_opposite:'돌파 안착 · 매수 우세',
@@ -6437,6 +6473,23 @@ const opsAlert={pending:'전송 대기',sent:'서버 전송 성공',failed:'전�
 function renderOps(){
  if(!opsData)return;
  const d=opsData;
+ const audit=d.level_audit||{}, metricLabels={reach:'도달',bounce:'도달 후 반등',breakout:'도달 후 돌파'};
+ $('levelAudit424').innerHTML='<small>실제 기록 시점 이후 첫 완전한 3분봉부터 검증합니다.</small>'+
+  Object.entries(audit.metrics||{}).map(([key,m])=>kv(metricLabels[key]+' · '+m.n+'건',
+   '예측 평균 '+pct(m.average)+' · 관측 '+pct(m.observed)+' · Brier '+num(m.brier,3))).join('')+
+  kv('평가 대기 / 자료 공백 / 순서 불명',[audit.pending,audit.missing,audit.ambiguous].map(n=>n??0).join(' / '));
+ const fp=d.footprint||{};
+ const fpRows=(fp.levels||[]).map(level=>'<tr><th scope="row">'+num(level.price,1)+'</th><td>'+num(level.buy,0)+
+  '</td><td>'+num(level.sell,0)+'</td><td>'+num(level.buy-level.sell,0)+'</td></tr>').join('');
+ $('footprint424').innerHTML=kv('검증 1분봉',(fp.verified??0)+' / '+(fp.minutes||3))+
+  (fp.end?kv('구간 종료',date(fp.end)):'')+
+  (fpRows?kv('전체 델타',num(fp.delta,0)+' USDT')+'<div class="scroll"><table><thead><tr><th>가격대</th><th>매수 USDT</th><th>매도 USDT</th><th>델타</th></tr></thead><tbody>'+fpRows+'</tbody></table></div>':
+   '<small>연속 3분 실측 체결이 확인되면 표시합니다.</small>');
+ const routes={base:'시가 · TP 0.30% / SL 0.30%',reward:'시가 · TP 0.40% / SL 0.20%',
+  limit:'0.10% 되돌림 지정가 · TP/SL 0.30%'};
+ $('routeAudit424').innerHTML='<small>동일 실시간 후보 · 수수료 0 · 지정가는 이후 첫 3분 동안 평가</small>'+
+  (d.entry_trials||[]).map(r=>kv((opsNames[r.engine]||r.engine)+' · '+routes[r.route],
+   '평가 '+r.evaluated+'/'+r.candidates+' · 미체결 '+r.unfilled+' · 평균 '+pct(r.mean)+' · 최대 낙폭 '+pct(r.drawdown))).join('');
  const groups=['confluence','xgb','breakout','absorption'];
  const rows=groups.map(name=>[1,-1].map(side=>{
   const row=d.board.find(r=>r.engine===name&&r.side===side);
@@ -6460,6 +6513,7 @@ function renderOps(){
  const vetoCount=name=>d.board.filter(r=>r.engine==='matched_veto_'+name).reduce((n,r)=>n+r.candidates,0);
  const detailOpen=[...$('opsBoard').querySelectorAll('details')].map(el=>el.open);
  const trials=[1,3,5].flatMap(tf=>[1,-1].flatMap(side=>['reference','challenger'].map(k=>['direction_'+k+'_'+tf,side])));
+ const xgbTrials=[1,-1].flatMap(side=>['xgb_path_population','xgb_path_reference','xgb_path_challenger'].map(name=>[name,side]));
  const gateNames={connection:'연결',candles:'확정봉',models:'AI 판정',flow:'체결',entry:'진입 조건',final:'최종 확정'};
  const gates=(d.direction_gates||[]).map(row=>kv(row.tf+'분 · '+row.n+'회',
   Object.entries(row.counts).map(([k,v])=>(gateNames[k]||k)+' '+v+'회').join(' · ')||'관측 대기')).join('');
@@ -6473,6 +6527,8 @@ function renderOps(){
   kv('업데이트 후 차단 사유 · 중복 집계','대량 체결 '+vetoCount('large')+'건 · 호가벽 '+vetoCount('wall')+'건')+'</details>'+
   '<details><summary>1·3·5분 AI 판정 병렬 검증</summary>'+outcomeTable(trials)+
   '<small>최근 24시간 방향 비교 · 관측 시각과 모의 진입 기준 공통</small>'+gates+'</details>'+
+  '<details><summary>XGBoost 반전 · 선도달 모델</summary>'+outcomeTable(xgbTrials)+
+  '<small>같은 확정봉 후보에서 기존 모델과 TP1·SL 선도달 모델을 비교합니다.</small></details>'+
   '<small>결측·동봉 순서 미확정은 성과 분모에서 제외합니다.</small>';
  const causeLabels={price_missing:'가격봉 누락',oi_missing:'OI 미수신',pending:'체결 검증 기록 없음',
   session_partial:'구독 구간 불완전',aggregate_unverified:'분봉 집계 검증 미완료',
@@ -6500,6 +6556,7 @@ function renderOpsTrace(){
   (r.external_reason?kv('외부 비교',r.venue_count+'개 거래소 · '+r.external_reason)+kv('대량 체결·호가 비교',r.liquidity_reason):'')+
   (r.micro?kv('대량 체결 / 호가벽',[r.micro.large,r.micro.wall].map(v=>v===1?'매수 우세':v===-1?'매도 우세':v===0?'중립':'자료 없음').join(' / ')):'')+
   (r.baseline_side!=null?kv('동시 기존 최종 판정',r.baseline_side===1?'LONG':r.baseline_side===-1?'SHORT':'대기'):'')+
+  (r.score!=null?kv('선도달 모델 점수',num(r.score,3)+' · 보정 확률 '+(r.p==null?'검증 표본 부족':pct(r.p))):'')+
   kv('진입 / TP1 / SL',[o.entry,o.tp,o.sl].map(v=>num(v)).join(' / '))+
   (o.start?kv('진입 시각',date(o.start)):'')+(o.end?kv('확인 봉 마감 / 가격',date(o.end)+' · '+num(o.exit)):'')+
   kv('거래당 손익',pct(o.gross))+'</details>';

@@ -46,7 +46,7 @@ def comparison_groups(groups, micro=None, side=None):
     return result
 
 
-def evaluate(candidate, prices, end):
+def evaluate(candidate, prices, end, *, target=.003, stop=.003, limit_offset=0):
     """Enter at the first entire minute after observation, then use symmetric barriers."""
     start = (candidate['at'] // MINUTE + 1) * MINUTE
     finish = start + 15 * MINUTE
@@ -55,15 +55,35 @@ def evaluate(candidate, prices, end):
     bars = [prices.get(t) for t in range(start, finish, MINUTE)]
     if any(bar is None for bar in bars):
         return dict(status='gap')
-    entry = bars[0]['o']
     side = candidate['side']
-    tp, sl = entry * (1 + side * .003), entry * (1 - side * .003)
+    entry = bars[0]['o']
+    intrabar = False
+    if limit_offset:
+        limit = entry*(1-side*limit_offset)
+        for i, row in enumerate(bars[:3]):
+            if side*(row['o']-limit)<=0:
+                entry = row['o']
+                break
+            if side*((row['l'] if side==1 else row['h'])-limit)<=0:
+                entry = limit
+                intrabar = True
+                break
+        else:
+            return dict(status='unfilled',start=start,limit=limit)
+        bars = bars[i:]
+        start=bars[0]['s']
+    tp, sl = entry * (1 + side * target), entry * (1 - side * stop)
     status, price, event = 'timeout', bars[-1]['c'], finish
     for bar in bars:
         top, bottom = (bar['h'], bar['l']) if side == 1 else (bar['l'], bar['h'])
         opened = bar['o']
         fail = side * (bottom - sl) <= 0
         hit = side * (top - tp) >= 0
+        if intrabar:
+            if hit:
+                return dict(status='ambiguous', start=start, entry=entry, tp=tp, sl=sl)
+            opened = entry
+            intrabar = False
         if side * (opened - sl) <= 0:
             status, price = 'sl', opened
         elif side * (opened - tp) >= 0:
@@ -86,16 +106,34 @@ def summary(results):
     complete = sorted((r for r in results if r.get('gross') is not None),
                       key=lambda r: (r['end'], r['start']))
     streak = longest = 0
+    equity = peak = drawdown = 0
     for result in complete:
         streak = streak + 1 if result['gross'] < 0 else 0
         longest = max(streak, longest)
+        equity += result['gross']
+        peak = max(peak,equity)
+        drawdown = max(drawdown,peak-equity)
     return dict(candidates=len(results), evaluated=len(complete),
                 pending=sum(r['status']=='pending' for r in results),
                 unverified=sum(r['status'] in ('ambiguous','gap') for r in results),
                 tp=sum(r['status']=='tp' for r in complete),
                 sl=sum(r['status']=='sl' for r in complete),
+                unfilled=sum(r['status']=='unfilled' for r in results),
+                drawdown=drawdown if complete else None,
                 mean=fmean(r['gross'] for r in complete) if complete else None,
                 loss_streak=longest if complete else None)
+
+
+def route_report(records,prices,end):
+    routes = {'base':{},'reward':dict(target=.004,stop=.002),'limit':dict(limit_offset=.001)}
+    groups = defaultdict(list)
+    for record in records:
+        for name in ('confluence_live','breakout_live'):
+            if name in record['groups']:
+                for route,settings in routes.items():
+                    groups[name,route].append(evaluate(record,prices,end,**settings))
+    return [dict(engine=name,route=route,**summary(results))
+            for (name,route),results in sorted(groups.items())]
 
 
 def report(candidates, prices, end):

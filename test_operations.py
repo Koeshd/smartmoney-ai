@@ -63,3 +63,14 @@ class OperationTests(unittest.TestCase):
             self.assertIsNone(operations.missing_price_window(db,1,180000,3))
         finally:
             db.close()
+
+    def test_retest_route_does_not_credit_a_target_on_ambiguous_fill_bar(self):
+        m=operations.MINUTE
+        candidate=dict(at=0,side=1)
+        prices={i*m:dict(s=i*m,o=100,h=100,l=100,c=100) for i in range(1,16)}
+        self.assertEqual(operations.evaluate(candidate,prices,16*m,limit_offset=.001)['status'],'unfilled')
+        prices[m].update(l=99.8,h=101)
+        self.assertEqual(operations.evaluate(candidate,prices,16*m,limit_offset=.001)['status'],'ambiguous')
+        prices[m].update(h=100)
+        prices[2*m]['h']=101
+        self.assertEqual(operations.evaluate(candidate,prices,16*m,limit_offset=.001)['status'],'tp')
