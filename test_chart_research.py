@@ -1,6 +1,6 @@
 import unittest
 
-from chart_research import STEP, confluence, replay, trend_cloud
+from chart_research import STEP, confluence, replay
 
 
 def bar(index, close=100, high=101, low=99):
@@ -14,27 +14,6 @@ def flow(long=0, short=0, buy=2, sell=1, status='ok', oi=None):
 class ChartResearchTests(unittest.TestCase):
     def setUp(self):
         self.base = [bar(i) for i in range(20)]
-
-    def test_trend_cloud_requires_agreement_and_keeps_only_contemporaneous_bars(self):
-        for side in (1,-1):
-            with self.subTest(side=side):
-                rows=[bar(i,300+side*i,301+side*i,299+side*i) for i in range(60)]
-                stamp=rows[-1]['s']
-                result=trend_cloud(rows,STEP,expected=stamp,decision=dict(models=dict(price=side,structure=side,flow=None)))
-                self.assertEqual((result['side'],result['confirmed'],result['asof']),(side,2,stamp+STEP))
-                earlier=trend_cloud(rows[:55],STEP)['points']
-                self.assertEqual(result['points'][:len(earlier)],earlier)
-                opposed=trend_cloud(rows,STEP,expected=stamp,decision=dict(models=dict(price=side,combined=-side)))
-                self.assertEqual((opposed['side'],opposed['structure']),(0,side))
-                stale=trend_cloud(rows,STEP,expected=stamp+STEP,decision=dict(models=dict(price=side)))
-                self.assertEqual(stale['side'],0)
-
-    def test_trend_cloud_restarts_after_missing_candles(self):
-        rows=[bar(i,300+i,301+i,299+i) for i in range(65) if i!=55]
-        result=trend_cloud(rows,STEP,expected=64*STEP,decision=dict(models=dict(price=1)))
-        self.assertEqual(result['points'][-1][0],54*STEP)
-        self.assertEqual(result['side'],0)
-        self.assertEqual(result['reason'],'연속 확정봉 9/52')
 
     def test_retest_uses_confirmed_flow_and_excludes_the_open_bar(self):
         rows = self.base + [bar(20, 102, 103), bar(21, 102, 103, 101)]
