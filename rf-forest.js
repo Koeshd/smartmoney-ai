@@ -1,4 +1,4 @@
-/* SmartMoney의 브라우저용 랜덤 포레스트. 사용자가 제공한 Pine 로직을 옮겼습니다. */
+/* SmartMoney의 랜덤 포레스트. 차트와 서버가 이 계산을 함께 사용합니다. */
 (() => {
   const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
   const cap = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -136,6 +136,15 @@
 
   const EMPTY = { total: 0, wins: 0, losses: 0, pnl: 0, profit: 0, loss: 0 };
 
+  function recordResult(stats, pnl) {
+    stats.total++;
+    stats.wins += Number(pnl > 0);
+    stats.losses += Number(pnl <= 0);
+    stats.pnl += pnl;
+    stats.profit += Math.max(pnl, 0);
+    stats.loss += Math.max(-pnl, 0);
+  }
+
   function replay(bars, config) {
     const features = makeFeatures(bars, config), history = [], outcomes = [], trades = [];
     let open = [], previous = { 1: false, '-1': false }, last = { 1: -Infinity, '-1': -Infinity };
@@ -173,12 +182,7 @@
         if (!close) return true;
         const pnl = 100 * trade.side * (close.exit - trade.entry) / trade.entry;
         Object.assign(trade, close, { end: bar.s, pnl });
-        stats.total++;
-        stats.wins += Number(pnl > 0);
-        stats.losses += Number(pnl <= 0);
-        stats.pnl += pnl;
-        stats.profit += Math.max(pnl, 0);
-        stats.loss += Math.max(-pnl, 0);
+        recordResult(stats, pnl);
         if (config.adaptiveOn) {
           outcomes.push(pnl);
           if (outcomes.length > config.adaptLookback) outcomes.shift();
@@ -192,10 +196,41 @@
     return { bars: bars.length, latest, trades, stats };
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { replay, resolveTrade, estimate };
-  else self.onmessage = ({ data }) => {
+  function chartReplay(bars, config, step, liveStart) {
+    if (!bars.length || !step) return replay(bars, config);
+    let tail = bars.length - 1;
+    while (tail && bars[tail].s - bars[tail - 1].s === step && bars[tail - 1].s >= liveStart) tail--;
+    const live = replay(bars.slice(tail), config);
+    if (!tail) return live;
+    const trades = [];
+    const stats = { ...live.stats };
+    // Older chart pages may add context. Keep the current prediction fixed to the live window.
+    for (let start = 0; start < tail;) {
+      let end = start + 1;
+      while (end < bars.length && bars[end].s - bars[end - 1].s === step) end++;
+      for (const trade of replay(bars.slice(start, end), config).trades) {
+        if (trade.s >= bars[tail].s) break;
+        trades.push(trade);
+        if (Number.isFinite(trade.pnl)) recordResult(stats, trade.pnl);
+      }
+      start = end;
+    }
+    return { ...live, bars: bars.length, trades: trades.concat(live.trades), stats };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { replay, resolveTrade, estimate, chartReplay };
+    if (require.main === module && process.argv[2] === '--survey') {
+      const { config, frames } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+      const signals = Object.fromEntries(Object.entries(frames).map(([tf, bars]) => {
+        const result = chartReplay(bars, config, Number(tf) * 60000, bars[0]?.s);
+        return [tf, result.latest?.emitted ? result.trades.at(-1) : null];
+      }));
+      process.stdout.write(JSON.stringify(signals));
+    }
+  } else self.onmessage = ({ data }) => {
     try {
-      self.postMessage({ key: data.key, result: replay(data.bars, data.config) });
+      self.postMessage({ key: data.key, result: chartReplay(data.bars, data.config, data.step, data.liveStart) });
     } catch {
       self.postMessage({ key: data.key, error: true });
     }

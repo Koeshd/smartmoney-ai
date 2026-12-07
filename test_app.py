@@ -834,7 +834,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.telegram = True
         headers = {'Authorization': 'Basic ' + base64.b64encode(b'admin:test-secret').decode()}
         settings = '/api/research-alerts'
-        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False}
+        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False, 'rf': True}
         async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
             state = await client.get('/api/state?tf=3')
             self.assertEqual((await state.json())['research_alerts'], defaults)
@@ -866,10 +866,14 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await again.json(), dict.fromkeys(defaults, True))
             self.assertEqual([r[0] for r in e.db.execute('SELECT status FROM outbox ORDER BY id')],
                              ['expired', 'pending', 'expired'])
+            e.queue_research('rf', '랜덤 포레스트 후보')
+            disabled_rf = await client.post(settings, headers=headers, json={'rf': False})
+            self.assertFalse((await disabled_rf.json())['rf'])
+            self.assertEqual(e.db.execute('SELECT status FROM outbox ORDER BY id DESC LIMIT 1').fetchone()[0], 'expired')
 
         reopened = app.Engine(self.db_path)
         try:
-            self.assertEqual(reopened.research_alerts, dict.fromkeys(defaults, True))
+            self.assertEqual(reopened.research_alerts, dict(dict.fromkeys(defaults, True), rf=False))
         finally:
             for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,reopened.bybit_score.db,reopened.bybit_live.db,
                        reopened.macro131.db, reopened.db):

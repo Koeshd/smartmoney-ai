@@ -1,0 +1,100 @@
+"""Telegram research alerts driven by the same Random Forest replay as the chart."""
+
+import asyncio
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+
+
+FRAMES = (1, 3, 5)
+MINUTE = 60_000
+LIVE_BARS = 350
+MODEL_CONFIG = dict(anchor='RSI', anchorLen=14, trendLen=20, momLen=10, lookback=60,
+                    numTrees=30, numTreesReg=20, probThreshold=.60, signalCooldown=10,
+                    adaptiveOn=True, adaptLookback=5, adaptMaxBoost=.08, atrMultTP=2,
+                    atrMultSL=2, tpSlLen=14, lineLookback=20, adxFilterOn=False,
+                    adxLen=14, adxThreshold=25)
+
+
+def calculate(frames):
+    engine = Path(__file__).with_name('rf-forest.js')
+    result = subprocess.run([os.environ.get('RF_NODE', 'node'), str(engine), '--survey'],
+                            input=json.dumps(dict(config=MODEL_CONFIG, frames=frames)),
+                            capture_output=True, encoding='utf8', timeout=12, check=True)
+    return json.loads(result.stdout)
+
+
+class Alerts:
+    def __init__(self, since):
+        self.since = since
+        self.checked = {}
+        self.error = ''
+
+    async def tick(self, e, clock, alert_time):
+        t = clock()
+        if not (e.telegram and e.research_alerts['rf'] and e.connected and e.ack and 0 <= t-e.last < 30000):
+            return
+        frames = {}
+        for tf in FRAMES:
+            step = tf * MINUTE
+            close = (t-16000) // step * step
+            stamp = close-step
+            if close <= self.since or t-close >= MINUTE or self.checked.get(tf, -1) >= stamp:
+                continue
+            rows = e.contiguous(tf, close, LIVE_BARS)
+            if len(rows) < MODEL_CONFIG['lookback'] + MODEL_CONFIG['trendLen']:
+                continue
+            frames[tf] = [{k:r[k] for k in ('s','o','h','l','c','v')} for r in rows]
+        if not frames:
+            return
+        since = self.since
+        results = await asyncio.to_thread(calculate, frames)
+        finished = clock()
+        if (self.since != since or not e.research_alerts['rf'] or not e.connected or not e.ack
+                or not 0 <= finished-e.last < 30000):
+            return
+        checked = {}
+        with e.db:
+            for tf, rows in frames.items():
+                bar = rows[-1]
+                stamp = bar['s']
+                if finished-stamp-tf*MINUTE >= MINUTE:
+                    continue
+                signal = results[str(tf)]
+                if signal:
+                    self._enqueue(e, tf, bar, signal, alert_time)
+                checked[tf] = stamp
+        self.checked.update(checked)
+        self.error = ''
+
+    @staticmethod
+    def _enqueue(e, tf, bar, signal, alert_time):
+        stamp, side = bar['s'], signal['side']
+        price, tp, sl, score = (signal[k] for k in ('entry','tp','sl','probability'))
+        if (signal['s'] != stamp or side not in (1, -1) or price != bar['c']
+                or not all(math.isfinite(v) for v in (price,tp,sl,score)) or not 0 <= score <= 1
+                or min(price,tp,sl) <= 0 or side*(tp-price) <= 0 or side*(price-sl) <= 0):
+            raise ValueError('Random Forest signal contract')
+        key = f'rf_alert_last_{tf}'
+        previous = e.db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()
+        if previous and int(previous[0]) >= stamp:
+            return
+        direction = 'LONG' if side == 1 else 'SHORT'
+        body = (f'{direction}\nBTCUSDT · {tf}분 · {alert_time(stamp,tf)} (봉 마감)\n'
+                f'모델 점수 {score:.1%} · 기본 설정\n📍 진입가 {price:,.2f}\n'
+                f'🎯 목표가 {tp:,.2f}\n🛑 손절가 {sl:,.2f}\n모의 연구')
+        if e.queue_research('rf', body):
+            e.db.execute('INSERT OR REPLACE INTO meta922(k,v) VALUES(?,?)',(key,str(stamp)))
+
+    async def loop(self, e, clock, alert_time):
+        while True:
+            try:
+                await self.tick(e, clock, alert_time)
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, sqlite3.Error):
+                self.error = '서버 계산 재시도 중'
+                await asyncio.sleep(15)
+            else:
+                await asyncio.sleep(3)
