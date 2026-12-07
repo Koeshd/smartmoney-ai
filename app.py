@@ -4,8 +4,8 @@ from collections import OrderedDict, defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
-import chart_research, external_ensemble, operations, terminal_trials, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V46.0.0-RESEARCH'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+import bybit_demo, chart_research, external_ensemble, operations, recovery_audit, terminal_trials, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
+VERSION='V50.0.0-TERMINAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3383,6 +3383,7 @@ class XGBChart:
         # Ignore historical replay signals and score the latest observable pivot only.
         if len(rows)<30 or not xgb_first_hit.pivot_side(rows,len(rows)-1):
             return
+        rows=self.e.rows(3,stamp+STEP,2000)
         minutes=self.e.rows(1,stamp+STEP,3*len(rows))
         score=await asyncio.to_thread(xgb_first_hit.analyze,rows,minutes,stamp+STEP)
         observed=now()
@@ -4311,6 +4312,9 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at INTEGER,event TEXT,de
 CREATE TABLE IF NOT EXISTS scans(s INTEGER PRIMARY KEY,at INTEGER,detail TEXT);
 CREATE TABLE IF NOT EXISTS pnl(id INTEGER PRIMARY KEY,oid TEXT,at INTEGER,net REAL);
 CREATE INDEX IF NOT EXISTS auto40_pnl_time ON pnl(at);''')
+        self.ledger_issue=recovery_audit.paper_ledger(self.db)
+        self.backup_at=0
+        self.backup_error=''
         self.pnl_cache={};self.cfg=dict(AUTO40_DEFAULT);r=self.db.execute("SELECT v FROM cfg WHERE k='settings'").fetchone()
         if r:self.cfg.update(json.loads(r[0]))
         self.cfg['enabled']=False;self.save();self.active=self.load();self.last_tick=0;self.session=0;self.reason='재시작 · 자동진입 OFF';self.last_scan=0;self.error='';self.alerts=[]
@@ -4350,6 +4354,7 @@ CREATE INDEX IF NOT EXISTS auto40_pnl_time ON pnl(at);''')
         a=self.active
         return a['side']*(p-a['entry'])*a['remain']-p*a['remain']*json.loads(a['plan'])['fee'] if a and a['entry'] and p else 0.
     def blocked(self,t):
+        if self.ledger_issue:return self.ledger_issue
         if not self.connected(t):return '실시간 체결 연결 대기'
         if self.e.execution11.disk_mode!='normal':return '저장 공간 보호'
         if self.e.macro131.risk(t):return '경제 발표 위험 구간'
@@ -4370,6 +4375,7 @@ CREATE INDEX IF NOT EXISTS auto40_pnl_time ON pnl(at);''')
         for k in ('enabled','managed','macro_strict'):
             if type(c[k]) is not bool:raise ValueError(k+' 형식 오류')
         if c['capital']!=self.cfg['capital'] and self.db.execute('SELECT 1 FROM orders LIMIT 1').fetchone():raise ValueError('기존 장부의 초기자본 변경 금지')
+        if c['enabled'] and self.ledger_issue:raise ValueError(self.ledger_issue)
         if c['enabled'] and self.active and self.active['status']=='suspended':raise ValueError('중단 포지션 먼저 정리')
         self.cfg=c;self.save();self.audit(t,'설정 변경',c)
         if not c['enabled']:self.cancel(t,'자동진입 OFF')
@@ -4578,6 +4584,25 @@ async def auto40_loop(e):
         except Exception as ex:
             e.auto40.db.rollback();e.auto40.pnl_cache.clear();e.auto40.active=e.auto40.load();e.auto40.cfg['enabled']=False;e.auto40.error=type(ex).__name__+': '+str(ex)[:100]
         await asyncio.sleep(2)
+
+
+async def ledger_backup_loop(e):
+    paper=e.auto40
+    while True:
+        if e.execution11.writable(now()) and e.execution11.disk_mode=='normal':
+            try:
+                paper.ledger_issue=recovery_audit.paper_ledger(paper.db)
+                source=Path(paper.db.execute('PRAGMA database_list').fetchone()[2])
+                target=source.with_name('auto4000.backup.sqlite3')
+                t=now()
+                age=t-int(target.stat().st_mtime*1000) if target.is_file() else 86400000
+                if age>=86400000:
+                    await asyncio.to_thread(recovery_audit.backup,source,target)
+                paper.backup_at=int(target.stat().st_mtime*1000)
+                paper.backup_error=''
+            except (OSError,sqlite3.Error) as error:
+                paper.backup_error=type(error).__name__
+        await asyncio.sleep(300)
 
 AUTO40_PAGE=r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>SMC V40 · 모의 자동매매</title><style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif;background:#0b111b;color:#e5edf8}*{box-sizing:border-box}body{margin:0 auto;max-width:680px;padding:14px 12px calc(30px + env(safe-area-inset-bottom));font-size:13px}h1{font-size:20px;margin:0}h2{font-size:15px;margin:0 0 10px}a{color:#a8c9ff}article{background:#121c29;border:1px solid #263548;border-radius:13px;padding:12px;margin:10px 0}small,.muted{color:#a8b6c9}.row{display:flex;justify-content:space-between;align-items:center;gap:8px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.metric{background:#192535;padding:9px;border-radius:8px}.metric b{display:block;font-size:19px;margin-top:4px}.up{color:#39d9b4}.dn{color:#fb8295}.warn{color:#e6b66a}input,select,button{font:inherit;font-size:16px;border:1px solid #394a61;border-radius:8px;background:#172638;color:#e5edf8;min-height:44px;padding:8px;width:100%}label{display:block;min-width:0}label span{display:block;margin:0 0 4px;color:#b8c7d8;font-size:12px}button{cursor:pointer;font-weight:700}button:disabled{opacity:.45}button.primary{background:#155e56}button.danger{background:#6b2637}table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}td,th{text-align:left;padding:8px 3px;border-bottom:1px solid #263548;overflow-wrap:anywhere}td:last-child,th:last-child{text-align:right}p{margin:7px 0;overflow-wrap:anywhere}details summary{cursor:pointer;min-height:32px}pre{white-space:pre-wrap;word-break:break-word;font-size:11px} .status{font-weight:700;color:#e6b66a}.tiny{font-size:11px}.levquick{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin:10px 0}.levquick button{font-size:13px;padding:5px;min-height:40px}#pos401[hidden]{display:none}#preview401{display:block;margin-top:5px;line-height:1.6}
@@ -5959,7 +5984,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
   <span class="pill muted" id="conn" role="status">연결 중</span>
 </header>
 <main>
-<section id="page-chart" class="page" aria-label="BTCUSDT 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" data-go="signals"><span>최종 신호</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">₿</span><span class="asset-name"><b>BTCUSDT</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><button id="macroBanner131">경제지표 · 일정 수집 대기</button><div id="macroRisk131" hidden>경제지표 발표 구간 · 변동성 주의 · 연구 전용</div><article id="chart"><article id="macroPopup131" hidden><div class="bar"><small style="color:#f2c96b">핵심 경제지표</small><b id="macroName131"></b><button id="macroClose131" class="right" aria-label="팝업 닫기">닫기</button></div><small id="macroRaw131"></small><div class="macbody131"><div class="macring131" id="macroRing131"><div><strong id="macroCount131">—</strong><small>발표까지</small></div></div><div><small>시장 예상</small><br><strong id="macroForecast131">—</strong><br><small id="macroPrevious131"></small><br><small id="macroActual131"></small></div></div><div class="bar" id="macroScenario131"><button data-scenario="above" aria-pressed="true">예상 상회</button><button data-scenario="equal">부합</button><button data-scenario="below">예상 하회</button><button data-scenario="all">전체</button></div><div class="macstats131" id="macroStats131"></div><small id="macroSpan131"></small><h2 style="margin-top:10px">발표 후 관측</h2><div id="macroMove131" class="macmove131"></div><small id="macroContext131"></small></article><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>BTCUSDT.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
+<section id="page-chart" class="page" aria-label="BTCUSDT 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" data-go="signals"><span>최종 신호</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><small id="chartJumpStatus50" hidden role="status"></small><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">₿</span><span class="asset-name"><b>BTCUSDT</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><button id="macroBanner131">경제지표 · 일정 수집 대기</button><div id="macroRisk131" hidden>경제지표 발표 구간 · 변동성 주의 · 연구 전용</div><article id="chart"><article id="macroPopup131" hidden><div class="bar"><small style="color:#f2c96b">핵심 경제지표</small><b id="macroName131"></b><button id="macroClose131" class="right" aria-label="팝업 닫기">닫기</button></div><small id="macroRaw131"></small><div class="macbody131"><div class="macring131" id="macroRing131"><div><strong id="macroCount131">—</strong><small>발표까지</small></div></div><div><small>시장 예상</small><br><strong id="macroForecast131">—</strong><br><small id="macroPrevious131"></small><br><small id="macroActual131"></small></div></div><div class="bar" id="macroScenario131"><button data-scenario="above" aria-pressed="true">예상 상회</button><button data-scenario="equal">부합</button><button data-scenario="below">예상 하회</button><button data-scenario="all">전체</button></div><div class="macstats131" id="macroStats131"></div><small id="macroSpan131"></small><h2 style="margin-top:10px">발표 후 관측</h2><div id="macroMove131" class="macmove131"></div><small id="macroContext131"></small></article><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>BTCUSDT.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
 <div hidden><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
@@ -5989,7 +6014,13 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 <input id="opsSearch" type="search" aria-label="신호 ID 검색" placeholder="텔레그램 신호 ID 검색">
 <div id="opsTrace">자료 수신 대기</div></article><article><a href="/auto40" style="display:block;padding:10px;color:#49d8b1;font-weight:700">V40 독립 모의 자동매매 관리 →</a><a href="/auto40#accuracy4021" style="display:block;padding:10px;color:#a8c9ff;font-weight:700">적중률 검증 바로가기 →</a></article><article id="terminal20Card"><div class="v20title"><h2>V20.1 통합 연구</h2><span class="v20badge">모의 전용</span></div><div id="terminal20Body">데이터 수집 대기</div></article><article id="fusionCard13" aria-label="통합 AI">통합 AI 수집 대기</article><article id="quality13">데이터 품질 대기</article><article><details><summary>AI 전략 경쟁 · 검증 현황</summary><div id="duel13"></div></details></article><article class="perfpanel1220"><div class="titlebar"><h2>엔진별 성적표</h2><span class="muted" id="perfAt1220">대기</span></div><div class="perfcontrols1220"><select id="perfTf1220" aria-label="성과 시간봉"><option value="all">전체 시간봉</option><option value="1">1분봉</option><option value="3">3분봉</option><option value="5">5분봉</option></select><select id="perfGroup1220" aria-label="연구 엔진"><option value="main">주요 연구</option><option value="all">모든 엔진</option><option value="lab">전략 실험</option><option value="validation">독립 검증</option><option value="ai">AI 비교</option></select></div><a href="/accuracy-v42">3분봉 적중률 비교</a><div id="perfBoard1220"></div><details><summary>성과 계산 기준</summary><p class="muted">승률은 비용 반영 순수익 양수 / 유효 종료 체결. TP율과 다릅니다. 방향은 신호 마감 뒤 한 봉을 건너뛴 다음 전체 봉 시가(실제 등록 시각이 더 늦으면 그 이후 첫 전체 봉) 대비 1봉·3봉 종가의 방향 일치율입니다. 보합은 미적중, 미체결도 방향 평가 가능, 공백·미완료 봉 제외. 등록 시각 없는 기존 기록은 봉 기준 근사. 같은 시간·방향의 방향 표본 및 동일 매매 계획은 중복 제거. 엔진끼리 표본이 겹치므로 합산하지 않습니다. 최근 30일, 엔진당 최신 최대 2,000후보. 20건 미만은 잠정 표본입니다.</p></details></article><article><h2>시장 방향 AI</h2><div id="perfForecast1220"></div><small>기존 5·15·30분 상승·중립·하락 분류의 과거 사전 예측 적중률. 매매 승률과 별개.</small></article><article><details id="perfDiagnostics1220"><summary>상세 분석 · 데이터 상태 · 기존 성적표</summary><article><div class="titlebar"><h2>🧠 AI 시장 판단</h2><span class="tag">독립 연구</span></div><div class="compsel"><select id="marketTf930" aria-label="분석 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="marketTier930" aria-label="국면 경쟁 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="diag931"></div><details><summary>🐋 V12 실제 수급 · AI 비교</summary><div id="flow1200"></div></details><details><summary>👑 V11 체결 순서 · 독립 검증</summary><div id="v1100"></div></details><details><summary>🧠 V10 장기 학습 · 검증 센터</summary><div id="v1000"></div></details><details><summary>🧪 V9.4.0 전략 개선 실험실</summary><div id="lab940"></div></details><details><summary>📋 기존 시장·수급 상세</summary><div id="market930"></div></details><details><summary>국면별 전략 경쟁</summary><div id="rank930"></div></details><details><summary>신호 등급 성적</summary><div id="grades930"></div></details></article><article><h2>🔮 5·15·30분 방향 연구</h2><div id="forecast930"></div><details><summary>💧 유동성 첫 도달 연구 (30분)</summary><div id="route930"></div></details><small>1분 확정봉 기반 · ±0.05% 중립 · 수익 확률 아님 · 유사 사례 20개 이상에서만 표시 · 실제 예측 검증 전 연구용</small></article><article><div class="titlebar"><h2>🏆 AI 전략 경쟁</h2><span class="tag">모의 검증</span></div><div class="compsel"><select id="compTf" aria-label="경쟁 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="compTier" aria-label="연구 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="compBoard"></div><details><summary>신규 신호 우선순위 검증</summary><div id="compCohorts"></div></details><small>신호는 차단하지 않음 · 선두는 최근 30일, 종료 40건 및 5일 이상, 평균 순수익과 일별 보수 점수가 모두 양수일 때만 선정 · 모의 결과</small></article><article><h2>시간봉 준비 상태</h2><div id="scanReady"></div><div id="scanStatus"></div></article><article><details><summary>SMC 판단 순서</summary><div id="steps"></div></details><details><summary>실시간 SMC 진단</summary><div id="research903"></div></details><details><summary>보조 AI · 수집 품질</summary><div id="research904"></div></details><details><summary>다중 전략 성적표</summary><div id="multi915"></div></details><details><summary>엄격 AI 독립 검증</summary><div id="ai"></div></details><details><summary>데이터 수집</summary><div id="data"></div></details><details><summary>신호 차단 통계</summary><div id="blocks"></div></details><small>스마트머니 의도는 공개 데이터로 확인할 수 없음 · 관측 기반 후보</small></article></details></article></section>
 <section id="page-alerts" class="page" hidden><h2>알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>텔레그램 연구 알림</h2><form id="researchAlertForm"><label class="researchAlertChoice"><span>반전 AI 후보</span><input id="researchAlertReversal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>다중 SMC 연구 후보</span><input id="researchAlertMulti" type="checkbox" disabled></label><label class="researchAlertChoice"><span>XGBoost 반전 연구 후보</span><input id="researchAlertXgb" type="checkbox" disabled></label><label class="researchAlertChoice"><span>VWAP·수급 종합 LONG/SHORT</span><input id="researchAlertConfluence" type="checkbox" disabled></label><label class="researchAlertChoice"><span>외부시장 종합 LONG/SHORT</span><input id="researchAlertExternal" type="checkbox" disabled></label><div class="bar"><button id="saveResearchAlerts" type="submit" disabled>연구 알림 저장</button><small>관리자 비밀번호 필요</small></div><div id="researchAlertStatus" class="statusline" role="status" aria-live="polite"></div></form></article><article><h2>텔레그램 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
-<section id="page-menu" class="page" hidden><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></section>
+<section id="page-menu" class="page" hidden><article><h2>운영·데모 주문</h2><div id="terminalStatus50">연결 상태 확인 중</div>
+<details id="demoPanel50" hidden><summary>Bybit 데모 관리자</summary>
+<form id="demoForm50"><label for="demoRef50">최종 신호 ID 또는 데모 주문 번호</label>
+<input id="demoRef50" autocomplete="off" maxlength="120">
+<label for="demoQty50">BTC 수량</label><input id="demoQty50" inputmode="decimal" placeholder="0.001">
+<div class="ops-switch"><button type="submit" value="place">데모 지정가 제출</button><button type="submit" value="reconcile">체결 대조</button><button type="submit" value="cancel">미체결 취소</button><button type="submit" value="list">최근 주문</button></div></form>
+<div id="demoResult50" role="status"></div></details></article><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></section>
 </main><script>
 const $=id=>document.getElementById(id),num=(v,n=2)=>v==null?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n}),pct=v=>v==null?'—':num(v*100,2)+'%',esc=v=>String(v??'—').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])),kv=(a,b)=>'<div class="kv"><span>'+esc(a)+'</span><span>'+esc(b)+'</span></div>',date=v=>new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 let state=null,n=60,offset=0,stateRequest=null,points=new Map(),lastX=null,lastDist=null;
@@ -6383,7 +6414,7 @@ function renderFinalSignals42(s){
   if(!p.side)return '';
   const side=p.side===1?'LONG':'SHORT';
   const strategy=s.multi915?.strategies?.[p.strategy]||p.strategy;
-  return '<div class="signal"><div class="sighead"><strong class="'+(p.side===1?'pos':'neg')+'">'+side+'</strong><span class="tag">'+tf+'분 · 검증 모의 진입</span></div>'+kv('전략',strategy)+kv('지정가 / 목표가 / 손절가',[p.lim,p.tp,p.sl].map(v=>num(v,2)).join(' / '))+kv('신호 ID',p.id||'—')+'</div>';
+  return '<div class="signal"><div class="sighead"><strong class="'+(p.side===1?'pos':'neg')+'">'+side+'</strong><span class="tag">'+tf+'분 · 검증 모의 진입</span></div>'+kv('전략',strategy)+kv('지정가 / 목표가 / 손절가',[p.lim,p.tp,p.sl].map(v=>num(v,2)).join(' / '))+kv('신호 ID',p.id||'—')+candleJumpButton(p.s,tf)+'</div>';
  }).join('');
  const quick=s.quick_direction42;
  const validated=Object.values(s.final_signals42||{}).some(p=>p.side);
@@ -6559,14 +6590,57 @@ function renderOpsTrace(){
   (r.score!=null?kv('선도달 모델 점수',num(r.score,3)+' · 보정 확률 '+(r.p==null?'검증 표본 부족':pct(r.p))):'')+
   kv('진입 / TP1 / SL',[o.entry,o.tp,o.sl].map(v=>num(v)).join(' / '))+
   (o.start?kv('진입 시각',date(o.start)):'')+(o.end?kv('확인 봉 마감 / 가격',date(o.end)+' · '+num(o.exit)):'')+
-  kv('거래당 손익',pct(o.gross))+'</details>';
+  kv('거래당 손익',pct(o.gross))+candleJumpButton(r.s,r.tf||3)+'</details>';
  }).join('');
  const paper=d.paper.filter(matches).map(r=>'<details><summary>'+esc(r.tf+'분 · '+date(r.s)+' · '+(r.side===1?'LONG':'SHORT')+' · '+(r.qualified?'검증 후보':'연구 후보'))+
   '</summary>'+candle(r)+kv('신호 ID',r.id)+tag(r)+kv('검증 체결 결과',opsStatus[r.vstatus]||r.vstatus)+kv('계획 / TP / SL',[r.lim,r.tp,r.sl].map(v=>num(v)).join(' / '))+
-  kv('모의 체결',r.vfill?date(r.vfill)+' · '+num(r.ventry):'—')+kv('모의 종료',r.vclosed?date(r.vclosed)+' · '+num(r.vexit):'—')+'</details>').join('');
+  kv('모의 체결',r.vfill?date(r.vfill)+' · '+num(r.ventry):'—')+kv('모의 종료',r.vclosed?date(r.vclosed)+' · '+num(r.vexit):'—')+
+  candleJumpButton(r.s,r.tf)+'</details>').join('');
  $('opsTrace').innerHTML=(paper?'<h3>검증 모의 주문</h3>'+paper:'')+(research?'<h3>지표 공통 평가</h3>'+research:'')||'<p class="empty">조건에 맞는 신호 기록이 없습니다.</p>';
 }
 $('opsSearch').addEventListener('input',renderOpsTrace);
+function candleJumpButton(stamp,tf){
+ return Number.isSafeInteger(stamp)?'<button type="button" class="linkbtn" data-jump="'+stamp+'" data-jump-tf="'+Number(tf)+'">차트 봉 보기 ›</button>':'';
+}
+let requestedJump50=0;
+async function openCandle50(stamp,tf){
+ const step=tf*60000,request=++requestedJump50;
+ if(![1,3,5,15,60,240].includes(tf)||!Number.isSafeInteger(stamp)||stamp<=0||stamp%step)return;
+ const status=$('chartJumpStatus50');
+ status.hidden=false;status.textContent='신호 봉 불러오는 중';
+ $('tf').value=String(tf);offset=0;
+ for(const b of document.querySelectorAll('[data-tf]'))b.setAttribute('aria-pressed',String(Number(b.dataset.tf)===tf));
+ go916('chart');
+ try{
+  if(state?.tf!==tf)await refresh();
+  if(request!==requestedJump50||$('page-chart').hidden||Number($('tf').value)!==tf)return;
+  if(state?.tf!==tf||!tv112.chart)throw Error('연결');
+  let index=tv112.current.findIndex(bar=>bar.time===stamp/1000);
+  if(index<0){
+   const before=Math.min(stamp+25*step,Math.floor(Date.now()/step)*step);
+   const response=await fetch('/api/chart-history?tf='+tf+'&before='+before,{cache:'no-store'});
+   if(!response.ok)throw Error('과거봉');
+   const chunk=await response.json();
+   if(request!==requestedJump50||$('page-chart').hidden||tv112.tf!==tf)return;
+   if(!(chunk.candles||[]).some(row=>row.s===stamp))throw Error('미수신');
+   for(const row of chunk.candles)if(!tv112.rows.has(row.s))tv112.rows.set(row.s,row);
+   tv112.history.push(chunk);
+   tvDraw112();
+   index=tv112.current.findIndex(bar=>bar.time===stamp/1000);
+  }
+  if(index<0)throw Error('미수신');
+  tv112.chart.timeScale().setVisibleLogicalRange({from:Math.max(0,index-18),to:index+18});
+  showCandleSignals(stamp,tv112.signalMarks||[]);
+  status.textContent=tf+'분 신호 봉 · '+date(stamp)+ ' KST';
+  $('chart').scrollIntoView({block:'nearest'});
+ }catch(_){if(request===requestedJump50)status.textContent='해당 신호 봉을 확인할 수 없습니다.'}
+}
+for(const id of ['opsTrace','finalSignals42']){
+ $(id).addEventListener('click',event=>{
+  const button=event.target.closest('button[data-jump]');
+  if(button)openCandle50(Number(button.dataset.jump),Number(button.dataset.jumpTf));
+ });
+}
 async function refreshOperations(){
  if(opsBusy||Date.now()-opsLoaded<30000)return;
  opsBusy=true;
@@ -6975,6 +7049,43 @@ $('tf').onchange=()=>{offset=0;showCandleSignals(null,[]);refresh()};$('whales')
 
 let page916='chart',filter916='all';
 const modeNames={safe:'보수적',normal:'균형',active:'공격적',scalp:'초단타'},statusNames={waiting:'체결 대기',open:'진행 중',TP:'익절',SL:'손절',unfilled:'미체결',timeout:'시간 종료',early:'조기 종료',invalid_entry:'진입 제외',gap:'데이터 누락',bootstrap_end:'연구 종료'},statusText=v=>statusNames[v]||v||'—',clock=v=>new Date(v).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false});
+async function refreshTerminal50(){
+ try{
+  const response=await fetch('/api/terminal-status',{cache:'no-store'});
+  if(!response.ok)throw Error();
+  const status=await response.json();
+  $('terminalStatus50').innerHTML=kv('Bybit 데모',status.demo?'관리자 주문 가능':'연동 비활성')+
+   kv('모의매매 원장',status.ledger_ok?'대조 정상':'수량·손익 대조 필요')+
+   kv('모의 원장 백업',status.backup_error?'백업 확인 필요':status.backup_at?date(status.backup_at)+' KST':'백업 대기');
+  $('demoPanel50').hidden=!status.demo;
+ }catch(_){$('terminalStatus50').textContent='운영 상태 조회 지연'}
+}
+$('demoForm50').addEventListener('submit',async event=>{
+ event.preventDefault();
+ const action=event.submitter?.value||'list',ref=$('demoRef50').value.trim(),out=$('demoResult50');
+ if(action==='place'&&!window.confirm('Bybit 데모 계정에 보호 주문이 포함된 지정가를 제출할까요?'))return;
+ let password=window.prompt('관리자 비밀번호');
+ if(password==null)return;
+ const headers={'Content-Type':'application/json','X-SMC47':'demo',
+  Authorization:'Basic '+btoa(unescape(encodeURIComponent('admin:'+password)))};
+ password=null;
+ for(const b of event.currentTarget.querySelectorAll('button'))b.disabled=true;
+ try{
+  const request=action==='list'?{headers}:{method:'POST',headers,
+   body:JSON.stringify({action,ref,quantity:$('demoQty50').value.trim(),confirm:action==='place'})};
+  const response=await fetch('/api/demo47',{...request,cache:'no-store'});
+  if(!response.ok){out.textContent=await response.text();return}
+  const data=await response.json();
+  if(action==='list'){
+   out.innerHTML=(data.orders||[]).map(r=>kv(r.ref,r.status+' · '+date(r.created))).join('')||'관리자 데모 주문 없음';
+  }else{
+   if(data.ref)$('demoRef50').value=data.ref;
+   out.innerHTML=kv('거래소 상태',data.status)+kv('누적 체결 BTC',data.filled||'—')+
+    kv('보호 주문',data.protection===true?'거래소 확인':data.protection===false?'대조 필요':'포지션 확인 대기');
+  }
+ }catch(_){out.textContent='응답 지연 · 다시 제출하기 전에 주문 조회'}
+ finally{for(const b of $('demoForm50').querySelectorAll('button'))b.disabled=false}
+});
 function go916(name){
  if(!$('page-'+name))return;
  page916=name;
@@ -6987,6 +7098,7 @@ function go916(name){
  window.scrollTo(0,0);
  if(state)renderPage916(state);
  if(name==='chart')requestAnimationFrame(draw);
+ if(name==='menu')refreshTerminal50();
 }
 document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>go916(e.dataset.go));
 document.querySelectorAll('[data-tf]').forEach(e=>e.onclick=()=>{$('tf').value=e.dataset.tf;document.querySelectorAll('[data-tf]').forEach(b=>b.setAttribute('aria-pressed',String(b===e)));$('tf').dispatchEvent(new Event('change'))});
@@ -7459,18 +7571,93 @@ def make_app(e,password='',run=True):
                 else:raise ValueError('지원하지 않는 동작')
             except (ValueError,KeyError,TypeError) as ex:raise web.HTTPBadRequest(text=str(ex)[:200])
         return web.json_response(data40(),headers={'Cache-Control':'no-store'})
+    demo=bybit_demo.DemoLedger(e.terminal20.path.parent)
+    demo_lock=asyncio.Lock()
+
+    async def terminal_status(req):
+        paper=e.auto40
+        return web.json_response(dict(demo=demo.enabled,ledger_ok=not paper.ledger_issue,
+                                      backup_at=paper.backup_at,backup_error=paper.backup_error),
+                                 headers={'Cache-Control':'no-store'})
+
+    async def demo47(req):
+        auth40(req)
+        if req.method=='POST' and (req.headers.get('X-SMC47')!='demo' or req.content_type!='application/json'):
+            raise web.HTTPForbidden()
+        if not demo.enabled:
+            if req.method=='POST':
+                raise web.HTTPServiceUnavailable(text='Bybit 데모 연동 비활성')
+            return web.json_response(dict(enabled=False,orders=[]),headers={'Cache-Control':'no-store'})
+        async with demo_lock:
+            try:
+                with closing(demo.connect()) as db:
+                    if req.method=='GET':
+                        orders=[dict(row) for row in db.execute('SELECT ref,signal,status,created,observed FROM orders ORDER BY created DESC LIMIT 20')]
+                        return web.json_response(dict(enabled=True,orders=orders),headers={'Cache-Control':'no-store'})
+                    obj=await req.json()
+                    action=obj['action']
+                    async with ClientSession(timeout=ClientTimeout(total=10)) as session:
+                        if action=='place':
+                            if obj.get('confirm') is not True:
+                                raise web.HTTPBadRequest(text='데모 제출 확인 필요')
+                            t=now()
+                            ready=e.connected and e.ack and 0<=t-e.last<30000
+                            market=market_flow42(e,t)
+                            decisions={str(tf):e.terminal20.direction_consensus42(tf,t,market) for tf in (1,3,5)}
+                            signals=final_signals42(e.db,t,decisions,ready and e.fusion13.quality(t)['ready'])
+                            signal=next((r for r in signals.values() if r.get('id') and r['id']==obj.get('ref')),None)
+                            if signal is None:
+                                raise web.HTTPBadRequest(text='활성 최종 신호 ID가 필요합니다')
+                            result=await demo.create(db,session,signal,obj['quantity'],now)
+                        elif action in ('reconcile','cancel'):
+                            ref=obj.get('ref','')
+                            if not isinstance(ref,str) or not re.fullmatch(r'smc-demo-[0-9a-f]{24}',ref):
+                                raise web.HTTPBadRequest(text='데모 주문 번호를 확인하세요')
+                            operation=demo.cancel if action=='cancel' else demo.reconcile
+                            result=await operation(db,session,ref,now)
+                        else:
+                            raise web.HTTPBadRequest(text='지원하지 않는 작업')
+            except bybit_demo.DemoError as error:
+                raise web.HTTPConflict(text=str(error))
+            except (ClientError,asyncio.TimeoutError,sqlite3.Error):
+                raise web.HTTPServiceUnavailable(text='데모 주문 대조 필요 · 같은 요청을 다시 제출하기 전에 주문 조회')
+            except (ValueError,TypeError,KeyError,ArithmeticError):
+                raise web.HTTPBadRequest(text='데모 주문 입력 또는 응답 형식 오류')
+        return web.json_response(result,headers={'Cache-Control':'no-store'})
+
+    async def reconcile_demo_positions():
+        while True:
+            if demo.path.is_file():
+                try:
+                    async with demo_lock:
+                        with closing(demo.connect()) as db:
+                            refs=db.execute("""SELECT ref FROM orders WHERE status NOT IN
+                                ('Cancelled','Rejected','Deactivated') ORDER BY created DESC LIMIT 3""").fetchall()
+                            async with ClientSession(timeout=ClientTimeout(total=8)) as session:
+                                for row in refs:
+                                    try:await demo.reconcile(db,session,row['ref'],now)
+                                    except (bybit_demo.DemoError,ClientError,asyncio.TimeoutError,ValueError,TypeError,KeyError,ArithmeticError):continue
+                except (OSError,sqlite3.Error):
+                    pass
+            await asyncio.sleep(60)
+
     async def lifecycle(app):
-        tasks=[asyncio.create_task(f(e)) for f in (collect,backup922,collect_coinbase42,recover,funding_recover42,funding_reconnect42,notify,archive904,archive_gap922,multi_loop915,research_loop10,lag111,macro_loop131,macro_tick131,terminal20_loop,auto40_loop)] if run else []
+        tasks=[asyncio.create_task(f(e)) for f in (collect,backup922,collect_coinbase42,recover,funding_recover42,funding_reconnect42,notify,archive904,archive_gap922,multi_loop915,research_loop10,lag111,macro_loop131,macro_tick131,terminal20_loop,auto40_loop,ledger_backup_loop)] if run else []
         if run:
             tasks.append(asyncio.create_task(e.terminal20.xgb.loop()))
             tasks.append(asyncio.create_task(e.terminal20.burst.loop()))
             tasks.append(asyncio.create_task(e.terminal20.ensemble.loop()))
             tasks.append(asyncio.create_task(confluence_alert_loop(e)))
+            if demo.enabled:
+                tasks.append(asyncio.create_task(reconcile_demo_positions()))
         yield
         for t in tasks:t.cancel()
         await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.macro131.db.close();e.db.close()
     app.router.add_get('/accuracy-v42', accuracy42)
     app.router.add_get('/api/operations', ops)
+    app.router.add_get('/api/terminal-status',terminal_status)
+    app.router.add_get('/api/demo47',demo47)
+    app.router.add_post('/api/demo47',demo47)
     app.router.add_post('/api/research-alerts',research_alerts)
     app.router.add_get('/auto40',auto40_home);app.router.add_get('/api/auto40',auto40_api);app.router.add_post('/api/auto40',auto40_api);app.router.add_get('/',home);app.router.add_get('/admin',home);app.router.add_get('/api/state',state);app.router.add_get('/api/chart-history',chart_history112);app.router.add_get('/health',health);app.router.add_post('/api/webhook1000',webhook1000);app.router.add_post('/api/mode915',mode915);app.router.add_post('/api/grade930',grade930);app.router.add_post('/api/telegram-test',test);app.router.add_get('/api/telegram-test',test,allow_head=False);app.cleanup_ctx.append(lifecycle);return app
 

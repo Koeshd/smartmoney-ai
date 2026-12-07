@@ -643,6 +643,17 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(await response.json(), {'server': 'ok', 'version': app.VERSION})
 
+    async def test_demo_unavailable_without_operator_credentials(self):
+        with patch.dict('os.environ',{'BYBIT_DEMO_ENABLED':'0'}):
+            async with TestClient(TestServer(app.make_app(self.engine,password='test-pass',run=False))) as client:
+                response=await client.get('/api/demo47')
+                self.assertEqual(response.status,401)
+                headers={'Authorization':'Basic '+base64.b64encode(b'admin:test-pass').decode(),'X-SMC47':'demo'}
+                response=await client.get('/api/demo47',headers=headers)
+                self.assertEqual(await response.json(),{'enabled':False,'orders':[]})
+                response=await client.post('/api/demo47',headers=headers,json={'action':'place','confirm':True})
+                self.assertEqual(response.status,503)
+
     async def test_accuracy_report_handles_empty_database(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
             home = await client.get('/')
