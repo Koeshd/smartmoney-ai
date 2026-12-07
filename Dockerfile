@@ -3,4 +3,5 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py chart_research.py external_ensemble.py operations.py xgb_burst.py xgb_reversal.py xgb_entry_research.py xgb_selection.py xgb_selection_seed.json ./
+COPY bybit_candle_repair.json ./
 CMD ["python","app.py"]

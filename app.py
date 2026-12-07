@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import chart_research, external_ensemble, operations, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.3.3-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.3.4-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -1379,6 +1379,36 @@ def parse_rest_candles(payload, step, start, end):
 def restrows10(payload,start,end):
     return [(stamp,*values,None,None,None,None,None,'rest10')
             for stamp,values in parse_rest_candles(payload,MIN10,start,end).items()]
+
+
+def restore_captured_bybit(e,path,t):
+    """Restore exact gaps from a reviewed capture of both official API responses."""
+    if not path.is_file():
+        return 0
+    entries = json.loads(path.read_text(encoding='utf-8'))
+    verified = []
+    for entry in entries:
+        tf, stamp, responses = entry['interval'], entry['start'], entry['responses']
+        if tf not in (1,3) or set(responses) != {'api.bybit.com','api.bytick.com'}:
+            raise ValueError('Bybit 복구 원본 범위 오류')
+        end = stamp + tf*60000
+        copies = []
+        for response in responses.values():
+            if not end <= response['time'] <= t:
+                raise ValueError('Bybit 복구 원본 조회 시점 오류')
+            copies.append(parse_rest_candles(response,tf*60000,stamp,end))
+        if copies[0].keys() != {stamp} or copies[0] != copies[1]:
+            raise ValueError('Bybit 복구 원본 불일치')
+        verified.append((tf,stamp,copies[0][stamp]))
+    with e.db:
+        restored = 0
+        for tf,stamp,values in verified:
+            step = tf*60000
+            neighbors = e.db.execute('SELECT count(*) FROM candles WHERE tf=? AND s IN (?,?)',
+                                     (tf,stamp-step,stamp+step)).fetchone()[0]
+            if neighbors == 2:
+                restored += int(e.insert(tf,stamp,values,'rest'))
+        return restored
 
 def archive_day10(day,opener=urllib.request.urlopen):
     # Official public trade archive only; do not invent empty bars or infer book snapshots.
@@ -4490,6 +4520,13 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.rest_host = REST
         self.rest_recovered = 0
         self.rest_host_status = {}
+        try:
+            captured = restore_captured_bybit(self,Path(__file__).with_name('bybit_candle_repair.json'),now())
+            if captured:
+                self.rest_recovered = captured
+                self.rest_host_status['Bybit 이중 확인 원본'] = f'누락 확정봉 {captured}개 복구'
+        except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
+            self.rest_host_status['Bybit 이중 확인 원본'] = '복구 묶음 검증 실패'
         saved = dict(self.db.execute("SELECT k,v FROM meta922 WHERE k IN ('rest403_until','rest_shared_until')"))
         # Legacy entries stored a blanket one-hour delay for every 403. Honor
         # at least ten minutes before the first classified probe.

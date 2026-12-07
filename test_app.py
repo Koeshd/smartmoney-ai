@@ -604,6 +604,30 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                     rows, _, cooldown = await app.read_recovery_candles(self.engine,denied,3,LATEST,END)
                 self.assertEqual((rows,cooldown), ({},wait))
                 get.assert_called_once()
+
+    def test_captured_recovery_is_atomic_and_only_fills_missing_candles(self):
+        older = LATEST-app.STEP
+        self.engine.insert(3,older,VALUES,'ws',{'buy':2,'sell':1})
+        self.engine.insert(3,END,VALUES,'ws')
+        self.engine.db.commit()
+        path = self.db_path.with_name('capture.json')
+
+        def entry(stamp, alternative):
+            return dict(interval=3,start=stamp,responses={
+                'api.bybit.com':dict(payload(candle(stamp)),time=END),
+                'api.bytick.com':dict(payload(candle(stamp,alternative)),time=END),
+            })
+
+        path.write_text(json.dumps([entry(LATEST,VALUES),entry(older,(1,2,1,2,1))]))
+        with self.assertRaises(ValueError):
+            app.restore_captured_bybit(self.engine,path,END)
+        self.assertEqual([r['s'] for r in self.engine.rows(3,END)], [older])
+
+        path.write_text(json.dumps([entry(LATEST,VALUES),entry(older,VALUES)]))
+        self.assertEqual(app.restore_captured_bybit(self.engine,path,END),1)
+        self.assertEqual(app.restore_captured_bybit(self.engine,path,END),0)
+        self.assertEqual([r['source'] for r in self.engine.rows(3,END)], ['ws','rest'])
+
     async def test_health_version(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
             response = await client.get('/health')
