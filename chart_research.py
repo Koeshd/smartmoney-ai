@@ -10,6 +10,53 @@ RECOVERY = 3
 HOUR = 20 * STEP
 
 
+def trend_cloud(rows, step, *, first=0, expected=None, decision=None):
+    """Contemporaneous range cloud formed only from closed, contiguous candles."""
+    run = 0
+    previous = None
+    points = []
+    for i, row in enumerate(rows):
+        stamp = row['s']
+        run = run+1 if previous is not None and stamp-previous==step else 1
+        previous = stamp
+        if run<52 or stamp<first:
+            continue
+        fast = _range_mid(rows[i-8:i+1])
+        base = _range_mid(rows[i-25:i+1])
+        span_b = _range_mid(rows[i-51:i+1])
+        points.append((stamp,(fast+base)/2,span_b))
+    result = dict(points=points,side=0,structure=0,confirmed=0,asof=None)
+    if not points or points[-1][0]!=previous:
+        result['reason']='연속 확정봉 '+str(run)+'/52'
+        return result
+    stamp,a,b = points[-1]
+    price = rows[-1]['c']
+    structure = 1 if a>b and price>a else -1 if a<b and price<a else 0
+    result.update(asof=stamp+step,upper=max(a,b),lower=min(a,b),structure=structure)
+    if expected is None:
+        return result
+    if stamp!=expected:
+        result['reason']='최신 확정봉 수신 대기'
+    elif decision is None:
+        result['reason']='검증 AI 방향은 1·3·5분 지원'
+    elif not structure:
+        result['reason']='가격·구름 방향 합의 대기'
+    else:
+        models=decision.get('models',{})
+        votes=[models.get(name) for name in ('price','structure','flow')]
+        if -structure in votes or models.get('combined')==-structure:
+            result['reason']='검증 AI와 구름 방향 불일치'
+        elif structure in votes:
+            result.update(side=structure,confirmed=votes.count(structure),reason='검증 AI와 구름 방향 일치')
+        else:
+            result['reason']='검증 AI 방향 대기'
+    return result
+
+
+def _range_mid(rows):
+    return (max(row['h'] for row in rows)+min(row['l'] for row in rows))/2
+
+
 def delta(flow):
     if not flow or flow['status'] not in ('ok', 'anchored_open'):
         return None
