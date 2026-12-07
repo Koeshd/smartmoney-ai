@@ -122,8 +122,12 @@ class Live:
             if leverage!=int(leverage):
                 raise LiveError('레버리지는 정수로 지정하세요')
             daily=amount(config['daily_loss']) if config.get('daily_loss') is not None else None
+            executor=config.get('executor','server')
+            if executor not in ('server','local'):
+                raise LiveError('지원하지 않는 실전 주문 실행 위치입니다')
             limits=dict(enabled=True,leverage=int(leverage),max_margin=decimal_text(margin),
-                        daily_loss=decimal_text(daily) if daily is not None else None,approved=t)
+                        daily_loss=decimal_text(daily) if daily is not None else None,approved=t,
+                        executor=executor)
         else:
             limits=dict(self.limits or {},enabled=False)
         with self.db:
@@ -131,6 +135,10 @@ class Live:
         self.limits=limits
         self.checked_at=0
         self.ready=False
+
+    @property
+    def local_executor(self):
+        return bool(self.limits and self.limits.get('executor')=='local')
 
     def local(self):
         return self.db.execute('SELECT * FROM orders WHERE status NOT IN (?,?) ORDER BY created LIMIT 1',

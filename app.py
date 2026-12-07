@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V50.1.5-BYBIT-LIVE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.6-BYBIT-LOCAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3744,18 +3744,23 @@ async def bybit_score_loop(e):
         await asyncio.sleep(12)
 
 
+def bybit_live_permitted(e,t):
+    return bool(e.bybit_score.enabled and e.connected and e.ack and 0<=t-e.last<30000
+                and external_ensemble.session_open(t) and e.execution11.writable(t)
+                and e.execution11.disk_mode=='normal')
+
+
 async def bybit_live_loop(e):
     live=e.bybit_live
-    def permitted():
-        t=now()
-        return bool(e.bybit_score.enabled and e.connected and e.ack and 0<=t-e.last<30000
-                    and external_ensemble.session_open(t) and e.execution11.writable(t)
-                    and e.execution11.disk_mode=='normal')
     async with ClientSession(timeout=ClientTimeout(total=6)) as session:
         while True:
             try:
-                verified=bybit_demo.verified_recovery(e.terminal20.path.parent)
-                await live.tick(session,e.bybit_score,now,permitted=permitted,demo_verified=verified)
+                if live.local_executor and live.local() is None:
+                    live.ready=False
+                else:
+                    verified=bybit_demo.verified_recovery(e.terminal20.path.parent)
+                    await live.tick(session,e.bybit_score,now,permitted=lambda:bybit_live_permitted(e,now()),
+                                    demo_verified=verified)
             except bybit_live.LiveError as error:
                 live.reason=str(error)
                 live.ready=False
@@ -7959,6 +7964,7 @@ def make_app(e,password='',run=True):
         return web.json_response(data40(),headers={'Cache-Control':'no-store'})
     demo=bybit_demo.DemoLedger(e.terminal20.path.parent,now())
     demo_lock=asyncio.Lock()
+    executor_report={}
 
     async def terminal_status(req):
         paper=e.auto40
@@ -8006,6 +8012,11 @@ def make_app(e,password='',run=True):
                 config=await req.json()
                 if not isinstance(config,dict) or config.get('enabled') is True and config.get('confirm') is not True:
                     raise ValueError()
+                if config.get('enabled') is True and live.local() is not None:
+                    raise bybit_live.LiveError('진행 중인 서버 주문 대조가 필요합니다')
+                if config.get('enabled') is True and live.local_executor and config.get('executor','server')!='local':
+                    if not 0<=now()-executor_report.get('at',0)<20000 or executor_report.get('active'):
+                        raise bybit_live.LiveError('로컬 실행기의 포지션 종료를 확인하세요')
                 live.configure(config,now())
             except bybit_live.LiveError as error:
                 raise web.HTTPBadRequest(text=str(error))
@@ -8014,9 +8025,56 @@ def make_app(e,password='',run=True):
         state=live.state()
         state['eligible']=sum(r['eligible'] for r in e.bybit_score.board)
         state['demo_verified']=bybit_demo.verified_recovery(e.terminal20.path.parent)
+        if live.local_executor:
+            t=now()
+            current=executor_report if 0<=t-executor_report.get('at',0)<20000 else {}
+            ready=current.get('ready',False)
+            verified=current.get('verified',False)
+            reason=next((message for blocked,message in (
+                (not current,'로컬 주문 프로그램 연결 대기'),
+                (not state['armed'],'실전 신규 주문 OFF'),
+                (not ready,'로컬 Bybit 계정 대조 대기'),
+                (not verified,'로컬 데모 체결·보호주문·재시작 대조 대기'),
+            ) if blocked),'로컬 통합 성과 통과 전략 감시 중')
+            state.update(credentials=current.get('credentials',False),account_ready=ready,demo_verified=verified,
+                         reason=reason,local_active=current.get('active',False),
+                         local_order_attempts=current.get('attempts'))
         if not private:
             state={k:state[k] for k in ('symbol','credentials','armed','account_ready','reason','eligible','demo_verified')}
         return web.json_response(state,headers={'Cache-Control':'no-store'})
+
+    async def bybit_executor_api(req):
+        auth40(req)
+        if not e.bybit_live.local_executor:
+            raise web.HTTPConflict(text='로컬 실행 승인 대기')
+        t=now()
+        if req.method=='POST':
+            if req.headers.get('X-SMC50')!='bybit-executor' or req.content_type!='application/json':
+                raise web.HTTPForbidden()
+            try:
+                report=await req.json()
+                fields=('credentials','ready','verified','active')
+                if not isinstance(report,dict) or any(type(report.get(key)) is not bool for key in fields):
+                    raise ValueError()
+                attempts=report['attempts']
+                if type(attempts) is not int or attempts<0:
+                    raise ValueError()
+                fee=bybit_live.amount(report['fee'],zero=True)
+                if fee>bybit_live.Decimal('.02'):
+                    raise ValueError()
+            except (KeyError,ValueError,TypeError,bybit_live.LiveError):
+                raise web.HTTPBadRequest(text='로컬 상태 형식 오류')
+            executor_report.update({key:report[key] for key in fields},attempts=attempts,at=t)
+            if report['ready']:
+                e.bybit_live.taker=max(bybit_live.TAKER,fee)
+            return web.json_response({'received':True},headers={'Cache-Control':'no-store'})
+        paper=e.bybit_score
+        selected=paper.active()
+        board=[row for row in paper.board if row['eligible'] and selected
+               and bybit_performance.key(row)==bybit_performance.key(selected)]
+        return web.json_response(dict(at=t,limits=e.bybit_live.limits,permitted=bybit_live_permitted(e,t),
+                                      selected=selected if board else None,board=board,rate=paper.rates),
+                                 headers={'Cache-Control':'no-store'})
 
     async def demo47(req):
         auth40(req)
@@ -8097,6 +8155,8 @@ def make_app(e,password='',run=True):
     app.router.add_get('/accuracy-v42', accuracy42)
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
+    app.router.add_get('/api/bybit-executor',bybit_executor_api)
+    app.router.add_post('/api/bybit-executor',bybit_executor_api)
     app.router.add_get('/api/toobit-paper',toobit_paper_api)
     app.router.add_post('/api/toobit-paper',toobit_paper_api)
     app.router.add_get('/api/bybit-score-paper',bybit_score_api)

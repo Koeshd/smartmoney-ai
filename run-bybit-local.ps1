@@ -1,0 +1,22 @@
+param(
+    [Parameter(Mandatory=$true)][string]$Python
+)
+
+$ErrorActionPreference = 'Stop'
+$env:SMC_LOCAL_EXECUTOR_DIR = Join-Path $env:LOCALAPPDATA 'SmartMoneyAI\BybitLive'
+$credentialFile = Join-Path $env:SMC_LOCAL_EXECUTOR_DIR 'credentials.dpapi'
+Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
+$encrypted = [IO.File]::ReadAllBytes($credentialFile)
+$plain = [Security.Cryptography.ProtectedData]::Unprotect(
+    $encrypted, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+try {
+    $values = [Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
+    $env:BYBIT_LIVE_KEY = $values.apiKey
+    $env:BYBIT_LIVE_SECRET = $values.secret
+    $env:SMC_LOCAL_DASH_PASSWORD = $values.dashboard
+} finally {
+    [Array]::Clear($plain, 0, $plain.Length)
+}
+
+& $Python (Join-Path $PSScriptRoot 'bybit_worker.py')
+exit $LASTEXITCODE

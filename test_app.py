@@ -707,6 +707,26 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 response=await client.get('/api/bybit-live')
                 self.assertNotIn('limits',await response.json())
 
+                response=await client.get('/api/bybit-executor',headers=headers)
+                self.assertEqual(response.status,409)
+                response=await client.post('/api/bybit-live',headers=headers,json=dict(body,executor='local'))
+                self.assertEqual((await response.json())['limits']['executor'],'local')
+                response=await client.get('/api/bybit-executor')
+                self.assertEqual(response.status,401)
+                response=await client.get('/api/bybit-executor',headers=headers)
+                policy=await response.json()
+                self.assertIsNone(policy['selected'])
+                self.assertEqual(policy['board'],[])
+                report_headers=dict(headers,**{'X-SMC50':'bybit-executor'})
+                report=dict(credentials=True,ready=True,verified=False,active=False,attempts=0,fee='0.00055')
+                response=await client.post('/api/bybit-executor',headers=report_headers,json=report)
+                self.assertEqual(response.status,200)
+                response=await client.get('/api/bybit-live')
+                pending=await response.json()
+                self.assertTrue(pending['account_ready'])
+                self.assertFalse(pending['demo_verified'])
+                self.assertIn('로컬 데모',pending['reason'])
+
     async def test_accuracy_report_handles_empty_database(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
             home = await client.get('/')
