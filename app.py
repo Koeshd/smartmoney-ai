@@ -4,8 +4,8 @@ from collections import OrderedDict, defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
-import bybit_demo, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V50.1.1-FLOW-CLOUD'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+import bybit_demo, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
+VERSION='V50.1.2-BONUS-TRIAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3376,8 +3376,13 @@ class XGBChart:
                 self.selection_model = None
                 self.selection_n = 0
         notices=[]
+        published=now()
         with self.db:
             for signal in signals:
+                live_mark=(previous is not None and signal['s']==s and s==bucket(published-16000,tf)-step
+                           and self.e.connected and self.e.ack and 0<=published-self.e.last<30000)
+                if live_mark:
+                    signal=dict(signal,observed_at=published)
                 added=self.db.execute('INSERT OR IGNORE INTO xgb_markers VALUES(?,?,?,?)',
                     (tf,signal['s'],signal['side'],json.dumps(signal,allow_nan=False))).rowcount
                 if added and previous is not None and signal['s']==s:
@@ -3533,7 +3538,7 @@ def operations_snapshot(path,t):
         level_audit=terminal_trials.level_results(db,bars,bucket(cutoff,3),sr_reaction132)
         return dict(board=board,trace=trace,paper=paper,alerts=alerts,direction_gates=gates,
                     level_audit=level_audit,footprint=terminal_trials.footprint(db,bucket(t-95000,3)),
-                    entry_trials=operations.route_report(records,prices,end),
+                    entry_trials=operations.route_report(records,prices,end),bonus_trial=xgb_bonus.report(path,t),
                     coverage=operations.coverage(db,cutoff))
 
 
@@ -3639,12 +3644,53 @@ def capture_direction_trials(e,t):
         e.direction_trial_stamps[tf] = stamp
 
 
+def capture_bonus_trial(e,t):
+    if not (e.connected and e.ack and 0<=t-e.last<30000):
+        return
+    for tf in xgb_bonus.TF:
+        step=tf*60000
+        close=bucket(t-16000,tf)
+        stamp=close-step
+        if t-close<42000 or close<=e.started_study_at or e.bonus_trial_stamps.get(tf,0)>=stamp:
+            continue
+        bars=e.contiguous(tf,close,100)
+        if len(bars)<30 or not bars[-1]['flow_ok']:
+            continue
+        observed=e.db.execute("""SELECT 1 FROM flow1200 WHERE tf=? AND s=?
+                                  AND status IN ('ok','anchored_open')""",(tf,stamp)).fetchone()
+        if not observed:
+            continue
+        for side in (1,-1):
+            diagnostic={}
+            plans=setups915(bars,tf,side,diagnostic)
+            triggers=diagnostic.get('triggers',{})
+            zones=[name for name in ('ob','fvg') if triggers.get(name)]
+            candidate=next((d for d in plans if d['strategy']=='absorb'),None)
+            if not zones or candidate is None:
+                continue
+            score,_=candidate931(e.multi915,tf,candidate)
+            if score['tier']!='flow':
+                continue
+            match=e.terminal20.reversal_db.execute(
+                "SELECT json_extract(plan,'$.observed_at') FROM xgb_markers WHERE tf=? AND s=? AND side=?",
+                (tf,stamp,side)).fetchone()
+            matched=bool(match and match[0] is not None and close<=match[0]<=t)
+            section=e.terminal20.xgb.frames.get(tf,{})
+            xgb_ready=matched or (section.get('s')==stamp and section.get('status')=='확정봉 반전 감시 중')
+            e.bonus_trial.register(stamp,tf,side,t,dict(candidate,score=score['score']),
+                                   score['threshold'],matched,zones,xgb_ready=xgb_ready)
+        e.bonus_trial_stamps[tf]=stamp
+
+
 async def confluence_alert_loop(e):
     while True:
         try:
             capture_direction_trials(e,now())
             capture_live_studies(e, now())
             confluence_alert_tick(e, now())
+            if e.execution11.disk_mode=='normal':
+                capture_bonus_trial(e,now())
+                e.bonus_trial.settle(now(),e.db,Live1212.move)
         except sqlite3.Error:
             # The next poll can retry an uncommitted signal.
             pass
@@ -4686,12 +4732,13 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.coinbase42=CoinbaseFlow()
         self.imported_prices=0;self.import_error='';self.rest_errors={};self.rest_due={};self.import_prices(Path(path).parent/'live.sqlite3')
         self.init_research(Path(path).parent/'live.sqlite3');self.token=os.getenv('TELEGRAM_BOT_TOKEN','');self.chat=os.getenv('TELEGRAM_CHAT_ID','');self.telegram=bool(re.fullmatch(r'\d+:[A-Za-z0-9_-]+',self.token) and re.fullmatch(r'-?\d+',self.chat)) and os.getenv('TELEGRAM_RESEARCH','1')=='1'
-        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.auto40=Auto40(self,path)
+        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.auto40=Auto40(self,path);self.bonus_trial=xgb_bonus.Trial(path,now())
     def init922(self):
         self.db.execute('CREATE TABLE IF NOT EXISTS meta922(k TEXT PRIMARY KEY,v TEXT)')
         self.confluence_alert_since = now()
         self.started_study_at = self.confluence_alert_since
         self.direction_trial_stamps = {}
+        self.bonus_trial_stamps = {}
         self.external_alert_since = self.confluence_alert_since
         self.confluence_alert_checked = None
         self.research_alerts={kind:False for kind in RESEARCH_ALERT_PREFIX}
@@ -6064,6 +6111,8 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 <article><details open><summary>지지·저항 사전 예측 검증</summary><div id="levelAudit424">자료 수신 대기</div></details></article>
 <article><details><summary>Bybit 검증 풋프린트 · 3분</summary><div id="footprint424">자료 수신 대기</div></details></article>
 <article><details><summary>진입가·목표가·손절가 모의 비교</summary><div id="routeAudit424">자료 수신 대기</div></details></article>
+<article><h2>SMC 구역·대량 체결 흡수 · XGBoost 가점 비교</h2>
+<div id="xgbBonusBoard">자료 수신 대기</div></article>
 <article><h2>데이터 복구 상태</h2><div id="opsRecovery">자료 수신 대기</div></article>
 <article><h2>신호·체결·텔레그램 대조</h2>
 <input id="opsSearch" type="search" aria-label="신호 ID 검색" placeholder="텔레그램 신호 ID 검색">
@@ -6632,6 +6681,7 @@ function renderOps(){
  $('routeAudit424').innerHTML='<small>동일 실시간 후보 · 수수료 0 · 지정가는 이후 첫 3분 동안 평가</small>'+
   (d.entry_trials||[]).map(r=>kv((opsNames[r.engine]||r.engine)+' · '+routes[r.route],
    '평가 '+r.evaluated+'/'+r.candidates+' · 미체결 '+r.unfilled+' · 평균 '+pct(r.mean)+' · 최대 낙폭 '+pct(r.drawdown))).join('');
+ renderBonusTrial(d.bonus_trial);
  const groups=['confluence','xgb','breakout','absorption'];
  const rows=groups.map(name=>[1,-1].map(side=>{
   const row=d.board.find(r=>r.engine===name&&r.side===side);
@@ -6684,6 +6734,26 @@ function renderOps(){
   kv('공식 REST 복구 · 이번 실행',(state?.gaps922?.rest_recovered??0)+'봉')+
   kv('실측 체결 대조 복구 · 이번 실행',(state?.tape1213?.counts?.price_recovered??0)+'봉');
  renderOpsTrace();
+}
+function renderBonusTrial(d){
+ if(!d)return;
+ const names={baseline:'기존 점수',boosted:'XGBoost 가점',bonus_only:'가점으로 추가'};
+ const a=d.groups.baseline,b=d.groups.boosted;
+ const groups=Object.entries(d.groups).map(([id,r])=>'<tr><th scope="row">'+names[id]+'</th><td>'+r.signals+
+  '</td><td>'+r.last24h+'</td><td>'+r.trades+'</td><td>'+pct(r.mean)+'</td><td>'+
+  [r.pending,r.unfilled,r.excluded].join(' / ')+'</td></tr>').join('');
+ const frames=d.frames.map(r=>kv(r.tf+'분 '+(r.side===1?'LONG':'SHORT'),
+  '신호 '+r.groups.baseline.signals+' → '+r.groups.boosted.signals+
+  ' · 거래당 '+pct(r.groups.baseline.mean)+' → '+pct(r.groups.boosted.mean))).join('');
+ const note='OB·FVG 재접촉과 검증 대량 체결 흡수 동시 충족 · 동일 봉 XGBoost 방향 일치 시 +'+d.bonus+'점';
+ const cost='Bybit 검증 체결로 모의평가 · Toobit VIP0 메이커 0.02%, 테이커 0.08% · 수수료 페이백 60% 가정';
+ $('xgbBonusBoard').innerHTML='<small>'+esc(note)+'</small>'+
+  kv('최근 24시간 신호',a.last24h+' → '+b.last24h+'건')+
+  kv('구역·흡수 후보 중 XGBoost 확인',d.available+' / '+d.candidates+'건')+
+  kv('최근 7일 신호 증가 / 거래당 평균 차이','+'+d.extra+'건 / '+(d.mean_delta==null?'평가 표본 대기':pct(d.mean_delta)))+
+  '<div class="scroll"><table><thead><tr><th>방식</th><th>7일 신호</th><th>24시간</th><th>평가 거래</th><th>수수료 차감 평균</th><th>대기 / 미체결 / 제외</th></tr></thead><tbody>'+groups+'</tbody></table></div>'+
+  '<small>'+esc(cost)+' · 포지션 금액 기준 · 펀딩·슬리피지 별도</small>'+
+  '<details><summary>시간봉·방향별 비교</summary>'+frames+'</details>';
 }
 function renderOpsTrace(){
  if(!opsData)return;
@@ -7766,7 +7836,7 @@ def make_app(e,password='',run=True):
                 tasks.append(asyncio.create_task(reconcile_demo_positions()))
         yield
         for t in tasks:t.cancel()
-        await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.macro131.db.close();e.db.close()
+        await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.bonus_trial.db.close();e.macro131.db.close();e.db.close()
     app.router.add_get('/accuracy-v42', accuracy42)
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
