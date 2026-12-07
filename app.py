@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import chart_research, external_ensemble, operations, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.3.1-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.3.2-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3351,7 +3351,7 @@ def operations_snapshot(path,t):
             stamp,side,kind = mark['s'],mark['side'],mark['kind']
             records.append(dict(s=stamp, at=stamp+STEP+16000, side=side,
                                 groups=[kind], id=operations.signal_id(kind,stamp,3,side)))
-        for key in ('ops_candidates','external_consensus_marks'):
+        for key in ('ops_candidates','external_consensus_marks','ops_live_studies'):
             saved = db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()
             for mark in json.loads(saved[0]) if saved else []:
                 if not since<=mark.get('at',0)<=t:
@@ -3423,9 +3423,41 @@ def confluence_alert_tick(e, t):
     e.confluence_alert_checked = stamp
 
 
+def capture_live_studies(e,t):
+    cutoff = t-16000
+    close = bucket(cutoff,3)
+    stamp = close-STEP
+    if close <= e.started_study_at:
+        return
+    if not (e.connected and e.ack and 0 <= t-e.last < 30000):
+        return
+    bars = e.rows(3,cutoff,100)
+    if not bars or bars[-1]['s'] != stamp:
+        return
+    marks = chart_studies(e.db,3,bars,stamp,cutoff)['signals']
+    saved = e.db.execute("SELECT v FROM meta922 WHERE k='ops_live_studies'").fetchone()
+    history = [r for r in json.loads(saved[0]) if r['at'] >= t-operations.WEEK] if saved else []
+    fresh = operations.study_candidates(marks,stamp,t,{r['id'] for r in history})
+    if not fresh:
+        return
+    decision = e.terminal20.direction_consensus42(3,t)
+    final = final_signals42(e.db,t,{'3':decision},e.fusion13.quality(t)['ready'])['3']
+    for item in fresh:
+        item['baseline_side'] = final['side']
+    if final['side'] and not any(r['s']==stamp and r['groups']==['baseline_study_live'] for r in history):
+        side = final['side']
+        fresh.append(dict(s=stamp,at=t,side=side,groups=['baseline_study_live'],
+                          id=operations.signal_id('baseline_study_live',stamp,3,side),
+                          final_ref=final['id']))
+    with e.db:
+        e.db.execute("INSERT OR REPLACE INTO meta922(k,v) VALUES('ops_live_studies',?)",
+                     (json.dumps(history+fresh),))
+
+
 async def confluence_alert_loop(e):
     while True:
         try:
+            capture_live_studies(e, now())
             confluence_alert_tick(e, now())
         except sqlite3.Error:
             # The next poll can retry an uncommitted signal.
@@ -4446,6 +4478,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
     def init922(self):
         self.db.execute('CREATE TABLE IF NOT EXISTS meta922(k TEXT PRIMARY KEY,v TEXT)')
         self.confluence_alert_since = now()
+        self.started_study_at = self.confluence_alert_since
         self.external_alert_since = self.confluence_alert_since
         self.confluence_alert_checked = None
         self.research_alerts={kind:False for kind in RESEARCH_ALERT_PREFIX}
@@ -6193,7 +6226,7 @@ function renderPage916(s){
  if(page916==='chart'||page916==='scan'||page916==='menu')render930(s);
 }
 let opsData=null,opsLoaded=0,opsBusy=false;
-const opsNames={matched_bybit:'비교군 · Bybit',matched_external:'비교군 · 외부 확인',matched_liquidity:'비교군 · 대량 체결·호가 추가',bybit_observed:'Bybit 관측',external_live:'외부시장 실시간',confluence:'VWAP·수급 재생',xgb:'XGBoost 반전',breakout:'돌파 안착 재생',absorption:'청산 흡수 재생'};
+const opsNames={matched_bybit:'비교군 · Bybit',matched_external:'비교군 · 외부 확인',matched_liquidity:'비교군 · 대량 체결·호가 추가',bybit_observed:'Bybit 관측',external_live:'외부시장 실시간',confluence:'VWAP·수급 재생',xgb:'XGBoost 반전',breakout:'돌파 안착 재생',absorption:'청산 흡수 재생',confluence_live:'VWAP·수급',breakout_live:'돌파 안착',baseline_study_live:'동시 기존 최종 판정'};
 const opsStatus={tp:'TP1 먼저',sl:'SL 먼저',timeout:'시간 종료',ambiguous:'동봉 순서 미확정',gap:'자료 누락',pending:'평가 대기',waiting:'진입 대기',open:'체결 진행',TP:'TP',SL:'SL',unfilled:'미체결'};
 const opsAlert={pending:'전송 대기',sent:'서버 전송 성공',failed:'전송 실패',expired:'만료'};
 function renderOps(){
@@ -6207,7 +6240,15 @@ function renderOps(){
    (row?.evaluated?pct(row.tp/row.evaluated):'—')+'</td><td>'+pct(row?.mean)+
    '</td><td>'+(row?.loss_streak??'—')+'</td></tr>';
  }).join('')).join('');
- $('opsBoard').innerHTML='<div class="scroll"><table><thead><tr><th>지표</th><th>방향</th><th>평가/후보</th><th>TP1</th><th>평균 손익</th><th>연속 손실</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+ const liveRows=[['confluence_live',1],['breakout_live',-1],['baseline_study_live',1],['baseline_study_live',-1]].map(([name,side])=>{
+  const r=d.board.find(row=>row.engine===name&&row.side===side);
+  return '<tr><th scope="row">'+opsNames[name]+' '+(side===1?'LONG':'SHORT')+'</th><td>'+
+   (r?r.evaluated+'/'+r.candidates:'0/0')+'</td><td>'+(r?.evaluated?pct(r.tp/r.evaluated):'—')+
+   '</td><td>'+(r?.evaluated?pct(r.sl/r.evaluated):'—')+'</td><td>'+pct(r?.mean)+'</td></tr>';
+ }).join('');
+ $('opsBoard').innerHTML='<h3>실시간 모의 검증 · 3분</h3><div class="scroll"><table><thead><tr><th>판정</th><th>평가/후보</th><th>TP1</th><th>손절률</th><th>평균 손익</th></tr></thead><tbody>'+liveRows+'</tbody></table></div>'+
+  '<small>후보가 관측된 시각부터 평가합니다. 동시 기존 최종 판정은 같은 시각에 활성 후보가 있었던 경우만 집계합니다.</small>'+
+  '<div class="scroll"><table><thead><tr><th>지표</th><th>방향</th><th>평가/후보</th><th>TP1</th><th>평균 손익</th><th>연속 손실</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
   '<small>비교군은 당시 외부 체결이 관측된 동일 Bybit 후보에서 출발합니다. 결측·동봉 순서 미확정은 성과 분모에서 제외합니다.</small>';
  const causeLabels={price_missing:'가격봉 누락',oi_missing:'OI 미수신',pending:'체결 검증 기록 없음',
   session_partial:'구독 구간 불완전',aggregate_unverified:'분봉 집계 검증 미완료',
@@ -6231,6 +6272,7 @@ function renderOpsTrace(){
   return '<details><summary>'+esc(date(r.at)+' · '+(opsNames[r.groups[0]]||r.groups[0])+' · '+(r.side===1?'LONG':'SHORT'))+
   '</summary>'+candle(r)+kv('신호 ID',r.id)+tag(r)+kv('공통 모의평가',opsStatus[o.status]||o.status)+
   (r.external_reason?kv('외부 비교',r.venue_count+'개 거래소 · '+r.external_reason)+kv('대량 체결·호가 비교',r.liquidity_reason):'')+
+  (r.baseline_side!=null?kv('동시 기존 최종 판정',r.baseline_side===1?'LONG':r.baseline_side===-1?'SHORT':'대기'):'')+
   kv('진입 / TP1 / SL',[o.entry,o.tp,o.sl].map(v=>num(v)).join(' / '))+
   (o.start?kv('진입 시각',date(o.start)):'')+(o.end?kv('확인 봉 마감 / 가격',date(o.end)+' · '+num(o.exit)):'')+
   kv('거래당 손익',pct(o.gross))+'</details>';
@@ -7109,8 +7151,7 @@ def make_app(e,password='',run=True):
             tasks.append(asyncio.create_task(e.terminal20.xgb.loop()))
             tasks.append(asyncio.create_task(e.terminal20.burst.loop()))
             tasks.append(asyncio.create_task(e.terminal20.ensemble.loop()))
-            if e.telegram:
-                tasks.append(asyncio.create_task(confluence_alert_loop(e)))
+            tasks.append(asyncio.create_task(confluence_alert_loop(e)))
         yield
         for t in tasks:t.cancel()
         await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.macro131.db.close();e.db.close()

@@ -5,6 +5,18 @@ import operations
 
 
 class OperationTests(unittest.TestCase):
+    def test_live_studies_record_only_eligible_current_marks_once(self):
+        marks = [dict(kind='confluence', result='aligned', side=1, s=0),
+                 dict(kind='breakout', result='retest', side=-1, s=0),
+                 dict(kind='breakout', result='failed', side=-1, s=0),
+                 dict(kind='confluence', result='aligned', side=-1, s=0),
+                 dict(kind='confluence', result='aligned', side=1, s=-180000)]
+        known = set()
+        records = operations.study_candidates(marks,0,200000,known)
+        self.assertEqual([(r['groups'][0],r['at']) for r in records],
+                         [('confluence_live',200000),('breakout_live',200000)])
+        self.assertEqual(operations.study_candidates(marks,0,210000,known), [])
+
     def test_uses_next_complete_minute_and_excludes_ambiguous_or_missing(self):
         minute = operations.MINUTE
         record = dict(at=minute+16000, side=1, groups=['matched_bybit'], id='example')

@@ -13,6 +13,21 @@ def signal_id(kind, stamp, tf, side, strategy=''):
     return f'{kind}-{stamp}-{tf}-{side}{suffix}'
 
 
+def study_candidates(marks, stamp, observed, known):
+    studies = {('confluence', 'aligned', 1): 'confluence_live',
+               ('breakout', 'retest', -1): 'breakout_live'}
+    records = []
+    for mark in marks:
+        kind = studies.get((mark['kind'], mark['result'], mark['side']))
+        if mark['s'] != stamp or kind is None:
+            continue
+        ref = signal_id(kind, stamp, 3, mark['side'])
+        if ref not in known:
+            records.append(dict(s=stamp, at=observed, side=mark['side'], groups=[kind], id=ref))
+            known.add(ref)
+    return records
+
+
 def evaluate(candidate, prices, end):
     """Enter at the first entire minute after observation, then use symmetric barriers."""
     start = (candidate['at'] // MINUTE + 1) * MINUTE
@@ -60,6 +75,7 @@ def summary(results):
                 pending=sum(r['status']=='pending' for r in results),
                 unverified=sum(r['status'] in ('ambiguous','gap') for r in results),
                 tp=sum(r['status']=='tp' for r in complete),
+                sl=sum(r['status']=='sl' for r in complete),
                 mean=fmean(r['gross'] for r in complete) if complete else None,
                 loss_streak=longest if complete else None)
 
