@@ -582,6 +582,28 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.rows(3, END), [])
         self.assertIn(3, self.engine.rest_errors)
 
+    async def test_rest_recovery_switches_hosts_for_unclassified_403(self):
+        denied = FakeSession(None)
+        denied.status = 403
+        denied.content = type('Body', (), {'read': unittest.mock.AsyncMock(return_value=b'Forbidden')})()
+        alternate = FakeSession(payload(candle()))
+        with patch.object(denied, 'get', side_effect=[denied, alternate]) as get:
+            rows, error, wait = await app.read_recovery_candles(self.engine,denied,3,LATEST,END)
+        self.assertEqual([call.args[0] for call in get.call_args_list], [app.REST,app.REST_BACKUP])
+        self.assertEqual((rows,error,wait), ({LATEST:VALUES},'',0))
+        self.assertEqual(self.engine.rest_host,app.REST_BACKUP)
+
+    async def test_rest_recovery_pauses_all_hosts_for_known_restrictions(self):
+        for message, wait in ((b'access too frequent',660000),
+                              (b'Service unavailable from a restricted location',3600000)):
+            with self.subTest(message=message):
+                denied = FakeSession(None)
+                denied.status = 403
+                denied.content = type('Body', (), {'read': unittest.mock.AsyncMock(return_value=message)})()
+                with patch.object(denied, 'get', return_value=denied) as get:
+                    rows, _, cooldown = await app.read_recovery_candles(self.engine,denied,3,LATEST,END)
+                self.assertEqual((rows,cooldown), ({},wait))
+                get.assert_called_once()
     async def test_health_version(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
             response = await client.get('/health')

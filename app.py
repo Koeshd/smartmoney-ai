@@ -5,12 +5,13 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import chart_research, external_ensemble, operations, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.3.2-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.3.3-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
                        'external':'외부시장 종합 | 연구 후보 | '}
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
+REST_BACKUP='https://api.bytick.com/v5/market/kline'
 COST=.00095; HOLD=120; MIN_LIVE=40
 TAPE_GAP_GRACE=300000
 
@@ -4486,9 +4487,17 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
             saved=self.db.execute('SELECT v FROM meta922 WHERE k=?',('research_alert_'+kind,)).fetchone()
             self.research_alerts[kind]=bool(saved and saved[0]=='1')
         self.backup922=False;self.backup_error922='';self.backup_last922=0;self.recovered922=0;self.archive_price922='대기';self.last_fast922=0
-        r=self.db.execute("SELECT v FROM meta922 WHERE k='rest403_until'").fetchone()
-        if r and int(r[0])>now():
-            self.rest_due={tf:int(r[0]) for tf in TFS};self.rest_errors[3]='HTTP 403 · 재요청 제한 유지';self.rest_error=self.rest_errors[3]
+        self.rest_host = REST
+        self.rest_recovered = 0
+        self.rest_host_status = {}
+        saved = dict(self.db.execute("SELECT k,v FROM meta922 WHERE k IN ('rest403_until','rest_shared_until')"))
+        # Legacy entries stored a blanket one-hour delay for every 403. Honor
+        # at least ten minutes before the first classified probe.
+        shared = max(int(saved.get('rest_shared_until',0)),
+                     int(saved.get('rest403_until',0))-50*60000)
+        if shared > now():
+            self.rest_due={tf:shared for tf in TFS}
+            self.rest_error='Bybit REST · 재요청 제한 유지'
         self.db.commit();self.fast_repair922(now(),force=True)
     def price922(self,tf,s,vals,source='ws_price'):
         # Confirmed price persisted immediately, independent of later flow validation.
@@ -4587,7 +4596,8 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
                     if b['s']-a['s']!=step:break
                     tail+=1
             result[str(tf)]=dict(total=total,continuous=n,saved_tail=tail,latest=rows[-1]['s'] if rows else None,expected=last,missing=len(missing),missing_times=missing[-8:],delayed=bool(rows and rows[-1]['s']<last))
-        return dict(frames=result,recovered=self.recovered922,backup=self.backup922 and 0<=t-self.backup_last922<90000,backup_error=self.backup_error922,archive=self.archive_price922,local_repaired=self.local_repaired1311,local_repair_error=self.local_repair_error1311)
+        return dict(frames=result,recovered=self.recovered922,backup=self.backup922 and 0<=t-self.backup_last922<90000,backup_error=self.backup_error922,archive=self.archive_price922,local_repaired=self.local_repaired1311,local_repair_error=self.local_repair_error1311,
+                    rest_recovered=self.rest_recovered,rest_hosts=dict(self.rest_host_status))
     def init904(self):
         self.db.executescript("""CREATE TABLE IF NOT EXISTS quality904(s INTEGER PRIMARY KEY, reason TEXT, book_reason TEXT, expected REAL, observed REAL, error_ratio REAL, book_n INTEGER, rejected INTEGER, duplicate INTEGER, session INTEGER);
 CREATE TABLE IF NOT EXISTS sample904(s INTEGER,mode TEXT,side INTEGER,cohort TEXT,x TEXT,p REAL,base REAL,due INTEGER,tp REAL,sl REAL,entry REAL,last INTEGER,status TEXT,net REAL,y INTEGER,PRIMARY KEY(s,mode,side));
@@ -5408,42 +5418,89 @@ async def collect_coinbase42(e):
             delay=min(60,delay*2)
 
 
+def rest_denial(status, body):
+    message = body.lower()
+    if any(s in message for s in ('restricted location', 'country', 'region', 'jurisdiction', 'geographic')):
+        return '접속 지역 제한', 3600000
+    if status == 429 or any(s in message for s in ('too frequent', 'rate limit', 'too many requests')):
+        return '요청량 제한', 660000
+    return '접근 거부 · 사유 미확인', 0
+
+
+async def read_recovery_candles(e, sess, tf, begin, end):
+    step = tf * 60000
+    params = dict(category='linear', symbol=SYMBOL, interval=str(tf), start=begin,
+                  end=end-1, limit=(end-begin)//step)
+    errors = []
+    for url in (e.rest_host, REST_BACKUP if e.rest_host == REST else REST):
+        name = 'Bybit 기본' if url == REST else 'Bybit 공식 보조'
+        try:
+            async with sess.get(url, params=params) as resp:
+                status = getattr(resp,'status',200)
+                if status in (403,429):
+                    body = (await resp.content.read(2048)).decode('utf-8','replace')
+                    reason, cooldown = rest_denial(status,body)
+                    error = f'HTTP {status} · {reason}'
+                    e.rest_host_status[name] = error
+                    errors.append(f'{name} {error}')
+                    if cooldown:
+                        return {}, ' / '.join(errors), cooldown
+                    continue
+                resp.raise_for_status()
+                payload = await resp.json()
+            if isinstance(payload,dict) and payload.get('retCode') in (10006,10429):
+                return {}, name+' · 요청량 제한', 660000
+            if isinstance(payload,dict) and payload.get('retCode') in (10009,10024):
+                return {}, name+' · API 접속 제한', 3600000
+            rows = parse_rest_candles(payload,step,begin,end)
+            if not rows:
+                raise ValueError('확정봉 응답 없음')
+            e.rest_host = url
+            e.rest_host_status[name] = '확정봉 검증 성공'
+            return rows, '', 0
+        except (ClientError, asyncio.TimeoutError, ValueError, OSError) as ex:
+            code = getattr(ex,'status',0)
+            error = f'HTTP {code}' if code else '응답 검증 실패' if isinstance(ex,ValueError) else '연결 실패'
+            e.rest_host_status[name] = error
+            errors.append(f'{name} {error}')
+    cooldown = 660000 if any('HTTP 403' in error for error in errors) else 0
+    return {}, ' / '.join(errors), cooldown
+
+
 async def recover(e):
     async with ClientSession(timeout=ClientTimeout(total=15)) as sess:
         while True:
             if not e.execution11.writable(now()):await asyncio.sleep(60);continue
+            e.fast_repair922(now())
             for tf in (3,1,5,15,60,240):
                 if now()<e.rest_due.get(tf,0):continue
-                try:
-                    step = tf * 60000
-                    end = bucket(now() - 20000, tf)
-                    gap = operations.missing_price_window(e.db,tf,end)
-                    if gap is None:
-                        e.rest_errors.pop(tf,None)
-                        e.rest_due[tf]=now()+120000
-                        continue
-                    begin, _, _ = gap
-                    limit = (end-begin)//step
-                    async with sess.get(REST, params=dict(category='linear', symbol=SYMBOL,
-                            interval=str(tf), start=begin, end=end-1, limit=limit)) as resp:
-                        resp.raise_for_status()
-                        payload = await resp.json()
-                    rows = parse_rest_candles(payload, step, end-limit*step, end)
-                    if not rows:
-                        raise ValueError('Bybit REST 확정봉 없음')
+                end = bucket(now() - 20000, tf)
+                gap = operations.missing_price_window(e.db,tf,end)
+                if gap is None:
+                    e.rest_errors.pop(tf,None)
+                    e.rest_due[tf]=now()+120000
+                    continue
+                begin, _, _ = gap
+                rows, error, cooldown = await read_recovery_candles(e,sess,tf,begin,end)
+                if rows:
                     with e.db:
                         for stamp, values in rows.items():
-                            e.insert(tf, stamp, values)
-                    e.rest_errors.pop(tf, None)
-                    e.rest_due[tf] = now() + 120000
-                except asyncio.CancelledError:raise
-                except Exception as ex:
-                    status=getattr(ex,'status',0);e.rest_errors[tf]=f'{type(ex).__name__} · HTTP {status or "응답 오류"}';e.rest_due[tf]=now()+(3600000 if status==403 else 120000)
-                    if status==403:
-                        e.db.execute("INSERT OR REPLACE INTO meta922 VALUES('rest403_until',?)",(str(e.rest_due[tf]),));e.db.commit()
-                        for other in TFS:
-                            e.rest_due[other]=max(e.rest_due.get(other,0),e.rest_due[tf])
-                        break
+                            e.rest_recovered += int(e.insert(tf,stamp,values))
+                    remaining = operations.missing_price_window(e.db,tf,end)
+                    error = f'공식 REST 일부 복구 · 미수신 {remaining[2]}봉' if remaining else ''
+                    e.fast_repair922(now())
+                if error:
+                    e.rest_errors[tf] = error
+                else:
+                    e.rest_errors.pop(tf,None)
+                e.rest_due[tf] = now()+max(cooldown,120000)
+                if cooldown:
+                    with e.db:
+                        e.db.execute("INSERT OR REPLACE INTO meta922 VALUES('rest_shared_until',?)",
+                                     (str(e.rest_due[tf]),))
+                    for other in TFS:
+                        e.rest_due[other]=max(e.rest_due.get(other,0),e.rest_due[tf])
+                    break
                 await asyncio.sleep(.15)
             e.rest_error=' / '.join(f'{tf}분: {err}' for tf,err in sorted(e.rest_errors.items()))
             if now()-e.last_aggregate>=60000:e.restore_local1311(now());e.aggregate_prices(now());e.last_aggregate=now()
@@ -6257,7 +6314,9 @@ function renderOps(){
  $('opsRecovery').innerHTML=d.coverage.map(r=>kv(r.tf+'분 · 최근 '+r.total+'봉',
   '가격 '+r.price+' · 검증 체결 '+r.trades+' · OI '+r.oi)+(r.gaps.length?kv('가격 공백',r.gaps.map(date).join(' / ')):'')+
   (Object.keys(r.causes||{}).length?kv('관측 원인 · 중복 집계',Object.entries(r.causes).map(([k,n])=>(causeLabels[k]||(k.startsWith('ohlc_')?'OHLC 불일치':k))+' '+n+'봉').join(' · ')):'')).join('')+
-  kv('수집 상태',state?.rest_error||'가격은 거래소 확정봉, 체결·OI는 확인된 실측 자료로 복구');
+  kv('수집 상태',state?.rest_error||'가격은 거래소 확정봉, 체결·OI는 확인된 실측 자료로 복구')+
+  Object.entries(state?.gaps922?.rest_hosts||{}).map(([host,status])=>kv(host,status)).join('')+
+  kv('공식 REST 복구 · 이번 실행',(state?.gaps922?.rest_recovered??0)+'봉');
  renderOpsTrace();
 }
 function renderOpsTrace(){
