@@ -1,6 +1,11 @@
+from contextlib import closing
+import gzip
+import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -51,3 +56,21 @@ class EthMarketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.parse_rest_candles(payload,60000,start,end,symbol='ETHUSDT')[start][3],1805)
         with self.assertRaises(ValueError):
             app.parse_rest_candles(payload,60000,start,end)
+
+    def test_seed_preserves_observed_candles_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory, closing(sqlite3.connect(':memory:')) as db:
+            db.executescript('''CREATE TABLE meta922(k TEXT PRIMARY KEY,v TEXT);
+                CREATE TABLE price(tf,s,c,PRIMARY KEY(tf,s));
+                INSERT INTO price VALUES (1,60000,1807);''')
+            end=180000
+            payload=dict(retCode=0,time=end,result=dict(category='linear',symbol='ETHUSDT',list=[
+                ['120000','1800','1810','1790','1801','11'],['60000','1801','1812','1790','1805','12']]))
+            path=Path(directory)/'eth.json.gz'
+            with gzip.open(path,'wt',encoding='utf-8') as sink:
+                json.dump(dict(symbol='ETHUSDT',source=app.REST,batches=[
+                    dict(tf=1,start=60000,end=end,response=payload)]),sink)
+            engine=SimpleNamespace(symbol='ETHUSDT',db=db,insert=lambda tf,s,row:
+                                   db.execute('INSERT OR IGNORE INTO price VALUES(?,?,?)',(tf,s,row[3])).rowcount)
+            self.assertEqual(app.restore_eth_price_seed(engine,path,end),1)
+            self.assertEqual(app.restore_eth_price_seed(engine,path,end),0)
+            self.assertEqual(db.execute('SELECT c FROM price ORDER BY s').fetchall(),[(1807,),(1801.0,)])

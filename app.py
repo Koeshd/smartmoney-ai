@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.11-ETH'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.12-ETH-HISTORY'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -1491,6 +1491,38 @@ def parse_rest_candles(payload, step, start, end, *, symbol=SYMBOL):
 def restrows10(payload,start,end):
     return [(stamp,*values,None,None,None,None,None,'rest10')
             for stamp,values in parse_rest_candles(payload,MIN10,start,end).items()]
+
+
+def restore_eth_price_seed(e, path, t):
+    """Restore captured official ETH candles without replacing stored observations."""
+    if e.symbol != ETH_SYMBOL:
+        raise ValueError('ETH 확정봉 복구 종목 불일치')
+    with gzip.open(path,'rt',encoding='utf-8') as source:
+        capture=json.load(source)
+    if capture['symbol'] != e.symbol or capture['source'] != REST:
+        raise ValueError('ETH 확정봉 복구 출처 불일치')
+    batches=capture['batches']
+    if not 1<=len(batches)<=24:
+        raise ValueError('ETH 확정봉 복구 묶음 오류')
+    latest=max(batch['response']['time'] for batch in batches)
+    previous=e.db.execute("SELECT v FROM meta922 WHERE k='eth_price_seed'").fetchone()
+    if previous and int(previous[0])>=latest:
+        return 0
+    candles={}
+    for batch in batches:
+        tf,start,end,response=(batch[key] for key in ('tf','start','end','response'))
+        step=tf*60000
+        if (tf not in TFS or start%step or end%step or not 0<end-start<=1000*step
+                or not end<=response['time']<=t+5000):
+            raise ValueError('ETH 확정봉 복구 범위 오류')
+        received=parse_rest_candles(response,step,start,end,symbol=e.symbol)
+        if len(received)!=(end-start)//step or any((tf,s) in candles for s in received):
+            raise ValueError('ETH 확정봉 누락 또는 중복')
+        candles.update({(tf,s):values for s,values in received.items()})
+    with e.db:
+        count=sum(e.insert(tf,s,values) for (tf,s),values in candles.items())
+        e.db.execute("INSERT OR REPLACE INTO meta922 VALUES('eth_price_seed',?)",(str(latest),))
+    return count
 
 
 def restore_captured_bybit(e,path,t):
@@ -4842,7 +4874,7 @@ for(const k of keys)$(k).addEventListener('input',()=>{editing=true;preview401()
 </script></body></html>'''
 
 class Engine:
-    def __init__(self,path,*,symbol=SYMBOL):
+    def __init__(self,path,*,symbol=SYMBOL,price_seed=None):
         if symbol not in (SYMBOL,ETH_SYMBOL):raise ValueError('지원하지 않는 종목')
         self.symbol=symbol
         self.research_market=symbol!=SYMBOL
@@ -4865,6 +4897,12 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.imported_prices=0;self.import_error='';self.rest_errors={};self.rest_due={};self.import_prices(Path(path).parent/'live.sqlite3')
         self.init_research(Path(path).parent/'live.sqlite3');self.token=os.getenv('TELEGRAM_BOT_TOKEN','');self.chat=os.getenv('TELEGRAM_CHAT_ID','');self.telegram=bool(re.fullmatch(r'\d+:[A-Za-z0-9_-]+',self.token) and re.fullmatch(r'-?\d+',self.chat)) and os.getenv('TELEGRAM_RESEARCH','1')=='1'
         self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.smc_ml=smc_learning.Research(self.db,path,smc_learning_plans,STRATEGIES915,COST);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.bonus_trial=xgb_bonus.Trial(path,now())
+        if price_seed is not None:
+            try:
+                self.imported_prices+=restore_eth_price_seed(self,price_seed,now())
+                self.fast_repair922(now(),force=True)
+            except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):
+                self.import_error='ETH 확정봉 초기 자료 검증 실패'
         if not self.research_market:
             self.auto40=Auto40(self,path);self.toobit_paper=toobit_paper.Paper(path,now());self.bybit_score=bybit_performance.Paper(path,now());self.bybit_live=bybit_live.Live(path)
     def init922(self):
@@ -8468,5 +8506,6 @@ if __name__=='__main__':
     folder=Path(os.getenv('DATA_DIR','/data'));folder.mkdir(parents=True,exist_ok=True)
     eth_folder=folder/'markets'/ETH_SYMBOL
     eth_folder.mkdir(parents=True,exist_ok=True)
-    eth=Engine(eth_folder/'smc900.sqlite3',symbol=ETH_SYMBOL)
+    eth=Engine(eth_folder/'smc900.sqlite3',symbol=ETH_SYMBOL,
+               price_seed=Path(__file__).with_name('eth_bybit_seed.json.gz'))
     web.run_app(make_app(Engine(folder/'smc900.sqlite3'),os.getenv('DASH_PASSWORD',''),eth=eth),host='0.0.0.0',port=int(os.getenv('PORT','8080')),access_log=None)
