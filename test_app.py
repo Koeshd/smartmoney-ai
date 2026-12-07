@@ -913,7 +913,10 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_home_exposes_final_direction_and_waits_with_no_ready_model(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
             home = await client.get('/')
-            self.assertIn('id="direction42"', await home.text())
+            html = await home.text()
+            self.assertIn('id="finalSignals42"', html)
+            for element in ('direction42', 'macroBanner131', 'macroPopup131', 'position', 'trades'):
+                self.assertNotIn(f'id="{element}"', html)
             state = await client.get('/api/state?tf=3')
             self.assertEqual(state.status, 200)
             decisions = (await state.json())['direction42']
