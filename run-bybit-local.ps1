@@ -18,5 +18,6 @@ try {
     [Array]::Clear($plain, 0, $plain.Length)
 }
 
-& $Python (Join-Path $PSScriptRoot 'bybit_worker.py')
+$entry = 'import runpy, sys; from pathlib import Path; script = Path(sys.argv[1]); sys.path.insert(0, str(script.parent)); runpy.run_path(str(script), run_name="__main__")'
+& $Python -c $entry (Join-Path $PSScriptRoot 'bybit_worker.py')
 exit $LASTEXITCODE
