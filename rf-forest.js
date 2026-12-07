@@ -1,0 +1,203 @@
+/* SmartMoney의 브라우저용 랜덤 포레스트. 사용자가 제공한 Pine 로직을 옮겼습니다. */
+(() => {
+  const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+  const cap = (value, low, high) => Math.max(low, Math.min(high, value));
+
+  function wilder(length) {
+    let count = 0, sum = 0, result = NaN;
+    return value => {
+      if (!Number.isFinite(value)) return result;
+      if (count < length) {
+        sum += value;
+        if (++count === length) result = sum / length;
+      } else {
+        result = (result * (length - 1) + value) / length;
+      }
+      return result;
+    };
+  }
+
+  function makeFeatures(bars, config) {
+    const up = wilder(config.anchorLen), down = wilder(config.anchorLen);
+    const momAtr = wilder(config.momLen), exitAtr = wilder(config.tpSlLen);
+    const dmiAtr = wilder(config.adxLen), dmiUp = wilder(config.adxLen), dmiDown = wilder(config.adxLen);
+    const adxAverage = wilder(config.adxLen);
+    const money = [];
+    const trendCenter = (config.trendLen - 1) / 2;
+    const trendVariance = config.trendLen * (config.trendLen ** 2 - 1) / 12;
+    return bars.map((bar, index) => {
+      const previous = bars[index - 1];
+      const change = previous ? bar.c - previous.c : NaN;
+      const gain = up(Math.max(0, change)), loss = down(Math.max(0, -change));
+      const typical = (bar.h + bar.l + bar.c) / 3;
+      const priorTypical = previous ? (previous.h + previous.l + previous.c) / 3 : NaN;
+      money.push([typical > priorTypical ? typical * bar.v : 0, typical < priorTypical ? typical * bar.v : 0]);
+      const window = bars.slice(Math.max(0, index + 1 - config.anchorLen), index + 1);
+      let anchor = Number.isFinite(loss) ? (loss === 0 ? 100 : 100 * gain / (gain + loss)) : NaN;
+      if (config.anchor !== 'RSI') {
+        anchor = NaN;
+        if (window.length === config.anchorLen) {
+          if (config.anchor === 'MFI') {
+            const recent = money.slice(-config.anchorLen);
+            const buying = mean(recent.map(pair => pair[0])), selling = mean(recent.map(pair => pair[1]));
+            anchor = selling > 0 ? 100 * buying / (buying + selling) : 100;
+          } else if (config.anchor === '스토캐스틱') {
+            const min = Math.min(...window.map(row => row.l)), max = Math.max(...window.map(row => row.h));
+            anchor = max > min ? 100 * (bar.c - min) / (max - min) : NaN;
+          } else {
+            const average = mean(window.map(row => row.c));
+            const deviation = Math.sqrt(mean(window.map(row => (row.c - average) ** 2)));
+            anchor = deviation > 0 ? cap(50 + 16.67 * (bar.c - average) / deviation, 0, 100) : 50;
+          }
+        }
+      }
+      const retrace = previous ? Math.max(bar.h - bar.l, Math.abs(bar.h - previous.c), Math.abs(bar.l - previous.c)) : bar.h - bar.l;
+      const atr = exitAtr(retrace), momentumAtr = momAtr(retrace);
+      let momentum = NaN;
+      if (index >= config.momLen) {
+        const normalized = momentumAtr > 0 ? (bar.c - bars[index - config.momLen].c) / momentumAtr : 0;
+        momentum = cap(50 + normalized * 16.67, 0, 100);
+      }
+      let trend = NaN;
+      if (index + 1 >= config.trendLen) {
+        const values = bars.slice(index + 1 - config.trendLen, index + 1).map(row => row.c);
+        const center = mean(values);
+        const variance = values.reduce((sum, value) => sum + (value - center) ** 2, 0);
+        if (variance > 0) trend = 50 + 50 * values.reduce((sum, value, i) => sum + (value - center) * (i - trendCenter), 0) / Math.sqrt(variance * trendVariance);
+      }
+      let adx = NaN;
+      if (previous) {
+        const rising = bar.h - previous.h, falling = previous.l - bar.l;
+        const smoothUp = dmiUp(rising > falling && rising > 0 ? rising : 0);
+        const smoothDown = dmiDown(falling > rising && falling > 0 ? falling : 0);
+        const smoothRange = dmiAtr(retrace);
+        if (Number.isFinite(smoothRange)) {
+          const sum = smoothUp + smoothDown;
+          adx = adxAverage(sum ? 100 * Math.abs(smoothUp - smoothDown) / sum : 0);
+        }
+      }
+      const inputs = [anchor, trend, momentum];
+      return { inputs: inputs.every(Number.isFinite) ? inputs : null, atr, adx };
+    });
+  }
+
+  function splitTables(history, classification) {
+    return [0, 1, 2].map(column => {
+      const sorted = history.map((row, index) => ({ value: row.inputs[column], target: classification ? row.up : row.change, index }))
+        .sort((a, b) => a.value - b.value || a.index - b.index);
+      const count = sorted.length, total = sorted.reduce((sum, row) => sum + row.target, 0);
+      const table = new Array(count);
+      let start = 0, leftSum = 0;
+      while (start < count) {
+        const threshold = sorted[start].value;
+        let end = start;
+        while (end < count && sorted[end].value === threshold) leftSum += sorted[end++].target;
+        const rightCount = count - end;
+        const left = leftSum / end, right = rightCount ? (total - leftSum) / rightCount : 0;
+        const score = rightCount ? 1 - 2 * (end * left * (1 - left) + rightCount * right * (1 - right)) / count : -1;
+        for (let index = start; index < end; index++) table[sorted[index].index] = { threshold, left, right, score };
+        start = end;
+      }
+      return table;
+    });
+  }
+
+  function estimate(history, inputs, trees, classification, stamp) {
+    const tables = splitTables(history, classification), modulus = 2147483647;
+    let seed = 1 + (stamp + (classification ? 0 : 104729)) % (modulus - 1), votes = 0;
+    function sample(limit) {
+      seed = (seed * 48271) % modulus;
+      return seed % limit;
+    }
+    for (let tree = 0; tree < trees; tree++) {
+      const feature = sample(3);
+      if (classification) {
+        let best = null;
+        for (let candidate = 0; candidate < 10; candidate++) {
+          const split = tables[feature][sample(history.length)];
+          if (split.score > -1 && (!best || split.score > best.score)) best = split;
+        }
+        votes += best ? (inputs[feature] <= best.threshold ? best.left : best.right) : .5;
+      } else {
+        const split = tables[feature][sample(history.length)];
+        votes += inputs[feature] <= split.threshold ? split.left : split.right;
+      }
+    }
+    return votes / trees;
+  }
+
+  function resolveTrade(trade, bar, index, duration) {
+    if (index <= trade.entryBar) return null;
+    const long = trade.side === 1;
+    if (long ? bar.l <= trade.sl : bar.h >= trade.sl) return { exit: trade.sl, status: '손절' };
+    if (long ? bar.h >= trade.tp : bar.l <= trade.tp) return { exit: trade.tp, status: '익절' };
+    return index - trade.entryBar >= duration ? { exit: bar.c, status: '시간 종료' } : null;
+  }
+
+  const EMPTY = { total: 0, wins: 0, losses: 0, pnl: 0, profit: 0, loss: 0 };
+
+  function replay(bars, config) {
+    const features = makeFeatures(bars, config), history = [], outcomes = [], trades = [];
+    let open = [], previous = { 1: false, '-1': false }, last = { 1: -Infinity, '-1': -Infinity };
+    let latest = null;
+    const stats = { ...EMPTY };
+    for (let index = 0; index < bars.length; index++) {
+      const bar = bars[index], row = features[index], prior = features[index - 1];
+      if (prior?.inputs) {
+        const change = bar.c - bars[index - 1].c;
+        history.push({ inputs: prior.inputs, up: Number(change > 0), change });
+        if (history.length > config.lookback) history.shift();
+      }
+      const ready = history.length === config.lookback && !!row.inputs;
+      const bull = ready ? estimate(history, row.inputs, config.numTrees, true, bar.s) : null;
+      const previousMean = outcomes.length ? mean(outcomes) : 0;
+      const threshold = config.probThreshold + (config.adaptiveOn ? cap(-previousMean / 2, 0, config.adaptMaxBoost) : 0);
+      const adxPass = !config.adxFilterOn || row.adx >= config.adxThreshold;
+      let emitted = 0;
+      for (const side of [1, -1]) {
+        const probability = bull === null ? null : side === 1 ? bull : 1 - bull;
+        const qualifies = probability !== null && probability >= threshold;
+        if (qualifies && !previous[side] && adxPass && index - last[side] >= config.signalCooldown && Number.isFinite(row.atr)) {
+          const trade = { s: bar.s, side, probability, entry: bar.c, entryBar: index,
+            tp: bar.c + side * config.atrMultTP * row.atr, sl: bar.c - side * config.atrMultSL * row.atr,
+            end: null, status: '진행 중' };
+          trades.push(trade);
+          open.push(trade);
+          emitted = side;
+          last[side] = index;
+        }
+        previous[side] = qualifies;
+      }
+      open = open.filter(trade => {
+        const close = resolveTrade(trade, bar, index, config.lineLookback);
+        if (!close) return true;
+        const pnl = 100 * trade.side * (close.exit - trade.entry) / trade.entry;
+        Object.assign(trade, close, { end: bar.s, pnl });
+        stats.total++;
+        stats.wins += Number(pnl > 0);
+        stats.losses += Number(pnl <= 0);
+        stats.pnl += pnl;
+        stats.profit += Math.max(pnl, 0);
+        stats.loss += Math.max(-pnl, 0);
+        if (config.adaptiveOn) {
+          outcomes.push(pnl);
+          if (outcomes.length > config.adaptLookback) outcomes.shift();
+        }
+        return false;
+      });
+      if (index === bars.length - 1) latest = { s: bar.s, bull, threshold, adxPass, emitted,
+        anchor: row.inputs?.[0] ?? null, adx: Number.isFinite(row.adx) ? row.adx : null,
+        expected: ready ? estimate(history, row.inputs, config.numTreesReg, false, bar.s) : null };
+    }
+    return { bars: bars.length, latest, trades, stats };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { replay, resolveTrade, estimate };
+  else self.onmessage = ({ data }) => {
+    try {
+      self.postMessage({ key: data.key, result: replay(data.bars, data.config) });
+    } catch {
+      self.postMessage({ key: data.key, error: true });
+    }
+  };
+})();

@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V50.1.6-BYBIT-LOCAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.7-RF-CHART'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6129,6 +6129,24 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 #trendCloudStatus strong { flex:none; color:var(--muted); }
 #trendCloudStatus span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #chartSignalReadout { margin:0; padding:7px 9px; color:var(--fg); border-bottom:1px solid var(--border); font-size:11px; overflow-wrap:anywhere; }
+#rfPanel { padding:5px 8px; border-bottom:1px solid var(--border); }
+#rfSummary { font-size:12px; color:var(--fg); }
+#rfSummary .rf-strip { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; padding:5px 2px; }
+#rfSummary .rf-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(102px,1fr)); gap:5px 10px; margin:3px 0; }
+#rfSummary .rf-metrics span { white-space:nowrap; font-size:11px; }
+#rfSummary[data-overlay] { position:absolute; z-index:5; max-width:68%; padding:4px 7px; background:var(--panel); border:1px solid var(--border); border-radius:7px; pointer-events:none; }
+#rfSummary[data-overlay$="right"] { right:76px; }
+#rfSummary[data-overlay$="left"] { left:38px; }
+#rfSummary[data-overlay^="top"] { top:4px; }
+#rfSummary[data-overlay^="bottom"] { bottom:4px; }
+#rfSettings summary { min-height:38px; align-content:center; }
+#rfFields { display:grid; grid-template-columns:repeat(auto-fit,minmax(136px,1fr)); gap:6px 8px; }
+#rfFields label { display:flex; flex-wrap:wrap; align-items:center; gap:3px; font-size:12px; }
+#rfFields select,#rfFields input[type="number"] { width:100%; min-height:36px; font-size:16px; padding:5px 6px; }
+#rfFields label:has(input[type="checkbox"]) { min-height:38px; }
+#rfFields input[type="checkbox"] { width:19px; height:19px; }
+#rfReset { min-height:37px; margin:7px 0 2px; }
+#rfNotice { margin:4px 0; color:var(--accent); font-size:12px; }
 #chartMeta { margin:0; padding:0 8px; }
 #chartMeta summary { min-height:37px; align-content:center; color:var(--mut); font-size:11px; }
 #chartMeta .charthelp { margin-top:3px; }
@@ -6160,7 +6178,8 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 </header>
 <main>
 <section id="page-chart" class="page" aria-label="BTCUSDT 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" data-go="signals"><span>최종 신호</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><small id="chartJumpStatus50" hidden role="status"></small><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">₿</span><span class="asset-name"><b>BTCUSDT</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><button id="macroBanner131">경제지표 · 일정 수집 대기</button><div id="macroRisk131" hidden>경제지표 발표 구간 · 변동성 주의 · 연구 전용</div><article id="chart"><article id="macroPopup131" hidden><div class="bar"><small style="color:#f2c96b">핵심 경제지표</small><b id="macroName131"></b><button id="macroClose131" class="right" aria-label="팝업 닫기">닫기</button></div><small id="macroRaw131"></small><div class="macbody131"><div class="macring131" id="macroRing131"><div><strong id="macroCount131">—</strong><small>발표까지</small></div></div><div><small>시장 예상</small><br><strong id="macroForecast131">—</strong><br><small id="macroPrevious131"></small><br><small id="macroActual131"></small></div></div><div class="bar" id="macroScenario131"><button data-scenario="above" aria-pressed="true">예상 상회</button><button data-scenario="equal">부합</button><button data-scenario="below">예상 하회</button><button data-scenario="all">전체</button></div><div class="macstats131" id="macroStats131"></div><small id="macroSpan131"></small><h2 style="margin-top:10px">발표 후 관측</h2><div id="macroMove131" class="macmove131"></div><small id="macroContext131"></small></article><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>BTCUSDT.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="trendCloudStatus" hidden aria-live="polite"><strong>AI 수급 구름</strong><span>확정봉 수신 대기</span></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
-<div hidden><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
+<section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary>랜덤 포레스트 설정</summary><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
+<div hidden><input id="rfStudy" type="checkbox"><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
     <div class="indicator-title"><h2 id="indicatorTitle">차트 지표</h2><button type="button" id="closeIndicators" aria-label="지표창 닫기">닫기</button></div>
@@ -6309,6 +6328,7 @@ function xgbBurstMarks112(sources,tf){
 function xgbBurstLabel112(side){return side===1?'⚡ LONG':'⚡ SHORT'}
 function xgbBurstColor112(side){return side===1?'#b7f67f':'#ff8ac4'}
 const indicatorCatalog=[
+ ['rfStudy','랜덤 포레스트 롱·숏','signal','확정봉 신호 · 익절·손절선 · 모의 성과'],
  ['trendCloud','AI 수급 구름','trend','CVD · 대량 체결 · 외부시장 · OI · 호가'],
  ['externalHeatmap','호가 유동성 히트맵','flow','3분 · 관측된 매수·매도 호가벽'],
  ['externalStudy','외부시장 종합 LONG/SHORT','signal','3분 · 24시간 연구 수집 · 알림 KST 09–21시'],
@@ -6417,6 +6437,137 @@ indicatorList.onclick=event=>{
   (indicatorList.querySelector('[data-star="'+id+'"]')||indicatorSearch).focus({preventScroll:true});
  }
 };
+const rfFields=[
+ ['anchor','기준 지표','RSI',['RSI','MFI','스토캐스틱','표준점수']],
+ ['anchorLen','기준 지표 기간',14,2,100,1],['trendLen','추세 확인 기간',20,5,100,1],
+ ['momLen','가격 움직임 기간',10,2,50,1],['lookback','학습할 봉 수',60,20,300,1],
+ ['numTrees','방향 모델 수',30,10,100,1],['numTreesReg','가격 변화 모델 수',20,5,100,1],
+ ['probThreshold','최소 모델 점수',.60,.50,.95,.01],['signalCooldown','같은 방향 신호 간격 (봉)',10,1,50,1],
+ ['adaptiveOn','최근 손실 때 조건 강화',true],['adaptLookback','참고할 최근 거래 수',5,3,20,1],
+ ['adaptMaxBoost','신호 기준 최대 상향 폭',.08,.01,.20,.01],
+ ['atrMultTP','익절 거리 (ATR 배수)',2,.5,10,.1],['atrMultSL','손절 거리 (ATR 배수)',2,.5,10,.1],
+ ['tpSlLen','익절·손절 변동성 기간',14,2,50,1],['lineLookback','최대 보유 봉 수',20,5,100,1],
+ ['adxFilterOn','추세 강도 필터 사용',false],['adxLen','추세 강도 기간',14,2,100,1],
+ ['adxThreshold','최소 추세 강도 (ADX)',25,5,80,.5],['mobile','모바일 간략 표시',true],
+ ['showSignals','롱·숏 표시',true],['showTPSL','익절·손절선 표시',true],
+ ['showHistLines','과거 익절·손절선 표시',false],['showBacktest','모의 성과 표시',true],
+ ['panelPosition','성과표 위치','차트 아래',['차트 아래','오른쪽 위','왼쪽 위','오른쪽 아래','왼쪽 아래']],
+ ['notify','새 신호 차트 알림',true]
+];
+const rfDisplayFields=new Set(['mobile','showSignals','showTPSL','showHistLines','showBacktest','panelPosition','notify']);
+const rfPositions={'오른쪽 위':'top-right','왼쪽 위':'top-left','오른쪽 아래':'bottom-right','왼쪽 아래':'bottom-left'};
+let rfSaved={},rfWorker=null,rfResult=null,rfKey='',rfTf=null,rfLastCandle=null,rfFailure=false,rfNoticeText='',rfContent='';
+try{rfSaved=JSON.parse(localStorage.getItem('smc.indicators.forest')||'{}')||{}}catch(_){}
+function rfValue(field,value){
+ const [,,initial,low,high]=field;
+ if(typeof initial==='boolean')return typeof value==='boolean'?value:initial;
+ if(Array.isArray(low))return low.includes(value)?value:initial;
+ return typeof value==='number'&&Number.isFinite(value)?Math.max(low,Math.min(high,value)):initial;
+}
+let rfConfig=Object.fromEntries(rfFields.map(field=>[field[0],rfValue(field,rfSaved[field[0]])]));
+function rfBuildSettings(){
+ $('rfFields').innerHTML=rfFields.map(([id,title,initial,low,high,spacing])=>{
+  const attrs=' data-rf-field="'+id+'"';
+  if(typeof initial==='boolean')return '<label><input type="checkbox"'+attrs+(rfConfig[id]?' checked':'')+'> '+title+'</label>';
+  if(Array.isArray(low))return '<label>'+title+'<select'+attrs+'>'+low.map(option=>'<option'+(rfConfig[id]===option?' selected':'')+'>'+option+'</option>').join('')+'</select></label>';
+  return '<label>'+title+'<input type="number"'+attrs+' min="'+low+'" max="'+high+'" step="'+spacing+'" value="'+rfConfig[id]+'"></label>';
+ }).join('');
+}
+function rfSave(){try{localStorage.setItem('smc.indicators.forest',JSON.stringify(rfConfig))}catch(_){}draw()}
+rfBuildSettings();
+$('rfFields').onchange=event=>{
+ const input=event.target,field=rfFields.find(row=>row[0]===input.dataset.rfField);
+ if(!field)return;
+ const id=field[0];
+ rfConfig[id]=rfValue(field,input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:input.value);
+ if(input.type==='number')input.value=rfConfig[id];
+ if(!rfDisplayFields.has(id))rfLastCandle=null;
+ rfSave();
+};
+$('rfReset').onclick=()=>{rfConfig=Object.fromEntries(rfFields.map(([id,,initial])=>[id,initial]));rfLastCandle=null;rfBuildSettings();rfSave()};
+$('rfStudy').addEventListener('change',()=>{
+ rfResult=null;rfKey='';rfLastCandle=null;rfNoticeText='';rfFailure=false;showCandleSignals(null,[]);
+ if(!$('rfStudy').checked&&rfWorker){rfWorker.terminate();rfWorker=null}
+ draw();
+});
+function rfPercent(value,digits=1){return Number.isFinite(value)?value.toFixed(digits)+'%':'—'}
+function rfRender(){
+ const enabled=$('rfStudy').checked, panel=$('rfPanel'), summary=$('rfSummary');
+ panel.hidden=summary.hidden=!enabled;
+ if(!enabled)return;
+ const overlay=rfPositions[rfConfig.panelPosition], target=overlay?$('tvStage403'):$('rfSummarySlot');
+ if(summary.parentNode!==target)target.append(summary);
+ if(overlay)summary.dataset.overlay=overlay;else delete summary.dataset.overlay;
+ $('rfNotice').hidden=!rfConfig.notify||!rfNoticeText;
+ $('rfNotice').textContent=rfNoticeText;
+ const value=rfResult?.latest, stat=rfResult?.stats;
+ const status=rfFailure?'계산 실패 · 지표 다시 켜기':!value||value.bull==null?'학습할 확정봉 대기':
+  !value.adxPass?'추세 강도 대기':value.emitted===1?'▲ 롱':value.emitted===-1?'▼ 숏':'다음 신호 대기';
+ const metrics=[];
+ if(stat&&rfConfig.showBacktest){
+  metrics.push(['평가',stat.total+'건'],['승률',rfPercent(stat.total?100*stat.wins/stat.total:null)],
+   ['평균 손익',rfPercent(stat.total?stat.pnl/stat.total:null,3)]);
+  if(!rfConfig.mobile)metrics.push(['승 / 패',stat.wins+' / '+stat.losses],['손익 합계',rfPercent(stat.pnl,3)],
+   ['총이익 / 총손실',stat.loss?num(stat.profit/stat.loss,2):stat.profit?'∞':'—']);
+ }
+ if(value&&!rfConfig.mobile)metrics.push(['숏 점수',rfPercent(value.bull==null?null:100*(1-value.bull))],
+  ['신호 기준',rfPercent(value.threshold*100)],['예상 가격 변화',value.expected==null?'—':num(value.expected,2)],
+  ['기준 지표',value.anchor==null?'—':num(value.anchor,1)],['ADX',value.adx==null?'—':num(value.adx,1)]);
+ const content='<div class="rf-strip"><b>랜덤 포레스트</b><span>'+status+'</span>'+
+  (value?.bull==null?'':'<small>롱 점수 '+rfPercent(value.bull*100)+'</small>')+'</div>'+
+  (metrics.length?'<div class="rf-metrics">'+metrics.map(([name,value])=>'<span>'+name+' <b>'+value+'</b></span>').join('')+'</div>':'')+
+  (stat&&rfConfig.showBacktest?'<small>확정 '+rfResult.bars+'봉 · 모의 · 수수료 0</small>':'');
+ if(content!==rfContent){rfContent=content;summary.innerHTML=content}
+}
+function rfRequest(){
+ const tf=Number($('tf').value);
+ if(tf!==rfTf){rfTf=tf;rfKey='';rfResult=null;rfLastCandle=null;rfNoticeText=''}
+ rfRender();
+ if(!$('rfStudy').checked||state?.tf!==tf||!state.candles?.length||rfFailure)return;
+ const rows=new Map();
+ if(tv112.tf===tf)for(const chunk of tv112.history)for(const row of chunk.candles||[])rows.set(row.s,row);
+ for(const row of state.candles)if(!row.forming)rows.set(row.s,row);
+ const bars=[...rows.values()].sort((a,b)=>a.s-b.s).slice(-1500).map(({s,o,h,l,c,v})=>({s,o,h,l,c,v}));
+ const config=Object.fromEntries(Object.entries(rfConfig).filter(([name])=>!rfDisplayFields.has(name)));
+ const key=JSON.stringify([tf,config,bars]);
+ if(key===rfKey)return;
+ rfKey=key;
+ try{
+  if(!rfWorker){
+   rfWorker=new Worker('/assets/rf-forest.js?v=5017');
+   rfWorker.onerror=()=>{if($('rfStudy').checked){rfFailure=true;rfResult=null;rfRender()}};
+   rfWorker.onmessage=({data})=>{
+    if(data.key!==rfKey||!$('rfStudy').checked)return;
+    if(data.error){rfFailure=true;rfResult=null;rfRender();return}
+    rfResult=data.result;
+    const newest=rfResult.latest;
+    if(rfLastCandle!==null&&newest?.s>rfLastCandle&&newest.emitted){
+     const chance=newest.emitted===1?newest.bull:1-newest.bull;
+     rfNoticeText='새 '+(newest.emitted===1?'롱':'숏')+' 후보 · '+rfPercent(100*chance)+' · '+tvClock(newest.s/1000);
+    }
+    rfLastCandle=newest?.s??null;
+    draw();
+   };
+  }
+  rfWorker.postMessage({key,config,bars});
+ }catch(_){rfFailure=true;rfResult=null;rfRender()}
+}
+function rfPaintPlans(context, tf, first, last, x, y, left, right, top, bottom){
+ if(!indicatorEnabled('rfStudy')||tf!==rfTf||!rfConfig.showTPSL||!rfResult?.trades.length)return;
+ const step=tf*60000,latest=rfResult.trades.at(-1),span=step*rfConfig.lineLookback;
+ const plans=rfConfig.showHistLines?rfResult.trades.filter(plan=>plan.s<=last&&plan.s+span>=first).slice(-16):[latest];
+ for(const plan of plans){
+  if(plan.s>last||plan.s+span<first)continue;
+  const x1=Math.max(left,x(Math.max(first,plan.s))),x2=plan.s+span>last?right:Math.min(right,x(plan.s+span));
+  if(!Number.isFinite(x1)||!Number.isFinite(x2)||x2<x1)continue;
+  for(const [price,label,color] of [[plan.tp,'RF 익절','#4bceb4'],[plan.sl,'RF 손절','#ff7787']]){
+   const level=y(price);
+   if(!Number.isFinite(level)||level<top+1||level>bottom-1)continue;
+   context.strokeStyle=color;context.setLineDash([4,4]);context.beginPath();context.moveTo(x1,level);context.lineTo(x2,level);context.stroke();context.setLineDash([]);
+   if(plan===latest){context.font='10px system-ui';context.fillStyle=color;context.fillText(label+(rfConfig.mobile?'':' '+num(price,1)),Math.max(left+2,x2-70),Math.max(top+10,level-4))}
+  }
+ }
+}
 function chartStudyMarks(sources,tf){
  if(tf!==3)return [];
  const signals=new Map();
@@ -6600,6 +6751,7 @@ function drawLegacy112(){
   return r[i]?.s===stamp?x(i):null;
  };
  paintStudyVwap(c,[state],state.tf,chartX,y);
+ rfPaintPlans(c,state.tf,first,last,xp,y,left,plotRight,top,bottom);
  const signalMarks=collectSignalMarks([state],state.tf,byStamp);
  cv.onclick=event=>{
   const px=event.clientX-cv.getBoundingClientRect().left;
@@ -7184,6 +7336,11 @@ function collectSignalMarks(sources,tf,rows){
  for(const m of reversalMarks112(sources,tf))add(m.s,m.side,'circle',tvColor(m.side),'','반전 AI '+(m.side===1?'LONG':'SHORT'),1);
  for(const m of xgbMarks112(sources,tf))add(m.s,m.side,'circle',xgbMarkColor112(m),'','XGBoost 반전 '+xgbMarkLabel112(m),2);
  for(const m of xgbBurstMarks112(sources,tf))add(m.s,m.side,m.side===1?'arrowUp':'arrowDown',xgbBurstColor112(m.side),xgbBurstLabel112(m.side),'급등·급락 '+xgbBurstLabel112(m.side),4);
+ if(tf===rfTf&&indicatorEnabled('rfStudy')&&rfConfig.showSignals)for(const m of rfResult?.trades||[]){
+  const name=m.side===1?'롱':'숏',prob=rfPercent(100*m.probability,0);
+  add(m.s,m.side,m.side===1?'arrowUp':'arrowDown',m.side===1?'#59e0b7':'#ff8c9e','RF '+name+' '+prob,
+   '랜덤 포레스트 '+name+' · 모델 점수 '+prob,8);
+ }
  for(const m of chartStudyMarks(sources,tf)){
   const direction=m.side===1?'LONG':'SHORT';
   const caption=chartStudyLabel(m);
@@ -7254,6 +7411,7 @@ function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
  }
  c.save();c.beginPath();c.rect(0,0,w,h);c.clip();
  paintStudyVwap(c,tvAll112(),state.tf,stamp=>q.rows.has(stamp)?ts.timeToCoordinate(stamp/1000):null,yy);
+ rfPaintPlans(c,state.tf,a,b,xx,yy,1,w-2,2,h-2);
  if(reserve)paintProfilePoc44(c,profile,2,w-1,2,h-2,reserve,yy,labels);
  if($('structure').checked){
   const hi=q.series.coordinateToPrice(0),lo=q.series.coordinateToPrice(h);
@@ -7285,9 +7443,9 @@ function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
  paintSR132(c,w,h,yy,reserve,labels,sr);
  tvPaintDraw403(c,w,h,xx,yy);c.restore();
 }
-async function tvMore112(){const q=tv112;if(!q.chart||q.rangeLoading||q.done||!q.rows.size||q.rows.size>=5000||$('page-chart').hidden||q.tf!==Number($('tf').value))return;const tf=q.tf,gen=q.generation,before=Math.min(...q.rows.keys());q.rangeLoading=true;tvStatus('과거 확정봉 불러오는 중…');try{let r=await fetch('/api/chart-history?tf='+tf+'&before='+before,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);let z=await r.json();if(gen!==q.generation||tf!==Number($('tf').value))return;for(const row of z.candles||[])if(!q.rows.has(row.s))q.rows.set(row.s,row);const boundary=(z.candles||[]).at(-1)?.s+tf*60000;if(Number.isFinite(boundary))for(const list of [z.overlays?.zones||[],z.overlays?.levels||[]])for(const v of list)if(v.end==null)v.end=boundary;q.history.push(z);q.done=!z.has_more||!(z.candles||[]).length;tvDraw112()}catch(e){if(gen===q.generation)tvStatus('과거 조회 실패 · 다시 왼쪽 이동')}finally{if(gen===q.generation)q.rangeLoading=false}}
+async function tvMore112(){const q=tv112;if(!q.chart||q.rangeLoading||q.done||!q.rows.size||q.rows.size>=5000||$('page-chart').hidden||q.tf!==Number($('tf').value))return;const tf=q.tf,gen=q.generation,before=Math.min(...q.rows.keys());q.rangeLoading=true;tvStatus('과거 확정봉 불러오는 중…');try{let r=await fetch('/api/chart-history?tf='+tf+'&before='+before,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);let z=await r.json();if(gen!==q.generation||tf!==Number($('tf').value))return;for(const row of z.candles||[])if(!q.rows.has(row.s))q.rows.set(row.s,row);const boundary=(z.candles||[]).at(-1)?.s+tf*60000;if(Number.isFinite(boundary))for(const list of [z.overlays?.zones||[],z.overlays?.levels||[]])for(const v of list)if(v.end==null)v.end=boundary;q.history.push(z);q.done=!z.has_more||!(z.candles||[]).length;rfRequest();tvDraw112()}catch(e){if(gen===q.generation)tvStatus('과거 조회 실패 · 다시 왼쪽 이동')}finally{if(gen===q.generation)q.rangeLoading=false}}
 $('walls12').addEventListener('change',()=>draw());$('sr132').addEventListener('change',()=>draw());$('smcMode132').addEventListener('change',()=>draw());
-function draw(){if($('page-chart').hidden)return;renderTrendCloud();reversalStatus112();xgbStatus112();xgbSelectionStatus112();xgbBurstStatus112();chartStudyStatus();if(!indicatorPanel.open)renderIndicators();tvTimer403();if(window.LightweightCharts&&tvInit112()){try{tvDraw112();return}catch(e){console.warn('TradingView draw',e);try{tv112.chart?.remove()}catch(_){}tv112.chart=null;tv112.disabled=true;$('tv112').hidden=true;$('cv').hidden=false;tvStatus('기본 차트 · TradingView 표시 오류')}}tvProfileInfo44(!offset);drawLegacy112()}
+function draw(){if($('page-chart').hidden)return;rfRequest();renderTrendCloud();reversalStatus112();xgbStatus112();xgbSelectionStatus112();xgbBurstStatus112();chartStudyStatus();if(!indicatorPanel.open)renderIndicators();tvTimer403();if(window.LightweightCharts&&tvInit112()){try{tvDraw112();return}catch(e){console.warn('TradingView draw',e);try{tv112.chart?.remove()}catch(_){}tv112.chart=null;tv112.disabled=true;$('tv112').hidden=true;$('cv').hidden=false;tvStatus('기본 차트 · TradingView 표시 오류')}}tvProfileInfo44(!offset);drawLegacy112()}
 function tvZoom112(delta){const q=tv112;if(!q.chart)return false;let ts=q.chart.timeScale(),r=ts.getVisibleLogicalRange();if(r){let length=Math.max(10,Math.min(5000,(r.to-r.from)*delta));ts.setVisibleLogicalRange({from:r.to-length,to:r.to})}return true}
 function tvLatest112(){if(!tv112.chart)return false;tv112.chart.timeScale().scrollToRealTime();return true}
 $('tvLibrary112').addEventListener('load',()=>{draw()});$('tvLibrary112').addEventListener('error',()=>tvStatus('기본 차트 · TradingView CDN 연결 실패'));
@@ -7729,6 +7887,8 @@ def make_app(e,password='',run=True):
 
     async def home(req):
         return frontend_response(req, PAGE, 'text/html')
+    async def rf_forest_asset(req):
+        return web.FileResponse(Path(__file__).with_name('rf-forest.js'),headers={'Content-Type':'application/javascript','Cache-Control':'public, max-age=3600'})
     async def state(req):
         try:tf=int(req.query.get('tf','3'))
         except ValueError:raise web.HTTPBadRequest()
@@ -8155,6 +8315,7 @@ def make_app(e,password='',run=True):
     app.router.add_get('/accuracy-v42', accuracy42)
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
+    app.router.add_get('/assets/rf-forest.js',rf_forest_asset)
     app.router.add_get('/api/bybit-executor',bybit_executor_api)
     app.router.add_post('/api/bybit-executor',bybit_executor_api)
     app.router.add_get('/api/toobit-paper',toobit_paper_api)
