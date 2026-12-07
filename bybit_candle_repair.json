@@ -94,5 +94,197 @@
     },
     "interval": 3,
     "start": 1796602140000
+  },
+  {
+    "start": 1796604300000,
+    "responses": {
+      "api.bybit.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796604300000",
+              "46581",
+              "46581.1",
+              "46517.8",
+              "46527.2",
+              "42.12",
+              "1960887.131"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796606234961
+      },
+      "api.bytick.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796604300000",
+              "46581",
+              "46581.1",
+              "46517.8",
+              "46527.2",
+              "42.12",
+              "1960887.131"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796606235464
+      }
+    },
+    "interval": 1
+  },
+  {
+    "start": 1796604600000,
+    "responses": {
+      "api.bybit.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796604600000",
+              "46450.1",
+              "46539.5",
+              "46440.6",
+              "46530.9",
+              "25.597",
+              "1190003.5059"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796606235584
+      },
+      "api.bytick.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796604600000",
+              "46450.1",
+              "46539.5",
+              "46440.6",
+              "46530.9",
+              "25.597",
+              "1190003.5059"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796606235879
+      }
+    },
+    "interval": 1
+  },
+  {
+    "start": 1796604480000,
+    "responses": {
+      "api.bybit.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796604480000",
+              "46545",
+              "46568.9",
+              "46440.5",
+              "46530.9",
+              "76.114",
+              "3538415.0004"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796606235990
+      },
+      "api.bytick.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796604480000",
+              "46545",
+              "46568.9",
+              "46440.5",
+              "46530.9",
+              "76.114",
+              "3538415.0004"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796606236098
+      }
+    },
+    "interval": 3
+  },
+  {
+    "start": 1796547600000,
+    "responses": {
+      "api.bybit.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796547600000",
+              "43939",
+              "43939.1",
+              "43623.4",
+              "43723",
+              "466.908",
+              "20424884.5668"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796606236225
+      },
+      "api.bytick.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796547600000",
+              "43939",
+              "43939.1",
+              "43623.4",
+              "43723",
+              "466.908",
+              "20424884.5668"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796606236515
+      }
+    },
+    "interval": 5
   }
 ]

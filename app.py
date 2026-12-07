@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, chart_research, external_ensemble, operations, recovery_audit, terminal_trials, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V50.0.0-TERMINAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.0.1-TERMINAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -1431,7 +1431,7 @@ def restore_captured_bybit(e,path,t):
     verified = []
     for entry in entries:
         tf, stamp, responses = entry['interval'], entry['start'], entry['responses']
-        if tf not in (1,3) or set(responses) != {'api.bybit.com','api.bytick.com'}:
+        if tf not in (1,3,5) or set(responses) != {'api.bybit.com','api.bytick.com'}:
             raise ValueError('Bybit 복구 원본 범위 오류')
         end = stamp + tf*60000
         copies = []
