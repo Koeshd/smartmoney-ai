@@ -6,8 +6,8 @@ import operations
 
 class OperationTests(unittest.TestCase):
     def test_live_studies_record_only_eligible_current_marks_once(self):
-        marks = [dict(kind='confluence', result='aligned', side=1, s=0),
-                 dict(kind='breakout', result='retest', side=-1, s=0),
+        marks = [dict(kind='confluence', result='aligned', side=1, s=0, regime=1),
+                 dict(kind='breakout', result='retest', side=-1, s=0, flow_direction=1),
                  dict(kind='breakout', result='failed', side=-1, s=0),
                  dict(kind='confluence', result='aligned', side=-1, s=0),
                  dict(kind='confluence', result='aligned', side=1, s=-180000)]
@@ -15,7 +15,19 @@ class OperationTests(unittest.TestCase):
         records = operations.study_candidates(marks,0,200000,known)
         self.assertEqual([(r['groups'][0],r['at']) for r in records],
                          [('confluence_live',200000),('breakout_live',200000)])
+        self.assertEqual([r['subtype'] for r in records], ['confluence_trend','breakout_flow_opposite'])
         self.assertEqual(operations.study_candidates(marks,0,210000,known), [])
+
+    def test_external_comparison_uses_nested_eligible_cohorts(self):
+        cases = (
+            (['bybit_observed'], []),
+            (['matched_bybit'], ['matched_external_rejected']),
+            (['matched_bybit','matched_external'], ['matched_liquidity_rejected']),
+            (['matched_bybit','matched_external','matched_liquidity'], []),
+        )
+        for groups, extra in cases:
+            with self.subTest(groups=groups):
+                self.assertEqual(operations.comparison_groups(groups),groups+extra)
 
     def test_uses_next_complete_minute_and_excludes_ambiguous_or_missing(self):
         minute = operations.MINUTE
@@ -37,7 +49,7 @@ class OperationTests(unittest.TestCase):
         inside = dict(at=minute, side=-1, groups=['matched_bybit','matched_external'], id='inside')
         outside = dict(at=12*60*minute, side=1, groups=['matched_bybit'], id='outside')
         board, trace = operations.report([inside,outside],{},800*minute)
-        self.assertEqual(len(board), 3)
+        self.assertEqual(len(board), 5)
         self.assertTrue(all(row['unverified']==1 and row['evaluated']==0 for row in board))
         self.assertEqual([row['id'] for row in trace], ['outside','inside'])
 

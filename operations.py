@@ -23,9 +23,27 @@ def study_candidates(marks, stamp, observed, known):
             continue
         ref = signal_id(kind, stamp, 3, mark['side'])
         if ref not in known:
-            records.append(dict(s=stamp, at=observed, side=mark['side'], groups=[kind], id=ref))
+            if kind == 'confluence_live':
+                subtype = 'confluence_trend' if mark.get('regime') == 1 else 'confluence_cross'
+            else:
+                subtype = {-1:'breakout_flow_aligned',1:'breakout_flow_opposite',
+                           0:'breakout_flow_neutral',None:'breakout_flow_missing'}[mark.get('flow_direction')]
+            records.append(dict(s=stamp, at=observed, side=mark['side'], groups=[kind,subtype],
+                                subtype=subtype, id=ref))
             known.add(ref)
     return records
+
+
+def comparison_groups(groups, micro=None, side=None):
+    """Use the same measured cohort and outcome for included and excluded candidates."""
+    result = list(groups)
+    if 'matched_bybit' in result and 'matched_external' not in result:
+        result.append('matched_external_rejected')
+    if 'matched_external' in result and 'matched_liquidity' not in result:
+        result.append('matched_liquidity_rejected')
+        if micro is not None and side in (-1,1):
+            result.extend('matched_veto_'+key for key in ('large','wall') if micro.get(key)==-side)
+    return result
 
 
 def evaluate(candidate, prices, end):
@@ -84,7 +102,7 @@ def report(candidates, prices, end):
     groups, trace = defaultdict(list), []
     for candidate in sorted(candidates, key=lambda item: item['at']):
         result = evaluate(candidate, prices, end)
-        for group in candidate['groups']:
+        for group in comparison_groups(candidate['groups'],candidate.get('micro'),candidate['side']):
             groups[group, candidate['side']].append(result)
         trace.append(dict(candidate, outcome=result))
     return (

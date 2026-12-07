@@ -50,7 +50,8 @@ def replay(bars, flows, first, end):
                 marks['breakout'] = dict(kind='breakout', result='failed', side=side, level=level)
             elif touched and side * (bar['c'] - level) > 0:
                 support = None if pressure is None else side * pressure > 0
-                marks['breakout'] = dict(kind='breakout', result='retest', side=side, level=level, flow=support)
+                marks['breakout'] = dict(kind='breakout', result='retest', side=side, level=level, flow=support,
+                                         flow_direction=None if pressure is None else (pressure > 0)-(pressure < 0))
             else:
                 live.append((age, side, level))
         breakout = live

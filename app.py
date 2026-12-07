@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import chart_research, external_ensemble, operations, xgb_burst, xgb_reversal, xgb_selection
-VERSION='V42.3.4-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V42.3.5-OPERATIONS'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -416,6 +416,7 @@ def chart_structure(rows,tf):
 # V13.2: read-only confirmed price levels and out-of-sample historical analog counts.
 SR_WINDOW132=30
 SR_HORIZON132=10
+SR_REACTION132=3
 SR_MIN132=20
 
 def sr_candidates132(rows,tf):
@@ -452,22 +453,53 @@ def sr_candidates132(rows,tf):
         result.append(dict(side=side,price=px,strength=strength,touches=len(ps),distance=distance,band=band,age=age,evidence=evidence,atr=atr))
     return sorted(result,key=lambda z:(z['distance'],-z['strength']))
 
+def sr_reaction132(level,rows):
+    side, price = level['side'],level['price']
+    distance = level['atr']*.5
+    for bar in rows:
+        opened = side*(bar['o']-price)
+        if opened >= distance:
+            return 'break'
+        if opened <= -distance:
+            return 'bounce'
+        crossed = side*((bar['h'] if side == 1 else bar['l'])-price) >= distance
+        rejected = side*((bar['l'] if side == 1 else bar['h'])-price) <= -distance
+        if crossed and rejected:
+            return 'ambiguous'
+        if crossed:
+            return 'break'
+        if rejected:
+            return 'bounce'
+    return 'flat'
+
+
 def sr_analog132(rows,tf):
     # At each historical origin use only the preceding 30 candles. Outcomes use
     # the following ten complete candles. No overlapping outcome windows.
-    step=tf*60000;stats=defaultdict(lambda:[0,0]);origins=0
+    step=tf*60000;stats=defaultdict(lambda:[0,0]);reactions=defaultdict(Counter);origins=0
     for i in range(SR_WINDOW132-1,len(rows)-SR_HORIZON132):
         if (rows[i]['s']//step)%SR_HORIZON132:continue
         start=i-SR_WINDOW132+1;end=i+SR_HORIZON132
         if rows[end]['s']-rows[start]['s']!=(end-start)*step:continue
         past=rows[start:i+1];future=rows[i+1:end+1];hi=max(r['h'] for r in future);lo=min(r['l'] for r in future);seen=set();origins+=1
+        # Every second reach origin keeps the reach + reaction windows disjoint.
+        after=end+SR_REACTION132
+        reaction_sample=(rows[i]['s']//step)%(2*SR_HORIZON132)==0 and after<len(rows)
+        reaction_sample=reaction_sample and rows[after]['s']-rows[end]['s']==SR_REACTION132*step
         for z in sr_candidates132(past,tf):
             key=(z['side'],z['band'])
             if key in seen:continue
             seen.add(key);hit=int(hi>=z['price'] if z['side']==1 else lo<=z['price'])
-            for k in (key,key+(int(z['strength']>=4),)):
+            keys=(key,key+(int(z['strength']>=4),))
+            for k in keys:
                 stats[k][0]+=1;stats[k][1]+=hit
-    return stats,origins
+            if hit and reaction_sample:
+                touch=next(j for j in range(i+1,end+1)
+                           if (rows[j]['h']>=z['price'] if z['side']==1 else rows[j]['l']<=z['price']))
+                outcome=sr_reaction132(z,rows[touch+1:touch+1+SR_REACTION132])
+                for k in keys:
+                    reactions[k][outcome]+=1
+    return stats,reactions,origins
 
 def sr_state132(engine,tf,t,live):
     step=tf*60000;latest=engine.rows(tf,t,1)
@@ -479,10 +511,18 @@ def sr_state132(engine,tf,t,live):
     if key not in cache:
         rows=engine.rows(tf,t,5000)
         tail=rows[-SR_WINDOW132:];continuous=len(tail)==SR_WINDOW132 and tail[-1]['s']-tail[0]['s']==(SR_WINDOW132-1)*step
-        candidates=sr_candidates132(tail,tf);stats,origins=sr_analog132(rows,tf) if continuous else ({},0)
+        candidates=sr_candidates132(tail,tf);stats,reactions,origins=sr_analog132(rows,tf) if continuous else ({},{},0)
         for z in candidates:
             k=(z['side'],z['band']);exact=stats.get(k+(int(z['strength']>=4),),[0,0]);broad=stats.get(k,[0,0]);n,h=exact if exact[0]>=SR_MIN132 else broad
             z.update(n=n,hits=h,p=h/n if n>=SR_MIN132 else None,cohort='거리·강도' if exact[0]>=SR_MIN132 else '거리',interval=None)
+            exact_reaction=reactions.get(k+(int(z['strength']>=4),),Counter())
+            precise=sum(exact_reaction.values())-exact_reaction['ambiguous']>=SR_MIN132
+            reaction=exact_reaction if precise else reactions.get(k,Counter())
+            rn=sum(reaction.values())-reaction['ambiguous']
+            z['reaction']=dict(n=rn, ambiguous=reaction['ambiguous'], cohort='거리·강도' if precise else '거리',
+                               bounce=reaction['bounce']/rn if rn>=SR_MIN132 else None,
+                               breakout=reaction['break']/rn if rn>=SR_MIN132 else None,
+                               flat=reaction['flat']/rn if rn>=SR_MIN132 else None)
             if z['p'] is not None:
                 p=z['p'];d=1+3.8416/n;m=(p+1.9208/n)/d;w=1.96*math.sqrt(p*(1-p)/n+3.8416/(4*n*n))/d;z['interval']=[max(0,m-w),min(1,m+w)]
         cache={k:v for k,v in cache.items() if k[0]!=tf};cache[key]=(candidates,continuous,origins,len(rows));engine._sr132_cache=cache
@@ -495,11 +535,13 @@ def sr_state132(engine,tf,t,live):
             if live is not None and side*(z['price']-live)<=0:continue
             if any(abs(z['price']-q['price'])<.45*z['atr'] for q in selected):continue
             q=dict(z)
-            if not fresh or not continuous:q['p']=None;q['interval']=None
+            if not fresh or not continuous:
+                q['p']=None;q['interval']=None
+                q['reaction']=dict(q['reaction'],bounce=None,breakout=None,flat=None)
             selected.append(q)
             if len(selected)==2:break
         levels.extend(selected)
-    return dict(tf=tf,ref=ref,asof=last+step,horizon=SR_HORIZON132,minutes=tf*SR_HORIZON132,levels=levels,origins=origins,stored=stored,continuous=continuous,fresh=fresh,reason='확정봉 기준' if fresh and continuous else '잠정 레벨 · 연속 30봉 또는 최신봉 부족',min_n=SR_MIN132)
+    return dict(tf=tf,ref=ref,asof=last+step,horizon=SR_HORIZON132,minutes=tf*SR_HORIZON132,reaction_minutes=tf*SR_REACTION132,levels=levels,origins=origins,stored=stored,continuous=continuous,fresh=fresh,reason='확정봉 기준' if fresh and continuous else '잠정 레벨 · 연속 30봉 또는 최신봉 부족',min_n=SR_MIN132)
 
 def smc_observation(rows,side,mode="full"):
     if len(rows)<40:return dict(side=side,reason='연속 가격봉 부족',score=None)
@@ -3638,7 +3680,7 @@ class ExternalConsensus:
                     candidates.append(dict(s=stamp, at=t, side=detail['side'], groups=groups,
                                            id=operations.signal_id('comparison',stamp,3,detail['side']),
                                            venue_count=venue_count, external_reason=base['reason'],
-                                           liquidity_reason=result['reason']))
+                                           liquidity_reason=result['reason'], micro=micro))
                     engine.db.execute("INSERT OR REPLACE INTO meta922(k,v) VALUES('ops_candidates',?)",
                                       (json.dumps(candidates[-1000:]),))
         previous = self.marks[-1] if self.marks else None
@@ -6321,6 +6363,13 @@ function renderPage916(s){
 }
 let opsData=null,opsLoaded=0,opsBusy=false;
 const opsNames={matched_bybit:'비교군 · Bybit',matched_external:'비교군 · 외부 확인',matched_liquidity:'비교군 · 대량 체결·호가 추가',bybit_observed:'Bybit 관측',external_live:'외부시장 실시간',confluence:'VWAP·수급 재생',xgb:'XGBoost 반전',breakout:'돌파 안착 재생',absorption:'청산 흡수 재생',confluence_live:'VWAP·수급',breakout_live:'돌파 안착',baseline_study_live:'동시 기존 최종 판정'};
+Object.assign(opsNames,{
+ confluence_trend:'VWAP·수급 · 추세 지속',confluence_cross:'VWAP·수급 · 횡보 중 회복',
+ breakout_flow_aligned:'돌파 안착 · 매도 우세',breakout_flow_opposite:'돌파 안착 · 매수 우세',
+ breakout_flow_neutral:'돌파 안착 · 중립',breakout_flow_missing:'돌파 안착 · 검증 수급 없음',
+ matched_external:'외부 확인 통과',matched_external_rejected:'외부 확인 탈락',
+ matched_liquidity:'대량 체결·호가 통과',matched_liquidity_rejected:'대량 체결·호가 탈락'
+});
 const opsStatus={tp:'TP1 먼저',sl:'SL 먼저',timeout:'시간 종료',ambiguous:'동봉 순서 미확정',gap:'자료 누락',pending:'평가 대기',waiting:'진입 대기',open:'체결 진행',TP:'TP',SL:'SL',unfilled:'미체결'};
 const opsAlert={pending:'전송 대기',sent:'서버 전송 성공',failed:'전송 실패',expired:'만료'};
 function renderOps(){
@@ -6334,14 +6383,26 @@ function renderOps(){
    (row?.evaluated?pct(row.tp/row.evaluated):'—')+'</td><td>'+pct(row?.mean)+
    '</td><td>'+(row?.loss_streak??'—')+'</td></tr>';
  }).join('')).join('');
- const liveRows=[['confluence_live',1],['breakout_live',-1],['baseline_study_live',1],['baseline_study_live',-1]].map(([name,side])=>{
+ const outcomeTable=items=>'<div class="scroll"><table><thead><tr><th>판정</th><th>평가/후보</th><th>TP1</th><th>손절률</th><th>평균 손익</th></tr></thead><tbody>'+items.map(([name,side])=>{
   const r=d.board.find(row=>row.engine===name&&row.side===side);
   return '<tr><th scope="row">'+opsNames[name]+' '+(side===1?'LONG':'SHORT')+'</th><td>'+
    (r?r.evaluated+'/'+r.candidates:'0/0')+'</td><td>'+(r?.evaluated?pct(r.tp/r.evaluated):'—')+
    '</td><td>'+(r?.evaluated?pct(r.sl/r.evaluated):'—')+'</td><td>'+pct(r?.mean)+'</td></tr>';
- }).join('');
- $('opsBoard').innerHTML='<h3>실시간 모의 검증 · 3분</h3><div class="scroll"><table><thead><tr><th>판정</th><th>평가/후보</th><th>TP1</th><th>손절률</th><th>평균 손익</th></tr></thead><tbody>'+liveRows+'</tbody></table></div>'+
+ }).join('')+'</tbody></table></div>';
+ const live=[['confluence_live',1],['breakout_live',-1],['baseline_study_live',1],['baseline_study_live',-1]];
+ const subtypes=[['confluence_trend',1],['confluence_cross',1],
+  ...['aligned','opposite','neutral','missing'].map(k=>['breakout_flow_'+k,-1])];
+ const filters=['matched_external','matched_external_rejected','matched_liquidity','matched_liquidity_rejected'];
+ const comparison=[1,-1].flatMap(side=>filters.map(name=>[name,side]));
+ const vetoCount=name=>d.board.filter(r=>r.engine==='matched_veto_'+name).reduce((n,r)=>n+r.candidates,0);
+ const detailOpen=[...$('opsBoard').querySelectorAll('details')].map(el=>el.open);
+ $('opsBoard').innerHTML='<h3>실시간 모의 검증 · 3분</h3>'+outcomeTable(live)+
   '<small>후보가 관측된 시각부터 평가합니다. 동시 기존 최종 판정은 같은 시각에 활성 후보가 있었던 경우만 집계합니다.</small>'+
+  '<details'+(detailOpen[0]?' open':'')+'><summary>VWAP·돌파 안착 유형별 성과</summary>'+outcomeTable(subtypes)+
+  '<small>유형별 표본은 업데이트 이후 관측분부터 집계합니다.</small></details>'+
+  '<details'+(detailOpen[1]===false?'':' open')+'><summary>외부시장 필터 통과·탈락 비교</summary>'+outcomeTable(comparison)+
+  '<small>외부 체결이 관측된 Bybit 후보를 비교합니다. 대량 체결·호가는 외부 확인을 통과한 후보에 적용하고, 반대 압력이 확인되면 제외합니다.</small>'+
+  kv('업데이트 후 차단 사유 · 중복 집계','대량 체결 '+vetoCount('large')+'건 · 호가벽 '+vetoCount('wall')+'건')+'</details>'+
   '<div class="scroll"><table><thead><tr><th>지표</th><th>방향</th><th>평가/후보</th><th>TP1</th><th>평균 손익</th><th>연속 손실</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
   '<small>비교군은 당시 외부 체결이 관측된 동일 Bybit 후보에서 출발합니다. 결측·동봉 순서 미확정은 성과 분모에서 제외합니다.</small>';
  const causeLabels={price_missing:'가격봉 누락',oi_missing:'OI 미수신',pending:'체결 검증 기록 없음',
@@ -6365,9 +6426,10 @@ function renderOpsTrace(){
   (r.candle?kv('시가 / 고가 / 저가 / 종가',r.candle.map(v=>num(v)).join(' / ')):'');
  const research=d.trace.filter(matches).map(r=>{
   const o=r.outcome;
-  return '<details><summary>'+esc(date(r.at)+' · '+(opsNames[r.groups[0]]||r.groups[0])+' · '+(r.side===1?'LONG':'SHORT'))+
+  return '<details><summary>'+esc(date(r.at)+' · '+(opsNames[r.subtype||r.groups[0]]||r.groups[0])+' · '+(r.side===1?'LONG':'SHORT'))+
   '</summary>'+candle(r)+kv('신호 ID',r.id)+tag(r)+kv('공통 모의평가',opsStatus[o.status]||o.status)+
   (r.external_reason?kv('외부 비교',r.venue_count+'개 거래소 · '+r.external_reason)+kv('대량 체결·호가 비교',r.liquidity_reason):'')+
+  (r.micro?kv('대량 체결 / 호가벽',[r.micro.large,r.micro.wall].map(v=>v===1?'매수 우세':v===-1?'매도 우세':v===0?'중립':'자료 없음').join(' / ')):'')+
   (r.baseline_side!=null?kv('동시 기존 최종 판정',r.baseline_side===1?'LONG':r.baseline_side===-1?'SHORT':'대기'):'')+
   kv('진입 / TP1 / SL',[o.entry,o.tp,o.sl].map(v=>num(v)).join(' / '))+
   (o.start?kv('진입 시각',date(o.start)):'')+(o.end?kv('확인 봉 마감 / 가격',date(o.end)+' · '+num(o.exit)):'')+
@@ -6595,7 +6657,37 @@ function paintSR132(c,w,h,yy,reserve,labels,levels){
   paintChartLabel44(c,txt,w-reserve-c.measureText(txt).width-14,y-16,2,w-reserve,2,h-2,col,labels);
  }
 }
-function renderSR132(s){let d=s.sr132||{},el=$('srBody132');if(!el)return;let out='<div class="sr132head"><span class="sr132meta">'+esc(d.minutes??'—')+'분 이내 도달 · '+esc(d.reason||'대기')+'</span><span class="sr132meta">기준 '+num(d.ref,1)+'</span></div>';for(const side of [1,-1]){let list=(d.levels||[]).filter(z=>z.side===side);out+='<div class="sr132tag" style="color:'+(side===1?'#efb66d':'#64aaf4')+';margin-top:10px">'+(side===1?'저항 · R':'지지 · S')+'</div>';if(!list.length)out+='<div class="sr132desc">유효 레벨 부족</div>';for(const z of list){out+='<div class="sr132row"><div><b>'+num(z.price,1)+'</b><div class="sr132meta">강도 '+z.strength+'/5 · 피벗 '+z.touches+'회 · '+num(z.distance,2)+' ATR</div></div><div class="sr132prob"><strong>'+(z.p==null?'—':num(z.p*100,0)+'%')+'</strong><div class="sr132meta">'+(z.p==null?'표본 '+z.n+'/'+(d.min_n||20):z.hits+'/'+z.n+'회 · '+esc(z.cohort))+'</div></div>'+(z.interval?'<div class="sr132meta" style="grid-column:1/-1">95% Wilson 구간 '+num(z.interval[0]*100,0)+'–'+num(z.interval[1]*100,0)+'%</div>':'')+'</div>'}}out+='<div class="sr132desc">'+(d.asof?'기준봉 '+esc(date(d.asof))+' · ':'')+'비중첩 과거 관측 '+(d.origins||0)+'회. 도달은 가격 접촉이며 반전·승률이 아님.</div><details><summary class="sr132meta">강도와 확률 산정 기준</summary><div class="sr132desc">기본 1점 + 반복 피벗 + 꼬리 거부 + 최근 30봉 + 거래량 증가 각 1점. 확률은 동일 방향·ATR 거리 구간별 가장 가까운 레벨의 과거 10봉 도달 비율이며 표본 20회 이상일 때 표시. 강도군 표본 충분 시 함께 비교. 미래봉 미사용, 공백 구간 제외. 잠정 레벨은 확률 미표시.</div></details>';el.innerHTML=out}
+function renderSR132(s){
+ const d=s.sr132||{},el=$('srBody132');
+ if(!el)return;
+ const criteriaOpen=el.querySelector('details')?.open;
+ let out='<div class="sr132head"><span class="sr132meta">'+esc(d.reason||'대기')+
+  '</span><span class="sr132meta">기준 '+num(d.ref,1)+'</span></div>';
+ for(const side of [1,-1]){
+  const levels=(d.levels||[]).filter(z=>z.side===side);
+  out+='<div class="sr132tag" style="color:'+(side===1?'#efb66d':'#64aaf4')+';margin-top:10px">'+(side===1?'저항 · R':'지지 · S')+'</div>';
+  if(!levels.length)out+='<div class="sr132desc">유효 레벨 부족</div>';
+  for(const z of levels){
+   const r=z.reaction||{};
+   const rate=p=>p==null?'—':num(p*100,0)+'%';
+   out+='<div class="sr132row"><div><b>'+num(z.price,1)+'</b><div class="sr132meta">강도 '+z.strength+
+    '/5 · 피벗 '+z.touches+'회 · '+num(z.distance,2)+' ATR</div></div>'+
+    '<div class="sr132prob"><strong>'+rate(z.p)+'</strong><div class="sr132meta">'+esc(d.minutes??'—')+
+    '분 내 도달 · '+z.hits+'/'+z.n+'건</div></div>'+
+    '<div class="sr132meta" style="grid-column:1/-1">'+
+    (z.interval?'도달 95% 구간 '+rate(z.interval[0])+'–'+rate(z.interval[1])+' · '+esc(z.cohort)+'<br>':'')+
+    '접촉 봉 이후 '+esc(d.reaction_minutes??'—')+'분 · 반등 '+rate(r.bounce)+' · 돌파 '+rate(r.breakout)+
+    '<br>평가 '+(r.n??0)+'건 · '+(r.bounce==null?'최소 '+(d.min_n||20)+'건':'기준폭 미도달 '+rate(r.flat)+' · '+esc(r.cohort))+
+    (r.ambiguous?' · 순서 불명 '+r.ambiguous+'건 제외':'')+'</div></div>';
+  }
+ }
+ out+='<div class="sr132desc">'+(d.asof?'기준봉 '+esc(date(d.asof))+' · ':'')+'비중첩 도달 관측 '+(d.origins||0)+'회</div>'+
+  '<details'+(criteriaOpen?' open':'')+'><summary class="sr132meta">강도와 확률 산정 기준</summary><div class="sr132desc">'+
+  '강도는 기본 1점에 반복 피벗, 꼬리 거부, 최근 30봉, 거래량 증가를 각 1점씩 더합니다. '+
+  '도달은 이후 10봉 안에 레벨에 닿은 비율입니다. 반등·돌파는 접촉 봉 다음 3봉에서 레벨 기준 0.5 ATR에 먼저 닿은 방향입니다. '+
+  '같은 봉에서 양쪽에 닿아 순서를 모르면 제외합니다. 자료 공백을 제외하고 각 평가의 유효 표본이 20건 이상일 때 확률을 표시합니다.</div></details>';
+ el.innerHTML=out;
+}
 
 function tvAll112(){return [...tv112.history,{overlays:state.overlays,chart_signals:state.chart_signals,reversal_ai:state.reversal_ai,xgb_reversal:state.xgb_reversal,xgb_burst:state.xgb_burst,chart_studies:state.chart_studies,external_consensus:state.external_consensus}]}
 function collectSignalMarks(sources,tf,rows){

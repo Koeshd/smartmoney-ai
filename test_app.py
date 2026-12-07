@@ -52,6 +52,15 @@ def reversal_candles(side=1, tf=1):
 
 
 class RestCandleTests(unittest.TestCase):
+    def test_sr_reaction_first_direction_or_ambiguity(self):
+        resistance = dict(side=1,price=100,atr=4)
+        support = dict(resistance,side=-1)
+        ambiguous = dict(o=100,h=105,l=95)
+        self.assertEqual(app.sr_reaction132(resistance,[ambiguous]),'ambiguous')
+        self.assertEqual(app.sr_reaction132(resistance,[dict(ambiguous,o=103)]),'break')
+        self.assertEqual(app.sr_reaction132(support,[dict(ambiguous,o=103)]),'bounce')
+        self.assertEqual(app.sr_reaction132(support,[dict(o=100,h=101,l=99)]),'flat')
+
     def test_rejects_invalid_batches(self):
         for row in (candle(END), candle(LATEST + 1), candle(LATEST - 3 * app.STEP),
                     candle(values=(55000, 55010, 54990, 55001, float('nan'))), []):
