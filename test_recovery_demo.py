@@ -19,6 +19,29 @@ SIGNAL = dict(id='BTC-123',side=1,lim=50000.03,tp=50150.08,sl=49850.02,expiry=50
 
 
 class DemoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_readback_shape_can_record_demo_restart_verification(self):
+        with tempfile.TemporaryDirectory() as root:
+            ledger=bybit_demo.DemoLedger(root,500)
+            ledger.cap='100'
+            fields=bybit_demo.order_fields(SIGNAL,'0.001',INSTRUMENT,Decimal('100'))
+            ref=fields['orderLinkId']
+            order=dict(symbol='BTCUSDT',orderLinkId=ref,side='Buy',qty='0.001',
+                       cumExecQty='0.001',avgPrice='50000',orderStatus='Filled')
+            position=dict(size='0.001',side='Buy',takeProfit=fields['takeProfit'],stopLoss=fields['stopLoss'])
+            ledger.request=AsyncMock(side_effect=[
+                {'list':[INSTRUMENT]},{'list':[]},{'list':[]},{'orderLinkId':ref},
+                {'list':[order]},{'list':[position]},
+            ])
+            with closing(ledger.connect()) as db:
+                result=await ledger.create(db,None,SIGNAL,'0.001',lambda:1000)
+                self.assertTrue(result['protection'])
+            self.assertFalse(bybit_demo.verified_recovery(root))
+            reopened=bybit_demo.DemoLedger(root,1500)
+            reopened.request=AsyncMock(side_effect=[{'list':[order]},{'list':[position]}])
+            with closing(reopened.connect()) as db:
+                await reopened.reconcile(db,None,ref,lambda:1600)
+            self.assertTrue(bybit_demo.verified_recovery(root))
+
     def test_bracket_prices_align_to_ticks_without_widening_stop(self):
         fields=bybit_demo.order_fields(SIGNAL,'0.001',INSTRUMENT,Decimal('100'))
         self.assertEqual((fields['price'],fields['takeProfit'],fields['stopLoss']),

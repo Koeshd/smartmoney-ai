@@ -1,11 +1,11 @@
-"""SmartMoney V9.0 clean research engine; no exchange orders or legacy model use."""
+"""SmartMoney market research, paper trading and gated Bybit execution server."""
 import asyncio, base64, json, math, os, re, secrets, sqlite3, time, csv, gzip, tempfile, urllib.request, datetime, html
 from collections import OrderedDict, defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
-import bybit_demo, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V50.1.4-BYBIT-PERFORMANCE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
+VERSION='V50.1.5-BYBIT-LIVE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3735,12 +3735,34 @@ async def bybit_score_loop(e):
                 current=now()
                 paper.tick(records,prices,end,current,
                            connected=e.connected and e.ack and 0<=current-e.last<30000,
-                           session=external_ensemble.session_open(current),rate=e.execution11.taker)
+                           session=external_ensemble.session_open(current),
+                           rate=max(e.execution11.taker,float(e.bybit_live.taker)))
             except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
                 paper.reason='통합 성과 자료 대조 대기'
         else:
             paper.reason='저장 공간 보호'
         await asyncio.sleep(12)
+
+
+async def bybit_live_loop(e):
+    live=e.bybit_live
+    def permitted():
+        t=now()
+        return bool(e.bybit_score.enabled and e.connected and e.ack and 0<=t-e.last<30000
+                    and external_ensemble.session_open(t) and e.execution11.writable(t)
+                    and e.execution11.disk_mode=='normal')
+    async with ClientSession(timeout=ClientTimeout(total=6)) as session:
+        while True:
+            try:
+                verified=bybit_demo.verified_recovery(e.terminal20.path.parent)
+                await live.tick(session,e.bybit_score,now,permitted=permitted,demo_verified=verified)
+            except bybit_live.LiveError as error:
+                live.reason=str(error)
+                live.ready=False
+            except (ClientError,asyncio.TimeoutError,ValueError,TypeError,KeyError,IndexError,ArithmeticError,sqlite3.Error):
+                live.reason='실전 거래소 연결 또는 원장 대조 대기'
+                live.ready=False
+            await asyncio.sleep(3 if live.credentials and (live.limits or live.local()) else 15)
 
 
 class ExternalConsensus:
@@ -4778,7 +4800,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.coinbase42=CoinbaseFlow()
         self.imported_prices=0;self.import_error='';self.rest_errors={};self.rest_due={};self.import_prices(Path(path).parent/'live.sqlite3')
         self.init_research(Path(path).parent/'live.sqlite3');self.token=os.getenv('TELEGRAM_BOT_TOKEN','');self.chat=os.getenv('TELEGRAM_CHAT_ID','');self.telegram=bool(re.fullmatch(r'\d+:[A-Za-z0-9_-]+',self.token) and re.fullmatch(r'-?\d+',self.chat)) and os.getenv('TELEGRAM_RESEARCH','1')=='1'
-        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.auto40=Auto40(self,path);self.bonus_trial=xgb_bonus.Trial(path,now());self.toobit_paper=toobit_paper.Paper(path,now());self.bybit_score=bybit_performance.Paper(path,now())
+        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.auto40=Auto40(self,path);self.bonus_trial=xgb_bonus.Trial(path,now());self.toobit_paper=toobit_paper.Paper(path,now());self.bybit_score=bybit_performance.Paper(path,now());self.bybit_live=bybit_live.Live(path)
     def init922(self):
         self.db.execute('CREATE TABLE IF NOT EXISTS meta922(k TEXT PRIMARY KEY,v TEXT)')
         self.confluence_alert_since = now()
@@ -6170,7 +6192,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 <input id="demoRef50" autocomplete="off" maxlength="120">
 <label for="demoQty50">BTC 수량</label><input id="demoQty50" inputmode="decimal" placeholder="0.001">
 <div class="ops-switch"><button type="submit" value="place">데모 지정가 제출</button><button type="submit" value="reconcile">체결 대조</button><button type="submit" value="cancel">미체결 취소</button><button type="submit" value="list">최근 주문</button></div></form>
-<div id="demoResult50" role="status"></div></details></article><article><h2>Bybit 성과 선별 모의 자동매매</h2><div id="bybitScoreStatus">운영 상태 수신 대기</div><button id="bybitScoreToggle" type="button" disabled>신규 모의 진입</button></article><article><h2>Toobit 모의 자동매매</h2><div id="toobitPaperStatus">Toobit 확정봉 수신 대기</div><div class="ops-switch"><button type="button" id="toobitPaperToggle" disabled>모의 설정</button></div></article><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></section>
+<div id="demoResult50" role="status"></div></details></article><article><h2>Bybit 실전 자동매매</h2><div id="bybitLiveStatus">실전 연결 상태 확인 중</div><div class="ops-switch"><button id="bybitLiveReview" type="button">승인 조건 확인</button><button id="bybitLiveStop" type="button">실전 신규 주문 중지</button></div></article><article><h2>Bybit 성과 선별 모의 자동매매</h2><div id="bybitScoreStatus">운영 상태 수신 대기</div><button id="bybitScoreToggle" type="button" disabled>신규 모의 진입</button></article><article><h2>Toobit 모의 자동매매</h2><div id="toobitPaperStatus">Toobit 확정봉 수신 대기</div><div class="ops-switch"><button type="button" id="toobitPaperToggle" disabled>모의 설정</button></div></article><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">연구별 비용 가정은 성과 화면에서 확인할 수 있습니다.</small></section>
 </main><script>
 const $=id=>document.getElementById(id),num=(v,n=2)=>v==null?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n}),pct=v=>v==null?'—':num(v*100,2)+'%',esc=v=>String(v??'—').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])),kv=(a,b)=>'<div class="kv"><span>'+esc(a)+'</span><span>'+esc(b)+'</span></div>',date=v=>new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 let state=null,n=60,offset=0,stateRequest=null,points=new Map(),lastX=null,lastDist=null;
@@ -7332,6 +7354,44 @@ $('demoForm50').addEventListener('submit',async event=>{
 });
 let toobitPaperState=null;
 let bybitScoreState=null;
+function renderBybitLive(p){
+ $('bybitLiveStatus').innerHTML=kv('운영 상태',p.reason)+
+  kv('실전 승인',p.armed?'기록됨':'OFF')+
+  kv('계정·통합 성과', (p.credentials?(p.account_ready?'계정 대조 완료':'계정 대조 대기'):'키 연결 대기')+' · 통과 '+p.eligible+'개')+
+  kv('데모 체결·재시작 대조',p.demo_verified?'확인':'대기')+
+  (p.limits?.leverage?kv('승인 배율 / 증거금 / 일일 손실',p.limits.leverage+'배 / '+
+    p.limits.max_margin+' USDT / '+(p.limits.daily_loss==null?'없음':p.limits.daily_loss+' USDT')):'')+
+  (p.active?kv('실전 주문 원장',p.active.status+' · '+(p.active.notice||p.active.ref)):'');
+}
+async function refreshBybitLive(){
+ try{
+  const response=await fetch('/api/bybit-live',{cache:'no-store'});
+  if(!response.ok)throw Error();
+  renderBybitLive(await response.json());
+ }catch(_){$('bybitLiveStatus').textContent='실전 상태 조회 지연'}
+}
+$('bybitLiveReview').onclick=async()=>{
+ const pwd=window.prompt('관리자 비밀번호');
+ if(pwd===null)return;
+ try{
+  const response=await fetch('/api/bybit-live?details=1',{cache:'no-store',
+   headers:{Authorization:'Basic '+btoa(unescape(encodeURIComponent('admin:'+pwd)))}});
+  if(!response.ok)throw Error();
+  renderBybitLive(await response.json());
+ }catch(_){$('bybitLiveStatus').textContent='승인 조건 조회 실패'}
+};
+$('bybitLiveStop').onclick=async()=>{
+ const pwd=window.prompt('관리자 비밀번호');
+ if(pwd===null)return;
+ try{
+  const response=await fetch('/api/bybit-live',{method:'POST',
+   headers:{'Content-Type':'application/json','X-SMC50':'bybit-live',
+    Authorization:'Basic '+btoa(unescape(encodeURIComponent('admin:'+pwd)))},
+   body:JSON.stringify({enabled:false})});
+  if(!response.ok)throw Error();
+  renderBybitLive(await response.json());
+ }catch(_){$('bybitLiveStatus').textContent='실전 신규 주문 중지 처리 실패'}
+};
 const paperStates={waiting:'지정가 대기',open:'모의 체결',TP:'익절',SL:'손절',timeout:'시간 종료',
  cancelled:'미체결 취소',unfilled:'미체결',gap:'자료 공백',ambiguous:'봉 안 순서 미확정'};
 function renderBybitScoreStatus(p){
@@ -7410,7 +7470,7 @@ $('toobitPaperToggle').onclick=async()=>{
  }catch(error){$('toobitPaperStatus').textContent=error.message}
  finally{$('toobitPaperToggle').disabled=false}
 };
-setInterval(()=>{if(page916==='menu'){refreshToobitPaper();refreshBybitScore()}},15000);
+setInterval(()=>{if(page916==='menu'){refreshToobitPaper();refreshBybitScore();refreshBybitLive()}},15000);
 function go916(name){
  if(!$('page-'+name))return;
  page916=name;
@@ -7423,7 +7483,7 @@ function go916(name){
  window.scrollTo(0,0);
  if(state)renderPage916(state);
  if(name==='chart')requestAnimationFrame(draw);
- if(name==='menu'){refreshTerminal50();refreshToobitPaper();refreshBybitScore()}
+ if(name==='menu'){refreshTerminal50();refreshToobitPaper();refreshBybitScore();refreshBybitLive()}
 }
 document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>go916(e.dataset.go));
 document.querySelectorAll('[data-tf]').forEach(e=>e.onclick=()=>{$('tf').value=e.dataset.tf;document.querySelectorAll('[data-tf]').forEach(b=>b.setAttribute('aria-pressed',String(b===e)));$('tf').dispatchEvent(new Event('change'))});
@@ -7897,7 +7957,7 @@ def make_app(e,password='',run=True):
                 else:raise ValueError('지원하지 않는 동작')
             except (ValueError,KeyError,TypeError) as ex:raise web.HTTPBadRequest(text=str(ex)[:200])
         return web.json_response(data40(),headers={'Cache-Control':'no-store'})
-    demo=bybit_demo.DemoLedger(e.terminal20.path.parent)
+    demo=bybit_demo.DemoLedger(e.terminal20.path.parent,now())
     demo_lock=asyncio.Lock()
 
     async def terminal_status(req):
@@ -7933,6 +7993,30 @@ def make_app(e,password='',run=True):
                 raise web.HTTPBadRequest(text='모의 자동진입 상태를 확인하세요')
             e.bybit_score.configure(data['enabled'])
         return web.json_response(e.bybit_score.state(now()),headers={'Cache-Control':'no-store'})
+
+    async def bybit_live_api(req):
+        private=req.method=='POST' or req.query.get('details')=='1'
+        if private:
+            auth40(req)
+        live=e.bybit_live
+        if req.method=='POST':
+            if req.headers.get('X-SMC50')!='bybit-live' or req.content_type!='application/json':
+                raise web.HTTPForbidden()
+            try:
+                config=await req.json()
+                if not isinstance(config,dict) or config.get('enabled') is True and config.get('confirm') is not True:
+                    raise ValueError()
+                live.configure(config,now())
+            except bybit_live.LiveError as error:
+                raise web.HTTPBadRequest(text=str(error))
+            except (KeyError,ValueError,TypeError,ArithmeticError):
+                raise web.HTTPBadRequest(text='실전 주문 승인 값 확인 필요')
+        state=live.state()
+        state['eligible']=sum(r['eligible'] for r in e.bybit_score.board)
+        state['demo_verified']=bybit_demo.verified_recovery(e.terminal20.path.parent)
+        if not private:
+            state={k:state[k] for k in ('symbol','credentials','armed','account_ready','reason','eligible','demo_verified')}
+        return web.json_response(state,headers={'Cache-Control':'no-store'})
 
     async def demo47(req):
         auth40(req)
@@ -8004,11 +8088,12 @@ def make_app(e,password='',run=True):
             tasks.append(asyncio.create_task(confluence_alert_loop(e)))
             tasks.append(asyncio.create_task(toobit_paper_loop(e)))
             tasks.append(asyncio.create_task(bybit_score_loop(e)))
+            tasks.append(asyncio.create_task(bybit_live_loop(e)))
             if demo.enabled:
                 tasks.append(asyncio.create_task(reconcile_demo_positions()))
         yield
         for t in tasks:t.cancel()
-        await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.bonus_trial.db.close();e.toobit_paper.db.close();e.bybit_score.db.close();e.macro131.db.close();e.db.close()
+        await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.bonus_trial.db.close();e.toobit_paper.db.close();e.bybit_score.db.close();e.bybit_live.db.close();e.macro131.db.close();e.db.close()
     app.router.add_get('/accuracy-v42', accuracy42)
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
@@ -8016,6 +8101,8 @@ def make_app(e,password='',run=True):
     app.router.add_post('/api/toobit-paper',toobit_paper_api)
     app.router.add_get('/api/bybit-score-paper',bybit_score_api)
     app.router.add_post('/api/bybit-score-paper',bybit_score_api)
+    app.router.add_get('/api/bybit-live',bybit_live_api)
+    app.router.add_post('/api/bybit-live',bybit_live_api)
     app.router.add_get('/api/demo47',demo47)
     app.router.add_post('/api/demo47',demo47)
     app.router.add_post('/api/research-alerts',research_alerts)

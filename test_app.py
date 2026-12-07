@@ -320,7 +320,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.directory.cleanup)
         self.db_path = Path(self.directory.name) / 'smc900.sqlite3'
         self.engine = app.Engine(self.db_path)
-        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db,self.engine.bonus_trial.db,self.engine.toobit_paper.db,self.engine.bybit_score.db,
+        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db,self.engine.bonus_trial.db,self.engine.toobit_paper.db,self.engine.bybit_score.db,self.engine.bybit_live.db,
                    self.engine.terminal20.reversal_db):
             self.addCleanup(db.close)
 
@@ -688,6 +688,25 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             state=await response.json()
             self.assertEqual((state['mode'],state['enabled'],state['live']),('PAPER',False,False))
 
+    async def test_bybit_live_approval_requires_auth_and_does_not_expose_limits(self):
+        with patch.dict('os.environ',{'BYBIT_LIVE_KEY':'','BYBIT_LIVE_SECRET':''}):
+            self.engine.bybit_live.api_key=self.engine.bybit_live.secret=''
+            async with TestClient(TestServer(app.make_app(self.engine,password='test-pass',run=False))) as client:
+                body={'enabled':True,'confirm':True,'leverage':50,'max_margin':10,'daily_loss':None}
+                response=await client.post('/api/bybit-live',json=body)
+                self.assertEqual(response.status,401)
+                headers={'Authorization':'Basic '+base64.b64encode(b'admin:test-pass').decode(),
+                         'X-SMC50':'bybit-live'}
+                response=await client.post('/api/bybit-live',headers=headers,json=dict(body,confirm=False))
+                self.assertEqual(response.status,400)
+                response=await client.post('/api/bybit-live',headers=headers,json=body)
+                state=await response.json()
+                self.assertEqual((state['armed'],state['credentials'],state['account_ready']),(True,False,False))
+                self.assertEqual((state['limits']['leverage'],state['limits']['max_margin'],state['limits']['daily_loss']),
+                                 (50,'10',None))
+                response=await client.get('/api/bybit-live')
+                self.assertNotIn('limits',await response.json())
+
     async def test_accuracy_report_handles_empty_database(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
             home = await client.get('/')
@@ -832,7 +851,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         try:
             self.assertEqual(reopened.research_alerts, dict.fromkeys(defaults, True))
         finally:
-            for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,reopened.bybit_score.db,
+            for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,reopened.bybit_score.db,reopened.bybit_live.db,
                        reopened.macro131.db, reopened.db):
                 db.close()
 

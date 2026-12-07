@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import sqlite3
+import time
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 from urllib.parse import urlencode
@@ -14,6 +15,20 @@ DEMO = 'https://api-demo.bybit.com'
 SYMBOL = 'BTCUSDT'
 RECV_WINDOW = '5000'
 SETTLED = ('Filled','Cancelled','Rejected','Deactivated','PartiallyFilledCanceled')
+
+
+def verified_recovery(root):
+    path=Path(root)/'demo4700.sqlite3'
+    if not path.is_file():
+        return False
+    db=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)
+    try:
+        try:
+            return bool(db.execute('SELECT 1 FROM verification WHERE recovered=1 LIMIT 1').fetchone())
+        except sqlite3.OperationalError:
+            return False
+    finally:
+        db.close()
 
 
 class DemoError(Exception):
@@ -63,8 +78,9 @@ def order_fields(signal,quantity,instrument,cap):
 
 
 class DemoLedger:
-    def __init__(self,root):
+    def __init__(self,root,started=None):
         self.path=Path(root)/'demo4700.sqlite3'
+        self.started=int(time.time()*1000) if started is None else started
         self.key=os.getenv('BYBIT_DEMO_KEY','')
         self.secret=os.getenv('BYBIT_DEMO_SECRET','')
         self.cap=os.getenv('BYBIT_DEMO_MAX_NOTIONAL','')
@@ -76,6 +92,7 @@ class DemoLedger:
         db.execute('''CREATE TABLE IF NOT EXISTS orders(
                     ref TEXT PRIMARY KEY,signal TEXT NOT NULL,status TEXT NOT NULL,
                     created INTEGER NOT NULL,request TEXT NOT NULL,observed TEXT)''')
+        db.execute('CREATE TABLE IF NOT EXISTS verification(ref TEXT PRIMARY KEY, protected_at INTEGER NOT NULL, recovered INTEGER NOT NULL DEFAULT 0)')
         return db
 
     def sign(self,t,payload):
@@ -158,6 +175,10 @@ class DemoLedger:
                     protection=protected)
         with db:
             db.execute('UPDATE orders SET status=?,observed=? WHERE ref=?',(status,json.dumps(output),ref))
+            if local['created']<self.started and filled>0:
+                db.execute('UPDATE verification SET recovered=1 WHERE ref=? AND protected_at<?',(ref,self.started))
+            if protected is True:
+                db.execute('INSERT OR IGNORE INTO verification(ref,protected_at) VALUES(?,?)',(ref,clock()))
         return output
 
     async def cancel(self,db,session,ref,clock):
