@@ -324,6 +324,38 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                    self.engine.terminal20.reversal_db):
             self.addCleanup(db.close)
 
+    def test_forming_snapshots_stay_separate_from_closed_candles(self):
+        engine=self.engine
+        start=app.bucket(END,240)
+        t=start+10000
+        engine.begin(start)
+        engine.feed(dict(op='subscribe',success=True),start)
+
+        def snapshot(tf, close, emitted, confirmed=False):
+            return dict(topic=f'kline.{tf}.BTCUSDT',ts=emitted,data=[dict(start=start,open=100,
+                        high=110,low=99,close=close,volume=10,confirm=confirmed)])
+
+        for i,tf in enumerate(app.TFS):
+            engine.feed(snapshot(tf,101+i,t),t)
+        engine.feed(snapshot(1,99,t-5000),t+1000)
+        with patch.object(app,'now',return_value=t+1000):
+            for i,tf in enumerate(app.TFS):
+                with self.subTest(tf=tf):
+                    state=engine.state(tf)
+                    self.assertEqual(state['forming'],[start,100.,110.,99.,101.+i,10.])
+                    self.assertFalse(any(row['s']==start for row in state['candles']))
+
+        t=start+61000
+        engine.feed(snapshot(1,108,t,confirmed=True),t)
+        engine.feed(snapshot(1,99,t-3000),t+100)
+        with patch.object(app,'now',return_value=t+100):
+            state=engine.state(1)
+            self.assertIsNone(state['forming'])
+            self.assertEqual(state['candles'][-1]['c'],108.)
+            self.assertIsNotNone(engine.state(3)['forming'])
+        with patch.object(app,'now',return_value=t+31000):
+            self.assertIsNone(engine.state(3)['forming'])
+
     async def test_xgb_chart_replays_history_without_alert_and_reports_one_new_signal(self):
         engine=self.engine
         chart=engine.terminal20.xgb

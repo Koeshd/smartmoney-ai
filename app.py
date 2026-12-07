@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.12-ETH-HISTORY'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.13-LIVE-CANDLES'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -5318,15 +5318,23 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
             self.stability111.tickers_at(ts);self.flow12.ticker(ts)
         elif topic==f'allLiquidation.{self.symbol}':self.flow12.liquidations(m,t)
         elif topic.startswith('kline.'):
-            tf=int(topic.split('.')[1]);
+            tf=int(topic.split('.')[1])
             if tf not in TFS:return
+            step=tf*60000
+            snapshots=self.live.setdefault('forming',{})
+            emitted=int(m.get('ts',t))
             for x in d:
                 s=int(x['start']); vals=tuple(float(x[k]) for k in ('open','high','low','close','volume'))
-                if s% (tf*60000) or not valid(*vals):continue
-                if x.get('confirm') is not True:
-                    if tf==3 and x.get('confirm') is False:self.live['forming']=[s,*vals]
+                if s%step or not valid(*vals):continue
+                confirmed=x.get('confirm')
+                previous=snapshots.get(tf)
+                if confirmed is not True:
+                    if (confirmed is False and s==bucket(t,tf)
+                            and (previous is None or (s,emitted)>=(previous[1][0],previous[0]))):
+                        snapshots[tf]=(emitted,[s,*vals])
                     continue
-                if s+tf*60000>t+5000:continue
+                if s+step>t+5000:continue
+                if previous and previous[1][0]<=s:snapshots.pop(tf,None)
                 if tf==3:
                     self.price922(tf,s,vals);self.pending[s]=vals
                 else:self.price922(tf,s,vals,'ws')
@@ -5443,6 +5451,10 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         t=now();w,n,win=self.model();r=self.db.execute('SELECT * FROM trades ORDER BY s DESC LIMIT 40').fetchall();active=next((dict(x) for x in r if x['status'] in ('waiting','open')),None)
         rows=self.rows(tf,t,350); chart_rows=self.rows(tf,t,450); overlays=chart_structure(chart_rows,tf); first=rows[0]['s'] if rows else t; chart_signals=[dict(x) for x in self.db.execute('SELECT s,side,due,entry,closed,exit,status FROM trades WHERE s>=? OR closed>=? OR status IN (\'waiting\',\'open\') ORDER BY s',(first-STEP,first))]; price=self.live.get('price') if 0<=t-self.live.get('ts',0)<15000 and self.connected else None
         if active and active['status']=='open' and price:active['unrealized']=active['side']*(price/active['entry']-1)-COST
+        connected=self.connected and self.ack and 0<=t-self.last<30000
+        live_candle=self.live.get('forming',{}).get(tf)
+        forming=live_candle[1] if (connected and live_candle and live_candle[1][0]==bucket(t,tf)
+                                 and (not rows or live_candle[1][0]>rows[-1]['s'])) else None
         chart_signals += self.multi915.chart(first,tf)
         chart_signals += self.smc_ml.chart(tf,first,t)
         sr=sr_state132(self,tf,t,price)
@@ -5453,7 +5465,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         cutoff=bucket(t-16000,tf)
         trend=trend_cloud_state(self.db,tf,[r for r in chart_rows if r['s']<cutoff],first,
                                 expected=cutoff-tf*60000,decision=decisions.get(str(tf)))
-        return dict(trend_cloud=trend,external_consensus=self.terminal20.ensemble.snapshot(tf,first,t,rows[-1]['s']+STEP if rows else t),chart_studies=chart_studies(self.db,tf,chart_rows,first,t-16000),xgb_burst=self.terminal20.burst.state(tf,first,t),xgb_reversal=self.terminal20.xgb.state(tf,first,t,live=True),research_alerts=dict(self.research_alerts),rf_alert_status=dict(checked=dict(self.rf_alerts.checked),error=self.rf_alerts.error),reversal_ai=self.terminal20.reversal_marks(tf,first,t),reversal_ai_status=self.terminal20.reversal_status(tf),version=VERSION,symbol=self.symbol,direction42=decisions,final_signals42=signals,flow_trace42=flow_trace42(self.db,t),signal_trace42=dict(candidates=self.db.execute('SELECT count(*) FROM signal1100 WHERE created>=?',(t-86400000,)).fetchone()[0],checked=self.db.execute("SELECT count(*) FROM trade1100 WHERE policy='reference' AND available>=? AND net IS NOT NULL AND entry IS NOT NULL",(t-86400000,)).fetchone()[0],sent=self.db.execute("SELECT count(*) FROM outbox WHERE status='sent' AND at>=? AND msg LIKE 'V13 통합 AI | 검증 후보 | %'",(t-86400000,)).fetchone()[0]),quick_direction42=quick_direction42(current_flow,self.connected and self.ack and 0<=t-self.last<30000),horizon_research42=self.terminal20.horizon_research42(t,current_flow),market_flow42=current_flow,terminal20=self.terminal20.state(t,tf,sr),sr132=sr,instant1312=self.instant_context1312(t),macro131=self.macro131.state(t),fusion1300=fusion,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),smc_ml=self.smc_ml.state(t),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=self.connected and self.ack and t-self.last<30000,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=self.live.get('forming') if tf==3 and self.connected and self.ack and self.live.get('forming',[0])[0]==bucket(t) else None,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
+        return dict(trend_cloud=trend,external_consensus=self.terminal20.ensemble.snapshot(tf,first,t,rows[-1]['s']+STEP if rows else t),chart_studies=chart_studies(self.db,tf,chart_rows,first,t-16000),xgb_burst=self.terminal20.burst.state(tf,first,t),xgb_reversal=self.terminal20.xgb.state(tf,first,t,live=True),research_alerts=dict(self.research_alerts),rf_alert_status=dict(checked=dict(self.rf_alerts.checked),error=self.rf_alerts.error),reversal_ai=self.terminal20.reversal_marks(tf,first,t),reversal_ai_status=self.terminal20.reversal_status(tf),version=VERSION,symbol=self.symbol,direction42=decisions,final_signals42=signals,flow_trace42=flow_trace42(self.db,t),signal_trace42=dict(candidates=self.db.execute('SELECT count(*) FROM signal1100 WHERE created>=?',(t-86400000,)).fetchone()[0],checked=self.db.execute("SELECT count(*) FROM trade1100 WHERE policy='reference' AND available>=? AND net IS NOT NULL AND entry IS NOT NULL",(t-86400000,)).fetchone()[0],sent=self.db.execute("SELECT count(*) FROM outbox WHERE status='sent' AND at>=? AND msg LIKE 'V13 통합 AI | 검증 후보 | %'",(t-86400000,)).fetchone()[0]),quick_direction42=quick_direction42(current_flow,self.connected and self.ack and 0<=t-self.last<30000),horizon_research42=self.terminal20.horizon_research42(t,current_flow),market_flow42=current_flow,terminal20=self.terminal20.state(t,tf,sr),sr132=sr,instant1312=self.instant_context1312(t),macro131=self.macro131.state(t),fusion1300=fusion,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),smc_ml=self.smc_ml.state(t),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=connected,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=forming,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
 
 def archive_read904(day, targets, opener=urllib.request.urlopen):
     # Official completed UTC daily trade export, not a substitute exchange or fabricated flow.
@@ -6076,13 +6088,13 @@ button:focus-visible,select:focus-visible,summary:focus-visible { outline:2px so
 button[aria-pressed=true],button[aria-selected=true] { background:#342b20; border-color:#675239; color:var(--accent); }
 .terminal-header {
   position:sticky; top:0; z-index:9; min-height:var(--header-height);
-  display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:16px;
+  display:grid; grid-template-columns:minmax(0,1fr) auto minmax(min-content,1fr); align-items:center; gap:16px;
   padding:0 max(18px,env(safe-area-inset-right)) 0 max(18px,env(safe-area-inset-left));
   background:#16171b; border-bottom:1px solid var(--border);
 }
-.terminal-brand { display:flex; align-items:center; gap:9px; white-space:nowrap; }
-.terminal-brand h1 { font-size:clamp(15px,2vw,19px); letter-spacing:-.035em; }
-.terminal-brand .logo { display:grid; place-items:center; width:31px; height:31px; border-radius:8px; background:#332a20; color:var(--accent); font-size:20px; }
+.terminal-brand { display:flex; align-items:center; gap:9px; min-width:0; white-space:nowrap; }
+.terminal-brand h1 { font-size:clamp(15px,2vw,19px); letter-spacing:-.035em; overflow:hidden; text-overflow:ellipsis; }
+.terminal-brand .logo { display:grid; place-items:center; flex:none; width:31px; height:31px; border-radius:8px; background:#332a20; color:var(--accent); font-size:20px; }
 .terminal-brand b { color:var(--accent); font-size:.73em; letter-spacing:.05em; }
 #conn { justify-self:end; display:flex; align-items:center; gap:6px; min-width:0; padding:4px 8px; background:#24262b; border-color:var(--border); color:var(--mut); }
 #conn.pos { color:var(--green); }
@@ -6260,8 +6272,10 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 .verdict424 small {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .ops-switch {display:flex; gap:6px; margin:10px 0}
 .ops-switch button[aria-pressed="true"] {color:var(--gold,#eac992); border-color:currentColor}
-.market-picker {display:flex;gap:4px;margin-bottom:7px;padding:3px;border:1px solid var(--border);border-radius:9px;background:var(--panel)}
-.market-picker a {flex:1;display:grid;place-items:center;min-height:38px;border-radius:6px;color:var(--mut);font-weight:700;text-decoration:none}
+.terminal-market {display:flex;align-items:center;justify-content:flex-end;gap:7px;white-space:nowrap}
+.market-picker {display:flex;gap:2px;padding:2px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}
+.market-picker a {display:grid;place-items:center;min-width:42px;min-height:36px;border-radius:5px;color:var(--mut);font-size:12px;font-weight:700;text-decoration:none}
+.market-picker a:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
 .market-picker a[aria-current="page"] {background:#332a21;color:var(--accent)}
 body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 </style>
@@ -6277,10 +6291,12 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
     <button type="button" data-go="alerts" aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 17h16l-2-3V9a6 6 0 1 0-12 0v5zM10 20h4"/></svg>알림</button>
     <button type="button" data-go="menu" data-btc-only aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>설정</button>
   </nav>
-  <span class="pill muted" id="conn" role="status">연결 중</span>
+  <div class="terminal-market">
+    <nav class="market-picker" aria-label="거래 종목"><a href="/"__BTC_CURRENT__>BTC</a><a href="/eth/"__ETH_CURRENT__>ETH</a></nav>
+    <span class="pill muted" id="conn" role="status">연결 중</span>
+  </div>
 </header>
 <main>
-<nav class="market-picker" aria-label="거래 종목"><a href="/"__BTC_CURRENT__>BTC</a><a href="/eth/"__ETH_CURRENT__>ETH</a></nav>
 <section id="page-chart" class="page" aria-label="__MARKET_SYMBOL__ 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" data-go="signals"><span>__MARKET_VERDICT__</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><small id="chartJumpStatus50" hidden role="status"></small><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">__MARKET_ICON__</span><span class="asset-name"><b>__MARKET_SYMBOL__</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><article id="chart"><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>__MARKET_SYMBOL__.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="trendCloudStatus" hidden aria-live="polite"><strong>AI 수급 구름</strong><span>확정봉 수신 대기</span></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
 <section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary>랜덤 포레스트 설정</summary><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
 <div hidden><input id="rfStudy" type="checkbox"><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
@@ -6701,15 +6717,14 @@ function chartStudyColor(mark){if(mark.kind==='external')return mark.side===1?'#
 function chartStudyStatus(){
  const el=$('chartStudyStatus'),detail=$('chartStudyDetail');
  const breakout=$('breakoutStudy').checked,absorption=$('absorptionStudy').checked,combined=$('confluenceStudy').checked,external=$('externalStudy').checked,heat=$('externalHeatmap').checked;
- const legend=$('externalHeatLegend'),liveHeat=heat&&$('tf').value==='3';
+ const onThree=$('tf').value==='3',legend=$('externalHeatLegend'),liveHeat=heat&&onThree;
  legend.hidden=!liveHeat;
  if(liveHeat){
   const count=state?.tf===3?(state.external_consensus?.heat?.length||0):0;
   $('externalHeatCount').textContent=count?'관측 호가 '+count+'개':'호가 수신 대기';
  }
- el.hidden=detail.hidden=!(breakout||absorption||combined||external||heat);
+ el.hidden=detail.hidden=!onThree||!(breakout||absorption||combined||external||heat);
  if(el.hidden)return;
- if($('tf').value!=='3'){el.textContent=detail.textContent='3분봉 지표';return}
  const data=state?.tf===3?state.chart_studies:null, read=data?.confluence;
  const trend=read?.regime===1?'상승 추세':read?.regime===-1?'하락 추세':read?.regime===0?'횡보':'장세 대기';
  const direction=read?.side===1?'LONG':read?.side===-1?'SHORT':'합의 대기';
@@ -7236,7 +7251,7 @@ function tvTool403(m){tvCfg403.mode=m;tvCfg403.draft=null;for(const [k,id] of Ob
 function tvClick403(e){let m=tvCfg403.mode;if(m==='cursor'){showCandleSignals(Number(e.time)*1000,tv112.signalMarks||[]);return}if(!e.point||!Number.isFinite(e.time))return;let p=tv112.series.coordinateToPrice(e.point.y);if(!Number.isFinite(p)||p<=0)return;const a={t:e.time*1000,p};if(m==='hline'){tvDrawings403().push({kind:m,a})}else if(!tvCfg403.draft){tvCfg403.draft=a;$('tvHint403').textContent='끝점을 누르세요';tv112.primitive?.requestUpdate?.();return}else{tvDrawings403().push({kind:m,a:tvCfg403.draft,b:a})}while(tvDrawings403().length>50)tvDrawings403().shift();tvSave403();tvTool403('cursor')}
 function tvPaintDraw403(c,w,h,xx,yy){const list=tvDrawings403();c.save();c.lineWidth=1.5;c.font='11px system-ui';for(const d of list){let x=xx(d.a.t),y=yy(d.a.p);if(y==null)continue;c.strokeStyle=d.kind==='measure'?'#90b4ff':'#e0b75f';c.fillStyle=c.strokeStyle;c.setLineDash(d.kind==='hline'?[4,3]:[]);if(d.kind==='hline'){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();c.fillText(num(d.a.p,1),5,y-5);continue}let xe=xx(d.b.t),ye=yy(d.b.p);if(x==null||xe==null||ye==null)continue;c.beginPath();c.moveTo(x,y);c.lineTo(xe,ye);c.stroke();for(const [px,py] of [[x,y],[xe,ye]]){c.beginPath();c.arc(px,py,3,0,Math.PI*2);c.fill()}if(d.kind==='measure'){let diff=d.b.p-d.a.p,txt=(diff>=0?'+':'')+num(diff,1)+' ('+num(diff/d.a.p*100,2)+'%) · '+Math.round(Math.abs(d.b.t-d.a.t)/60000)+'m';let tx=Math.max(3,Math.min(w-c.measureText(txt).width-6,(x+xe)/2)),ty=Math.max(14,Math.min(h-5,(y+ye)/2));c.fillStyle='#202d48';c.fillRect(tx-2,ty-12,c.measureText(txt).width+4,16);c.fillStyle='#d4e1ff';c.fillText(txt,tx,ty)}}if(tvCfg403.draft){let x=xx(tvCfg403.draft.t),y=yy(tvCfg403.draft.p);if(x!=null&&y!=null){c.fillStyle='#90b4ff';c.beginPath();c.arc(x,y,4,0,Math.PI*2);c.fill()}}c.restore()}
 function tvLegend403(r){if(!state)return;let tf=state.tf; $('tvTf403').textContent=tf>=60?(tf/60)+'H':tf+'m';if(!r&&!tv112.hover){if(state.forming){let [s,o,h,l,c,v]=state.forming;r={s,o,h,l,c,v,forming:true}}if(!r)r=state.candles?.at(-1)}if(!r){$('tvOH403').textContent='O — H — L — C —';return}let cl=r.c>=r.o?'pos':'neg';$('tvOH403').innerHTML=['o','h','l','c'].map(k=>'<span>'+k.toUpperCase()+' <b class="'+cl+'">'+num(r[k],1)+'</b></span>').join('')+'<span class="'+cl+'">'+(r.c>=r.o?'+':'')+num((r.c/r.o-1)*100,2)+'%</span>';}
-function tvTimer403(){if(!state||!state.forming||!state.connected){$('tvTimer403').textContent='KST · 확정봉';return}let sec=Math.ceil((state.forming[0]+state.tf*60000-Date.now())/1000);if(sec<0||sec>state.tf*60){$('tvTimer403').textContent='봉 갱신 대기';return}let pad=n=>String(n).padStart(2,'0');$('tvTimer403').textContent=(sec>=3600?pad(Math.floor(sec/3600))+':':'')+pad(Math.floor(sec/60)%60)+':'+pad(sec%60)}
+function tvTimer403(){if(!state?.connected||!state.forming){$('tvTimer403').textContent=state?.connected?'진행봉 수신 대기':'KST · 확정봉';return}let sec=Math.ceil((state.forming[0]+state.tf*60000-Date.now())/1000);if(sec<=0||sec>state.tf*60){$('tvTimer403').textContent='봉 갱신 대기';return}let pad=n=>String(n).padStart(2,'0');$('tvTimer403').textContent=(sec>=3600?pad(Math.floor(sec/3600))+':':'')+pad(Math.floor(sec/60)%60)+':'+pad(sec%60)}
 function tvLiveLine403(){let q=tv112;if(!Number.isFinite(state.price)){if(q.liveLine403){q.series.removePriceLine(q.liveLine403);q.liveLine403=null}return}let r=state.forming,up=r?state.price>=r[1]:state.price>=(state.candles?.at(-1)?.o??state.price);let opt={price:state.price,title:'',color:up?'#089981':'#f23645',lineWidth:1,lineStyle:window.LightweightCharts.LineStyle.Dotted,axisLabelVisible:true};if(q.liveLine403)q.liveLine403.applyOptions(opt);else q.liveLine403=q.series.createPriceLine(opt)}
 function tvApply403(){let q=tv112;if(!q.chart)return;let L=window.LightweightCharts; q.volume.applyOptions({visible:tvCfg403.volume});q.chart.applyOptions({grid:{vertLines:{visible:tvCfg403.grid},horzLines:{visible:tvCfg403.grid}},rightPriceScale:{autoScale:tvCfg403.auto,mode:tvCfg403.log?L.PriceScaleMode.Logarithmic:L.PriceScaleMode.Normal,scaleMargins:{top:.10,bottom:tvCfg403.volume?.20:.08}}});for(const [k,id] of [['volume','tvVol403'],['grid','tvGrid403'],['auto','tvAuto403'],['log','tvLog403']])$(id).setAttribute('aria-pressed',String(tvCfg403[k]));}
 function tvFull403(full){$('chart').classList.toggle('full',full);document.body.classList.toggle('tvFull403',full);$('full').textContent=full?'×':'⛶';$('full').setAttribute('aria-label',full?'전체화면 닫기':'전체화면');if(full&&$('indicatorPanel').open)$('indicatorPanel').close();requestAnimationFrame(draw)}
