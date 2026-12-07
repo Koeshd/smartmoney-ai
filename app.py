@@ -4,8 +4,8 @@ from collections import OrderedDict, defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
-import bybit_demo, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V50.1.3-TOOBIT-PAPER'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+import bybit_demo, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
+VERSION='V50.1.4-BYBIT-PERFORMANCE'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3725,6 +3725,24 @@ async def toobit_paper_loop(e):
             await asyncio.sleep(15)
 
 
+async def bybit_score_loop(e):
+    paper=e.bybit_score
+    while True:
+        if e.execution11.writable(now()) and e.execution11.disk_mode=='normal':
+            try:
+                t=now()
+                records,prices,end=await asyncio.to_thread(bybit_performance.load_market,e.terminal20.path,t)
+                current=now()
+                paper.tick(records,prices,end,current,
+                           connected=e.connected and e.ack and 0<=current-e.last<30000,
+                           session=external_ensemble.session_open(current),rate=e.execution11.taker)
+            except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
+                paper.reason='통합 성과 자료 대조 대기'
+        else:
+            paper.reason='저장 공간 보호'
+        await asyncio.sleep(12)
+
+
 class ExternalConsensus:
     def __init__(self, engine):
         self.engine = engine
@@ -4760,7 +4778,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.coinbase42=CoinbaseFlow()
         self.imported_prices=0;self.import_error='';self.rest_errors={};self.rest_due={};self.import_prices(Path(path).parent/'live.sqlite3')
         self.init_research(Path(path).parent/'live.sqlite3');self.token=os.getenv('TELEGRAM_BOT_TOKEN','');self.chat=os.getenv('TELEGRAM_CHAT_ID','');self.telegram=bool(re.fullmatch(r'\d+:[A-Za-z0-9_-]+',self.token) and re.fullmatch(r'-?\d+',self.chat)) and os.getenv('TELEGRAM_RESEARCH','1')=='1'
-        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.auto40=Auto40(self,path);self.bonus_trial=xgb_bonus.Trial(path,now());self.toobit_paper=toobit_paper.Paper(path,now())
+        self.archive_status='공식 과거 CSV 대기';self.init904();self.multi915=Multi915(self);self.init922();self.lab940=Lab940(self);self.research10=Research10(self,path);self.execution11=Execution11(self,path);self.stability111=Stability111(self);self.flow12=Flow12(self);self.live1212=Live1212(self);self.fusion13=Fusion13(self);self.macro131=Macro131(self,path);self.local_repaired1311=0;self.local_repair_at1311=0;self.local_repair_error1311='';self.restore_local1311(now());self.terminal20=Terminal20(self,path);self.auto40=Auto40(self,path);self.bonus_trial=xgb_bonus.Trial(path,now());self.toobit_paper=toobit_paper.Paper(path,now());self.bybit_score=bybit_performance.Paper(path,now())
     def init922(self):
         self.db.execute('CREATE TABLE IF NOT EXISTS meta922(k TEXT PRIMARY KEY,v TEXT)')
         self.confluence_alert_since = now()
@@ -6135,7 +6153,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 <article id="operationsBoard"><h2>통합 성과 · 24시간</h2>
 <small>최근 7일 · 관측 뒤 첫 완전한 1분봉 시가 · 15분간 ±0.30% · 수수료 0</small>
 <div id="opsModes" class="ops-switch" aria-label="성과 종류"><button data-ops-mode="live" aria-pressed="true">실시간</button><button data-ops-mode="history" aria-pressed="false">과거 재생</button></div>
-<div id="opsBoard">자료 수신 대기</div></article>
+<section id="bybitScoreBoard" aria-label="Bybit 성과 선별 자동매매">성과 자료 수신 대기</section><div id="opsBoard">자료 수신 대기</div></article>
 <article><details open><summary>지지·저항 사전 예측 검증</summary><div id="levelAudit424">자료 수신 대기</div></details></article>
 <article><details><summary>Bybit 검증 풋프린트 · 3분</summary><div id="footprint424">자료 수신 대기</div></details></article>
 <article><details><summary>진입가·목표가·손절가 모의 비교</summary><div id="routeAudit424">자료 수신 대기</div></details></article>
@@ -6152,7 +6170,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 <input id="demoRef50" autocomplete="off" maxlength="120">
 <label for="demoQty50">BTC 수량</label><input id="demoQty50" inputmode="decimal" placeholder="0.001">
 <div class="ops-switch"><button type="submit" value="place">데모 지정가 제출</button><button type="submit" value="reconcile">체결 대조</button><button type="submit" value="cancel">미체결 취소</button><button type="submit" value="list">최근 주문</button></div></form>
-<div id="demoResult50" role="status"></div></details></article><article><h2>Toobit 모의 자동매매</h2><div id="toobitPaperStatus">Toobit 확정봉 수신 대기</div><div class="ops-switch"><button type="button" id="toobitPaperToggle" disabled>모의 설정</button></div></article><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></section>
+<div id="demoResult50" role="status"></div></details></article><article><h2>Bybit 성과 선별 모의 자동매매</h2><div id="bybitScoreStatus">운영 상태 수신 대기</div><button id="bybitScoreToggle" type="button" disabled>신규 모의 진입</button></article><article><h2>Toobit 모의 자동매매</h2><div id="toobitPaperStatus">Toobit 확정봉 수신 대기</div><div class="ops-switch"><button type="button" id="toobitPaperToggle" disabled>모의 설정</button></div></article><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">자동 실거래 없음 · 수수료 및 슬리피지 가정 0.095% · 펀딩비 및 청산 미반영</small></section>
 </main><script>
 const $=id=>document.getElementById(id),num=(v,n=2)=>v==null?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n}),pct=v=>v==null?'—':num(v*100,2)+'%',esc=v=>String(v??'—').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])),kv=(a,b)=>'<div class="kv"><span>'+esc(a)+'</span><span>'+esc(b)+'</span></div>',date=v=>new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 let state=null,n=60,offset=0,stateRequest=null,points=new Map(),lastX=null,lastDist=null;
@@ -6692,6 +6710,7 @@ const opsAlert={pending:'전송 대기',sent:'서버 전송 성공',failed:'전�
 function renderOps(){
  if(!opsData)return;
  const d=opsData;
+ renderBybitScoreBoard(d.bybit_auto);
  const audit=d.level_audit||{}, metricLabels={reach:'도달',bounce:'도달 후 반등',breakout:'도달 후 돌파'};
  $('levelAudit424').innerHTML='<small>실제 기록 시점 이후 첫 완전한 3분봉부터 검증합니다.</small>'+
   Object.entries(audit.metrics||{}).map(([key,m])=>kv(metricLabels[key]+' · '+m.n+'건',
@@ -6762,6 +6781,19 @@ function renderOps(){
   kv('공식 REST 복구 · 이번 실행',(state?.gaps922?.rest_recovered??0)+'봉')+
   kv('실측 체결 대조 복구 · 이번 실행',(state?.tape1213?.counts?.price_recovered??0)+'봉');
  renderOpsTrace();
+}
+function renderBybitScoreBoard(p){
+ if(!p)return;
+ const box=$('bybitScoreBoard'),open=box.querySelector('details')?.open;
+ const eligible=p.board.filter(r=>r.eligible).length;
+ const rows=p.board.map(r=>'<tr><th scope="row">'+esc(r.label)+'</th><td>'+esc(r.tf+'분 '+(r.side===1?'LONG':'SHORT'))+
+  '</td><td>'+r.evaluated+'/'+r.signals+'</td><td>'+pct(r.mean)+'</td><td>'+pct(r.recent)+'</td><td>'+
+  esc(r.eligible?'통과':r.reason)+'</td></tr>').join('');
+ box.innerHTML='<h3>Bybit 성과 선별 모의 자동매매</h3>'+kv('통과 조합',eligible+'개')+
+  kv('현재 상태',p.reason)+'<small>최근 7일 실시간 후보 · 겹치는 평가 제외 · 최소 '+p.minimum+
+  '건 · 수수료 차감 전체 및 최근 '+p.recent_count+'건 평균 양수</small>'+
+  '<details'+(open?' open':'')+'><summary>전략·시간봉·방향별 진입 기준</summary>'+
+  (rows?'<div class="scroll"><table><thead><tr><th>전략</th><th>시간봉·방향</th><th>평가/신호</th><th>평균</th><th>최근 평균</th><th>상태</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<small>실시간 후보 수집 대기</small>')+'</details>';
 }
 function renderBonusTrial(d){
  if(!d)return;
@@ -7299,8 +7331,44 @@ $('demoForm50').addEventListener('submit',async event=>{
  finally{for(const b of $('demoForm50').querySelectorAll('button'))b.disabled=false}
 });
 let toobitPaperState=null;
+let bybitScoreState=null;
 const paperStates={waiting:'지정가 대기',open:'모의 체결',TP:'익절',SL:'손절',timeout:'시간 종료',
  cancelled:'미체결 취소',unfilled:'미체결',gap:'자료 공백',ambiguous:'봉 안 순서 미확정'};
+function renderBybitScoreStatus(p){
+ bybitScoreState=p;
+ const a=p.active;
+ $('bybitScoreStatus').innerHTML=kv(p.symbol,p.enabled?'신규 모의 진입 ON':'신규 모의 진입 OFF')+
+  kv('선별 상태',p.reason)+(a?kv('선별 모의 포지션',a.label+' · '+(a.side===1?'LONG':'SHORT'))+
+  kv('진입 / TP / SL',[a.entry,a.tp,a.sl].map(v=>num(v,1)).join(' / ')):'')+
+  (p.orders.length?'<details><summary>모의 거래 이력</summary>'+p.orders.map(r=>kv(r.label+' · '+date(r.at),
+   (r.status==='waiting'?'확정봉 진입 대기':paperStates[r.status]||r.status)+' · '+pct(r.net))).join('')+'</details>':'')+
+  '<small>신규 진입 KST 09–21시 · 지정 시각 뒤 첫 완전한 1분봉 · 15분간 TP/SL ±0.30% · 진입·청산 테이커 '+num(p.rate*100,3)+'%</small>';
+ const b=$('bybitScoreToggle');
+ b.textContent=p.enabled?'모의 신규 진입 끄기':'모의 신규 진입 켜기';
+ b.disabled=false;
+}
+async function refreshBybitScore(){
+ try{
+  const response=await fetch('/api/bybit-score-paper',{cache:'no-store'});
+  if(!response.ok)throw Error();
+  renderBybitScoreStatus(await response.json());
+ }catch(_){$('bybitScoreStatus').textContent='Bybit 모의 상태 조회 지연'}
+}
+$('bybitScoreToggle').onclick=async()=>{
+ if(!bybitScoreState)return;
+ const pwd=window.prompt('관리자 비밀번호');
+ if(pwd===null)return;
+ const button=$('bybitScoreToggle');
+ button.disabled=true;
+ try{
+  const response=await fetch('/api/bybit-score-paper',{method:'POST',
+   headers:{'Content-Type':'application/json','X-SMC50':'paper',Authorization:'Basic '+btoa(unescape(encodeURIComponent('admin:'+pwd)))},
+   body:JSON.stringify({enabled:!bybitScoreState.enabled})});
+  if(!response.ok)throw Error('설정 저장 실패 · HTTP '+response.status);
+  renderBybitScoreStatus(await response.json());
+ }catch(error){$('bybitScoreStatus').textContent=error.message}
+ finally{button.disabled=false}
+};
 function renderToobitPaper(p){
  toobitPaperState=p;
  const a=p.active,q=p.stats||{};
@@ -7342,7 +7410,7 @@ $('toobitPaperToggle').onclick=async()=>{
  }catch(error){$('toobitPaperStatus').textContent=error.message}
  finally{$('toobitPaperToggle').disabled=false}
 };
-setInterval(()=>{if(page916==='menu')refreshToobitPaper()},15000);
+setInterval(()=>{if(page916==='menu'){refreshToobitPaper();refreshBybitScore()}},15000);
 function go916(name){
  if(!$('page-'+name))return;
  page916=name;
@@ -7355,7 +7423,7 @@ function go916(name){
  window.scrollTo(0,0);
  if(state)renderPage916(state);
  if(name==='chart')requestAnimationFrame(draw);
- if(name==='menu'){refreshTerminal50();refreshToobitPaper()}
+ if(name==='menu'){refreshTerminal50();refreshToobitPaper();refreshBybitScore()}
 }
 document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>go916(e.dataset.go));
 document.querySelectorAll('[data-tf]').forEach(e=>e.onclick=()=>{$('tf').value=e.dataset.tf;document.querySelectorAll('[data-tf]').forEach(b=>b.setAttribute('aria-pressed',String(b===e)));$('tf').dispatchEvent(new Event('change'))});
@@ -7610,6 +7678,7 @@ def make_app(e,password='',run=True):
             t=now()
             if ops_cache is None or t-ops_cache[0]>=30000:
                 data=await asyncio.to_thread(operations_snapshot,e.terminal20.path,t)
+                data['bybit_auto']=e.bybit_score.state(t)
                 ops_cache=(t,json.dumps(data,ensure_ascii=False,allow_nan=False))
         return frontend_response(req,ops_cache[1],'application/json')
     async def chart_history112(req):
@@ -7851,6 +7920,20 @@ def make_app(e,password='',run=True):
             e.toobit_paper.configure(data['enabled'],now())
         return web.json_response(e.toobit_paper.state(now()),headers={'Cache-Control':'no-store'})
 
+    async def bybit_score_api(req):
+        if req.method=='POST':
+            auth40(req)
+            if req.headers.get('X-SMC50')!='paper' or req.content_type!='application/json':
+                raise web.HTTPForbidden()
+            try:
+                data=await req.json()
+            except (ValueError,TypeError):
+                raise web.HTTPBadRequest(text='모의 설정 형식 오류')
+            if not isinstance(data,dict) or set(data)!={'enabled'} or type(data['enabled']) is not bool:
+                raise web.HTTPBadRequest(text='모의 자동진입 상태를 확인하세요')
+            e.bybit_score.configure(data['enabled'])
+        return web.json_response(e.bybit_score.state(now()),headers={'Cache-Control':'no-store'})
+
     async def demo47(req):
         auth40(req)
         if req.method=='POST' and (req.headers.get('X-SMC47')!='demo' or req.content_type!='application/json'):
@@ -7920,16 +8003,19 @@ def make_app(e,password='',run=True):
             tasks.append(asyncio.create_task(e.terminal20.ensemble.loop()))
             tasks.append(asyncio.create_task(confluence_alert_loop(e)))
             tasks.append(asyncio.create_task(toobit_paper_loop(e)))
+            tasks.append(asyncio.create_task(bybit_score_loop(e)))
             if demo.enabled:
                 tasks.append(asyncio.create_task(reconcile_demo_positions()))
         yield
         for t in tasks:t.cancel()
-        await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.bonus_trial.db.close();e.toobit_paper.db.close();e.macro131.db.close();e.db.close()
+        await asyncio.gather(*tasks,return_exceptions=True);e.terminal20.reversal_db.close();e.auto40.db.close();e.bonus_trial.db.close();e.toobit_paper.db.close();e.bybit_score.db.close();e.macro131.db.close();e.db.close()
     app.router.add_get('/accuracy-v42', accuracy42)
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
     app.router.add_get('/api/toobit-paper',toobit_paper_api)
     app.router.add_post('/api/toobit-paper',toobit_paper_api)
+    app.router.add_get('/api/bybit-score-paper',bybit_score_api)
+    app.router.add_post('/api/bybit-score-paper',bybit_score_api)
     app.router.add_get('/api/demo47',demo47)
     app.router.add_post('/api/demo47',demo47)
     app.router.add_post('/api/research-alerts',research_alerts)

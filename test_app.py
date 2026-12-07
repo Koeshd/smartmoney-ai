@@ -320,7 +320,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.directory.cleanup)
         self.db_path = Path(self.directory.name) / 'smc900.sqlite3'
         self.engine = app.Engine(self.db_path)
-        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db,self.engine.bonus_trial.db,self.engine.toobit_paper.db,
+        for db in (self.engine.db, self.engine.macro131.db, self.engine.auto40.db,self.engine.bonus_trial.db,self.engine.toobit_paper.db,self.engine.bybit_score.db,
                    self.engine.terminal20.reversal_db):
             self.addCleanup(db.close)
 
@@ -832,7 +832,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         try:
             self.assertEqual(reopened.research_alerts, dict.fromkeys(defaults, True))
         finally:
-            for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,
+            for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,reopened.bybit_score.db,
                        reopened.macro131.db, reopened.db):
                 db.close()
 
