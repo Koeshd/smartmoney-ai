@@ -92,14 +92,14 @@ def _predict(model, point, classifier=False):
     return _sigmoid(score) if classifier else score
 
 
-def _fit(points, labels, orders, classifier):
-    base = fmean(labels)
+def _fit(points, labels, orders, classifier, *, weights=None):
+    base = fmean(labels, weights=weights)
     if classifier:
         probability = min(1 - 1e-6, max(1e-6, base))
         base = math.log(probability / (1 - probability))
     scores = [base] * len(labels)
     stumps = []
-    importance = [0.0] * FEATURES
+    importance = [0.0] * len(orders)
     for _ in range(ROUNDS):
         if classifier:
             predictions = [_sigmoid(score) for score in scores]
@@ -108,6 +108,9 @@ def _fit(points, labels, orders, classifier):
             predictions = scores
             hessian = [1.0] * len(labels)
         gradients = [value - prediction for value, prediction in zip(labels, predictions)]
+        if weights is not None:
+            gradients = [g * w for g, w in zip(gradients, weights)]
+            hessian = [h * w for h, w in zip(hessian, weights)]
         total_g, total_h = sum(gradients), sum(hessian)
         parent_gain = total_g * total_g / (total_h + REGULARIZATION)
         best = None
