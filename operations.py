@@ -1,6 +1,7 @@
 """Comparable zero-fee signal evaluation and read-only operational coverage."""
 
 from collections import Counter, defaultdict
+from math import fsum
 from statistics import fmean
 
 
@@ -11,6 +12,31 @@ WEEK = 7 * 24 * 60 * MINUTE
 def signal_id(kind, stamp, tf, side, strategy=''):
     suffix = '-' + strategy if strategy else ''
     return f'{kind}-{stamp}-{tf}-{side}{suffix}'
+
+
+def anchored_minute_candidates(trades, prior_close, minutes, offset, anchor):
+    """Return all OHLCV candidates consistent with a confirmed parent bar."""
+    if not trades or prior_close is None or any(row is None for i,row in enumerate(minutes) if i!=offset):
+        return set()
+    first_time,last_time=trades[0][0],trades[-1][0]
+    opens={p for ts,p,_ in trades if ts==first_time}
+    closes={p for ts,p,_ in trades if ts==last_time}
+    if len(opens)!=1 or len(closes)!=1:
+        return set()
+    op,close=next(iter(opens)),next(iter(closes))
+    low=min(row[1] for row in trades)
+    high=max(row[1] for row in trades)
+    volume=fsum(row[2] for row in trades)
+    confirmed=set()
+    for opening in {op,prior_close}:
+        candidate=(opening,max(high,opening),min(low,opening),close,volume)
+        parts=list(minutes)
+        parts[offset]=candidate
+        joined=(parts[0][0],max(row[1] for row in parts),min(row[2] for row in parts),
+                parts[-1][3],fsum(row[4] for row in parts))
+        if all(abs(a-b)<=1e-6 for a,b in zip(joined[:4],anchor[:4])) and abs(joined[4]-anchor[4])<=.00001:
+            confirmed.add(candidate)
+    return confirmed
 
 
 def study_candidates(marks, stamp, observed, known):

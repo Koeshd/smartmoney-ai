@@ -5,6 +5,16 @@ import operations
 
 
 class OperationTests(unittest.TestCase):
+    def test_anchored_minute_does_not_guess_open_or_order(self):
+        trades=[(60000,103,1),(70000,104,1)]
+        siblings=[(100,106,99,102,2),None,(104,107,101,105,2)]
+        parent=(100,107,99,105,6)
+        self.assertEqual(len(operations.anchored_minute_candidates(trades,102,siblings,1,parent)),2)
+        self.assertEqual(operations.anchored_minute_candidates(trades,102,siblings,1,
+                         (100,107,99,105,7)),set())
+        self.assertEqual(operations.anchored_minute_candidates([(60000,105,1),*trades],102,
+                         siblings,1,parent),set())
+
     def test_live_studies_record_only_eligible_current_marks_once(self):
         marks = [dict(kind='confluence', result='aligned', side=1, s=0, regime=1),
                  dict(kind='breakout', result='retest', side=-1, s=0, flow_direction=1),

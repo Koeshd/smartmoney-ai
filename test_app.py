@@ -293,6 +293,28 @@ class FakeSession:
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_missing_minute_recovered_only_with_verified_tape_and_parent(self):
+        engine=self.engine
+        base=LATEST
+        for stamp,values in (
+            (base-60000,(100,101,99,100,2)),
+            (base+60000,(102,104,101,103,2)),
+            (base+120000,(103,105,102,104,2)),
+        ):
+            engine.insert(1,stamp,values,'ws')
+        engine.insert(3,base,(101,105,101,104,6),'ws_backup')
+        engine.db.commit()
+        tape=engine.execution11
+        tape.tape_link('main',base-5000,True)
+        for index,price in enumerate((101,102)):
+            stamp=base+index*1000
+            tape.tape_feed(dict(data=[dict(T=stamp,p=price,v=1,i=f'repair-{index}',S='Buy')]),stamp,'main')
+        tape.finalize(base+app.STEP+20000)
+        row=engine.db.execute('SELECT o,h,l,c,v,source FROM candles WHERE tf=1 AND s=?',(base,)).fetchone()
+        self.assertEqual(tuple(row),(101,102,101,102,2,'tape_price'))
+        self.assertEqual(tape.tape_diag['price_recovered'],1)
+        self.assertEqual(engine.db.execute('SELECT status FROM tape1100 WHERE s=?',(base,)).fetchone()[0],'ok')
+
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)

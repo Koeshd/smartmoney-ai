@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, chart_research, external_ensemble, operations, recovery_audit, terminal_trials, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-VERSION='V50.0.1-TERMINAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.0.2-TERMINAL'; SYMBOL='BTCUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -1931,6 +1931,35 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
         return dict(latest_observed=self.last_funding_write or None,
                     sources={source: dict(diag, counts=dict(diag['counts']))
                              for source, diag in self.funding_diag.items()})
+
+    def recover_missing_minute(self,s,t,trades,previous):
+        if previous is None or not trades:
+            return None
+        matches=None
+        for tf in (3,5):
+            base=bucket(s,tf)
+            if base+tf*60000>t-15000:
+                continue
+            confirmed=self.db.execute("""SELECT o,h,l,c,v FROM candles WHERE tf=? AND s=?
+                AND source IN ('ws','ws_price','ws_backup','rest','legacy_flow')""",(tf,base)).fetchone()
+            if confirmed is None:
+                continue
+            siblings={row[0]:tuple(row[1:]) for row in self.db.execute(
+                'SELECT s,o,h,l,c,v FROM candles WHERE tf=1 AND s>=? AND s<?',(base,base+tf*60000))}
+            if len(siblings)!=tf-1:
+                continue
+            minutes=[siblings.get(base+i*60000) for i in range(tf)]
+            candidates=operations.anchored_minute_candidates(trades,previous,minutes,
+                                                             (s-base)//60000,tuple(confirmed))
+            matches=candidates if matches is None else matches & candidates
+        if matches is None or len(matches)!=1:
+            return None
+        values=next(iter(matches))
+        if self.e.price922(1,s,values,'tape_price'):
+            self.tape_diag['price_recovered']+=1
+            self.e.recovered922+=1
+        return self.db.execute('SELECT * FROM candles WHERE tf=1 AND s=?',(s,)).fetchone()
+
     def finalize(self,t):
         if not self.storage_ok:return
         self.tape_done={s for s in self.tape_done if s>=t-360000}
@@ -1945,11 +1974,17 @@ CREATE TABLE IF NOT EXISTS meta1100(k TEXT PRIMARY KEY,v TEXT);''')
             r=self.db.execute('SELECT * FROM candles WHERE tf=1 AND s=?',(s,)).fetchone()
             rows=sorted(b['rows'],key=lambda x:x[0]);v=math.fsum(x[2] for x in rows)
             first={x[1] for x in rows if x[0]==rows[0][0]} if rows else set();last={x[1] for x in rows if x[0]==rows[-1][0]} if rows else set();lo=min((x[1] for x in rows),default=None);hi=max((x[1] for x in rows),default=None);prev=previous1210(self.db,s)
-            grade=minute_check1210(r,v,lo,hi,first,last,prev,self.tape_full(s,t),b['overflow'])
+            complete=self.tape_full(s,t)
+            if r is None and complete and not b['overflow'] and not b['conflict']:
+                r=self.recover_missing_minute(s,t,rows,prev)
+            grade=minute_check1210(r,v,lo,hi,first,last,prev,complete,b['overflow'])
             if b['conflict']:grade='trade_id_conflict'
             ok=grade in ('strict','anchored_open')
             # Retain the received tape until the evaluator's gap deadline gives way.
-            if not ok and t<s+TAPE_GAP_GRACE:b['retry']=True;continue
+            retry_until=s+TAPE_GAP_GRACE
+            if r is None and complete and rows:
+                retry_until=max(retry_until,bucket(s,5)+5*60000+20000)
+            if not ok and t<retry_until:b['retry']=True;continue
             self.buff.pop(s,None);self.tape_done.add(s)
             record1210(self.db,'tape',s,grade,r,v,lo,hi,first,last,prev)
             status='ok' if grade=='strict' else grade
@@ -5053,8 +5088,8 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
             for x in d:
                 s=int(x['start']); vals=tuple(float(x[k]) for k in ('open','high','low','close','volume'))
                 if s% (tf*60000) or not valid(*vals):continue
-                if not x.get('confirm'):
-                    if tf==3:self.live['forming']=[s,*vals]
+                if x.get('confirm') is not True:
+                    if tf==3 and x.get('confirm') is False:self.live['forming']=[s,*vals]
                     continue
                 if s+tf*60000>t+5000:continue
                 if tf==3:
@@ -5064,7 +5099,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         if not valid(*vals):return False
         flow=flow or {};ok=int(bool(flow))
         row=(tf,s,*vals,flow.get('buy'),flow.get('sell'),flow.get('lb'),flow.get('ls'),ok,imb,oi,funding,source)
-        return bool(self.db.execute('INSERT INTO candles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tf,s) DO UPDATE SET o=excluded.o,h=excluded.h,l=excluded.l,c=excluded.c,v=excluded.v,buy=excluded.buy,sell=excluded.sell,lb=excluded.lb,ls=excluded.ls,flow_ok=excluded.flow_ok,imb=excluded.imb,oi=excluded.oi,funding=excluded.funding,source=excluded.source WHERE candles.source IN (\'rest\',\'aggregate\',\'ws_price\',\'ws_backup\',\'archive_price\',\'history_repair\') AND excluded.source=\'ws\'',row).rowcount)
+        return bool(self.db.execute('INSERT INTO candles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tf,s) DO UPDATE SET o=excluded.o,h=excluded.h,l=excluded.l,c=excluded.c,v=excluded.v,buy=excluded.buy,sell=excluded.sell,lb=excluded.lb,ls=excluded.ls,flow_ok=excluded.flow_ok,imb=excluded.imb,oi=excluded.oi,funding=excluded.funding,source=excluded.source WHERE candles.source IN (\'rest\',\'aggregate\',\'ws_price\',\'ws_backup\',\'archive_price\',\'history_repair\',\'tape_price\') AND excluded.source=\'ws\'',row).rowcount)
     def flush(self,t):
         for s,vals in sorted(list(self.pending.items())):
             if t<s+STEP+15000:continue
@@ -6570,7 +6605,8 @@ function renderOps(){
   (Object.keys(r.causes||{}).length?kv('관측 원인 · 중복 집계',Object.entries(r.causes).map(([k,n])=>(causeLabels[k]||(k.startsWith('ohlc_')?'OHLC 불일치':k))+' '+n+'봉').join(' · ')):'')).join('')+
   kv('수집 상태',state?.rest_error||'가격은 거래소 확정봉, 체결·OI는 확인된 실측 자료로 복구')+
   Object.entries(state?.gaps922?.rest_hosts||{}).map(([host,status])=>kv(host,status)).join('')+
-  kv('공식 REST 복구 · 이번 실행',(state?.gaps922?.rest_recovered??0)+'봉');
+  kv('공식 REST 복구 · 이번 실행',(state?.gaps922?.rest_recovered??0)+'봉')+
+  kv('실측 체결 대조 복구 · 이번 실행',(state?.tape1213?.counts?.price_recovered??0)+'봉');
  renderOpsTrace();
 }
 function renderOpsTrace(){
