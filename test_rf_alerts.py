@@ -42,8 +42,22 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
         payload=app.telegram_payload('fixture',app.RESEARCH_ALERT_PREFIX[kind]+message)
         self.assertTrue(payload['text'].startswith('<b>🟢 LONG (롱) · BTCUSDT · 3분</b>\n⚡ 랜덤 포레스트 · 모의 연구'))
         self.assertEqual(payload['parse_mode'],'HTML')
+        self.assertIn('목표가  <code>104.00</code> · +200.00%',payload['text'])
+        self.assertIn('손절가  <code>96.00</code> · -200.00%',payload['text'])
+        self.assertIn('50배 예상 ROE · 수수료·펀딩 제외',payload['text'])
         self.assertEqual([button['copy_text']['text'] for button in payload['reply_markup']['inline_keyboard'][0]],
                          ['100.00','104.00','96.00'])
+
+    def test_telegram_short_shows_signed_roe_on_each_target(self):
+        message=(app.RESEARCH_ALERT_PREFIX['xgb']+'▼ 고점 반전(숏)\n📍 진입가 2,000.00\n'
+                 '🛑 손절가 2,010.00\n1차 목표가 1,990.00\n2차 목표가 1,980.00\n'
+                 '3차 목표\n🎯 목표가 1,970.00')
+        payload=app.telegram_payload('fixture',message)
+        for line in ('손절가  <code>2010.00</code> · -25.00%', '1차 목표가 1,990.00 · +25.00%',
+                     '2차 목표가 1,980.00 · +50.00%', '목표가  <code>1970.00</code> · +75.00%'):
+            self.assertIn(line,payload['text'])
+        self.assertEqual([b['copy_text']['text'] for b in payload['reply_markup']['inline_keyboard'][0]],
+                         ['2000.00','1970.00','2010.00'])
 
     async def test_disabling_during_computation_drops_signal(self):
         step = 3 * rf_alerts.MINUTE

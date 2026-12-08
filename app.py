@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.19-INDICATOR-PANEL'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.20-TELEGRAM-ROE'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6002,22 +6002,45 @@ TELEGRAM_COPY_TEST = ('🧪 테스트 알림 | 🟢 LONG\n'
                       '테스트용 가상 가격 · 실제 매매 신호 아님')
 # V10.0.1: Telegram copy buttons, without changing persisted outbox messages.
 # Recognize the old V10 verified format as well as standard alert_prices lines.
-_COPY_PRICE = re.compile(r'^(?P<icon>📍|🎯|🛑)[ \t]+(?:(?P<label>지정가|기준가|진입가|체결가|목표가|손절가|TP|SL)[ \t]+)?(?P<price>(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)$')
+_ALERT_PRICE = r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?'
+_COPY_PRICE = re.compile(rf'^(?P<icon>📍|🎯|🛑)[ \t]+(?:(?P<label>지정가|기준가|진입가|체결가|목표가|손절가|TP|SL)[ \t]+)?(?P<price>{_ALERT_PRICE})$')
+_TIER_TARGET = re.compile(rf'[123]차 목표가[ \t]+(?P<price>{_ALERT_PRICE})')
+_TELEGRAM_ROE_LEVERAGE=50
+
 def telegram_payload(chat,msg):
     payload={'chat_id':chat,'text':msg};lines=[];buttons={}
     source=msg.split('\n')
+    directions=re.findall(r'\b(?:LONG|SHORT)\b|(?<=\()[롱숏](?=\))',source[0])
+    sides={1 if word in ('LONG','롱') else -1 for word in directions}
+    side=next(iter(sides)) if len(sides)==1 else 0
     rf_prefix=RESEARCH_ALERT_PREFIX['rf']
     rf_heading=source[0].removeprefix(rf_prefix)
     if source[0].startswith(rf_prefix) and rf_heading.startswith(('🟢 LONG (롱) · ','🔴 SHORT (숏) · ')):
         lines.extend((f'<b>{html.escape(rf_heading)}</b>','⚡ 랜덤 포레스트 · 모의 연구',''))
         source=source[1:]
-    for line in source:
-        m=_COPY_PRICE.fullmatch(line)
+    matches=[_COPY_PRICE.fullmatch(line) for line in source]
+    entry_labels=('지정가','기준가','진입가','체결가')
+    entry=next((float(m['price'].replace(',','')) for m in matches
+                if m and m['icon']=='📍' and (m['label'] is None or m['label'] in entry_labels)),0)
+    has_roe=False
+
+    def roe_suffix(price):
+        nonlocal has_roe
+        price=float(price.replace(',',''))
+        if side and entry>0 and price>0:
+            roe=side*(price-entry)/entry*_TELEGRAM_ROE_LEVERAGE*100
+            if math.isfinite(roe):
+                has_roe=True
+                return f' · {roe:+.2f}%'
+        return ''
+
+    for line,m in zip(source,matches):
         if not m:
-            lines.append(html.escape(line));continue
+            target=_TIER_TARGET.fullmatch(line)
+            lines.append(html.escape(line)+(roe_suffix(target['price']) if target else ''));continue
         icon,label,price=m.group('icon','label','price')
         field={'📍':'entry','🎯':'tp','🛑':'sl'}[icon]
-        allowed={'entry':('지정가','기준가','진입가','체결가'),'tp':('TP','목표가'),'sl':('SL','손절가')}[field]
+        allowed={'entry':entry_labels,'tp':('TP','목표가'),'sl':('SL','손절가')}[field]
         if label is not None and label not in allowed:
             lines.append(html.escape(line));continue
         label=label or {'entry':'지정가','tp':'TP','sl':'SL'}[field]
@@ -6025,9 +6048,12 @@ def telegram_payload(chat,msg):
         plain=price.replace(',','')
         if len(plain)>256 or field in buttons:
             lines.append(html.escape(line));continue
-        lines.append(f'{icon} {label}  <code>{plain}</code>')
+        suffix=roe_suffix(plain) if field!='entry' else ''
+        lines.append(f'{icon} {label}  <code>{plain}</code>{suffix}')
         buttons[field]={'text':label+' 복사','copy_text':{'text':plain}}
     if buttons:
+        if has_roe:
+            lines.append(f'\n{_TELEGRAM_ROE_LEVERAGE}배 예상 ROE · 수수료·펀딩 제외')
         payload.update(text='\n'.join(lines),parse_mode='HTML',reply_markup={'inline_keyboard':[[buttons[k] for k in ('entry','tp','sl') if k in buttons]]})
     return payload
 
