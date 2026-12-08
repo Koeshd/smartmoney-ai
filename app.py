@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.20-TELEGRAM-ROE'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.21-RF-BTC-1M'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6354,7 +6354,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 </header>
 <main>
 <section id="page-chart" class="page" aria-label="__MARKET_SYMBOL__ 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" data-go="signals"><span>__MARKET_VERDICT__</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><small id="chartJumpStatus50" hidden role="status"></small><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">__MARKET_ICON__</span><span class="asset-name"><b>__MARKET_SYMBOL__</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><article id="chart"><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>__MARKET_SYMBOL__.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="trendCloudStatus" hidden aria-live="polite"><strong>AI 수급 구름</strong><span>확정봉 수신 대기</span></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
-<section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary>랜덤 포레스트 설정</summary><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
+<section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary id="rfSettingsTitle">랜덤 포레스트 설정</summary><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
 <section id="xgbPanel" hidden aria-label="XGBoost 반전 연구">
 <div id="xgbSummary"></div>
 <details id="xgbSettings"><summary>XGBoost 설정</summary>
@@ -6670,16 +6670,33 @@ const rfFields=[
 ];
 const rfDisplayFields=new Set(['mobile','showSignals','showTPSL','showHistLines','showBacktest','panelPosition','notify']);
 const rfPositions={'오른쪽 위':'top-right','왼쪽 위':'top-left','오른쪽 아래':'bottom-right','왼쪽 아래':'bottom-left'};
-let rfSaved={},rfWorker=null,rfResult=null,rfKey='',rfTf=null,rfLastCandle=null,rfFailure=false,rfNoticeText='',rfContent='';
-try{rfSaved=JSON.parse(localStorage.getItem('smc.indicators.forest')||'{}')||{}}catch(_){}
+const rfStorageKey='smc.indicators.forest', rfBtcMinuteKey=rfStorageKey+'.btc.1m';
+let rfWorker=null,rfResult=null,rfKey='',rfTf=null,rfLastCandle=null,rfFailure=false,rfNoticeText='',rfContent='';
+function rfReadSettings(key){
+ try{
+  const saved=JSON.parse(localStorage.getItem(key));
+  if(saved&&typeof saved==='object'&&!Array.isArray(saved))return saved;
+ }catch(_){}
+ return {};
+}
+const rfSaved=rfReadSettings(rfStorageKey), rfBtcMinuteSaved=rfReadSettings(rfBtcMinuteKey);
+const rfIsBtcMinute=tf=>marketCoin==='BTC'&&tf===1;
 function rfValue(field,value){
  const [,,initial,low,high]=field;
  if(typeof initial==='boolean')return typeof value==='boolean'?value:initial;
  if(Array.isArray(low))return low.includes(value)?value:initial;
  return typeof value==='number'&&Number.isFinite(value)?Math.max(low,Math.min(high,value)):initial;
 }
-let rfConfig=Object.fromEntries(rfFields.map(field=>[field[0],rfValue(field,rfSaved[field[0]])]));
+function rfConfigFor(tf){
+ const saved=rfIsBtcMinute(tf)?rfBtcMinuteSaved:rfSaved;
+ return Object.fromEntries(rfFields.map(field=>{
+  const id=field[0];
+  return [id,rfValue(field,(rfDisplayFields.has(id)?rfSaved:saved)[id])];
+ }));
+}
+let rfConfig=rfConfigFor(Number($('tf').value));
 function rfBuildSettings(){
+ $('rfSettingsTitle').textContent=rfIsBtcMinute(Number($('tf').value))?'랜덤 포레스트 설정 · BTC 1분봉':'랜덤 포레스트 설정';
  $('rfFields').innerHTML=rfFields.map(([id,title,initial,low,high,spacing])=>{
   const attrs=' data-rf-field="'+id+'"';
   if(typeof initial==='boolean')return '<label><input type="checkbox"'+attrs+(rfConfig[id]?' checked':'')+'> '+title+'</label>';
@@ -6687,7 +6704,18 @@ function rfBuildSettings(){
   return '<label>'+title+'<input type="number"'+attrs+' min="'+low+'" max="'+high+'" step="'+spacing+'" value="'+rfConfig[id]+'"></label>';
  }).join('');
 }
-function rfSave(){try{localStorage.setItem('smc.indicators.forest',JSON.stringify(rfConfig))}catch(_){}draw()}
+function rfSave(){
+ const oneMinute=rfIsBtcMinute(Number($('tf').value));
+ for(const [id,value] of Object.entries(rfConfig)){
+  const saved=oneMinute&&!rfDisplayFields.has(id)?rfBtcMinuteSaved:rfSaved;
+  saved[id]=value;
+ }
+ try{
+  localStorage.setItem(rfStorageKey,JSON.stringify(rfSaved));
+  if(oneMinute)localStorage.setItem(rfBtcMinuteKey,JSON.stringify(rfBtcMinuteSaved));
+ }catch(_){}
+ draw();
+}
 rfBuildSettings();
 $('rfFields').onchange=event=>{
  const input=event.target,field=rfFields.find(row=>row[0]===input.dataset.rfField);
@@ -6735,7 +6763,10 @@ function rfRender(){
 }
 function rfRequest(){
  const tf=Number($('tf').value);
- if(tf!==rfTf){rfTf=tf;rfKey='';rfResult=null;rfLastCandle=null;rfNoticeText=''}
+ if(tf!==rfTf){
+  rfTf=tf;rfKey='';rfResult=null;rfLastCandle=null;rfNoticeText='';
+  rfConfig=rfConfigFor(tf);rfBuildSettings();
+ }
  rfRender();
  if(!$('rfStudy').checked||state?.tf!==tf||!state.candles?.length||rfFailure)return;
  const rows=new Map();
@@ -7724,7 +7755,7 @@ async function refresh(){
   if(stateRequest===request)stateRequest=null;
  }
 }
-$('tf').onchange=()=>{offset=0;showCandleSignals(null,[]);refresh()};$('whales').onchange=$('history').onchange=$('structure').onchange=$('signals').onchange=draw;$('minus').onclick=()=>{if(tvZoom112(1.25))return;n=Math.min(350,n+15);draw()};$('plus').onclick=()=>{if(tvZoom112(.8))return;n=Math.max(15,n-15);draw()};$('latest').onclick=()=>{if(tvLatest112())return;offset=0;draw()};$('full').onclick=()=>tvFull403(!$('chart').classList.contains('full'));let cv=$('cv');cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);points.set(e.pointerId,[e.clientX,e.clientY]);lastX=e.clientX;if(points.size===2){let v=[...points.values()];lastDist=Math.hypot(v[0][0]-v[1][0],v[0][1]-v[1][1])}};cv.onpointermove=e=>{if(!points.has(e.pointerId))return;points.set(e.pointerId,[e.clientX,e.clientY]);if(points.size===2){let v=[...points.values()],dist=Math.hypot(v[0][0]-v[1][0],v[0][1]-v[1][1]);if(lastDist>10&&dist>10){n=Math.max(15,Math.min(350,Math.round(n*lastDist/dist)));draw()}lastDist=dist}else if(lastX!=null){let dx=e.clientX-lastX,step=Math.trunc(dx/Math.max(2,(cv.clientWidth-78)/n));if(step){offset=Math.max(0,offset+step);lastX=e.clientX;draw()}}};cv.onpointerup=cv.onpointercancel=e=>{points.delete(e.pointerId);lastX=points.size===1?[...points.values()][0][0]:null;lastDist=null};cv.onwheel=e=>{e.preventDefault();n=Math.max(15,Math.min(350,n+(e.deltaY>0?10:-10)));draw()};window.addEventListener('resize',draw);
+$('tf').onchange=()=>{offset=0;showCandleSignals(null,[]);rfRequest();refresh()};$('whales').onchange=$('history').onchange=$('structure').onchange=$('signals').onchange=draw;$('minus').onclick=()=>{if(tvZoom112(1.25))return;n=Math.min(350,n+15);draw()};$('plus').onclick=()=>{if(tvZoom112(.8))return;n=Math.max(15,n-15);draw()};$('latest').onclick=()=>{if(tvLatest112())return;offset=0;draw()};$('full').onclick=()=>tvFull403(!$('chart').classList.contains('full'));let cv=$('cv');cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);points.set(e.pointerId,[e.clientX,e.clientY]);lastX=e.clientX;if(points.size===2){let v=[...points.values()];lastDist=Math.hypot(v[0][0]-v[1][0],v[0][1]-v[1][1])}};cv.onpointermove=e=>{if(!points.has(e.pointerId))return;points.set(e.pointerId,[e.clientX,e.clientY]);if(points.size===2){let v=[...points.values()],dist=Math.hypot(v[0][0]-v[1][0],v[0][1]-v[1][1]);if(lastDist>10&&dist>10){n=Math.max(15,Math.min(350,Math.round(n*lastDist/dist)));draw()}lastDist=dist}else if(lastX!=null){let dx=e.clientX-lastX,step=Math.trunc(dx/Math.max(2,(cv.clientWidth-78)/n));if(step){offset=Math.max(0,offset+step);lastX=e.clientX;draw()}}};cv.onpointerup=cv.onpointercancel=e=>{points.delete(e.pointerId);lastX=points.size===1?[...points.values()][0][0]:null;lastDist=null};cv.onwheel=e=>{e.preventDefault();n=Math.max(15,Math.min(350,n+(e.deltaY>0?10:-10)));draw()};window.addEventListener('resize',draw);
 
 let page916='chart',filter916='all';
 const modeNames={safe:'보수적',normal:'균형',active:'공격적',scalp:'초단타'},statusNames={waiting:'체결 대기',open:'진행 중',TP:'익절',SL:'손절',unfilled:'미체결',timeout:'시간 종료',early:'조기 종료',invalid_entry:'진입 제외',gap:'데이터 누락',bootstrap_end:'연구 종료'},statusText=v=>statusNames[v]||v||'—',clock=v=>new Date(v).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false});
