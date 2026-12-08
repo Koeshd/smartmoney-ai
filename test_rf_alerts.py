@@ -113,7 +113,7 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
         engine = SimpleNamespace(telegram=True, research_alerts={'rf':True}, connected=True, ack=True,
                                  last=now, db=db, queue_research=Mock(), contiguous=lambda tf,cut,n: rows if tf==3 else [])
 
-        def calculate(frames):
+        def calculate(frames, anchors):
             engine.research_alerts['rf'] = False
             alert.notify_since = now
             return {'3': dict(s=close-step,side=-1,entry=100,tp=99,sl=102,probability=.71)}
@@ -122,6 +122,37 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
             await alert.tick(engine,lambda:now,lambda s,tf:'')
         engine.queue_research.assert_not_called()
         self.assertEqual(db.execute("SELECT count(*) FROM meta922 WHERE k LIKE 'ops_rf:%'").fetchone()[0],1)
+
+    async def test_auto_anchor_waits_for_evidence_switches_and_notifies_once(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE meta922(k TEXT PRIMARY KEY,v TEXT)')
+        review_at=800*rf_alerts.MINUTE
+        rows=[dict(s=s,o=100,h=101,l=99,c=100,v=2)
+              for s in range(review_at-750*60000,review_at-60000,60000)]
+        e=SimpleNamespace(db=db,telegram=True,research_alerts={'rf':True},
+                          rows=lambda tf,cut,n:rows if tf==1 else [],queue_research=Mock(return_value=1))
+        alert=rf_alerts.Alerts(0)
+        alert.set_auto_anchor(e,True,1)
+        base=[dict(n=20,wins=10,pnl=1),dict(n=20,wins=11,pnl=1)]
+        mfi=[dict(n=20,wins=12,pnl=2),dict(n=20,wins=13,pnl=2)]
+        unstable=[dict(n=20,wins=19,pnl=2),dict(n=20,wins=10,pnl=2)]
+        scarce=[dict(n=3,wins=3,pnl=2),dict(n=3,wins=3,pnl=2)]
+        with patch.object(rf_alerts,'compare_anchors',return_value={'1':{'RSI':base,'MFI':mfi,
+                          '스토캐스틱':unstable,'표준점수':scarce}}):
+            await alert.review_anchors(e,lambda:review_at)
+            await alert.review_anchors(e,lambda:review_at+1000)
+        self.assertEqual(alert.anchor_for(1,review_at),'RSI')
+        self.assertEqual(alert.anchor_for(1,review_at+60000),'MFI')
+        e.queue_research.assert_called_once()
+        self.assertIn('RSI → MFI',e.queue_research.call_args.args[1])
+        restored=rf_alerts.Alerts(review_at)
+        restored.load_anchors(db)
+        self.assertTrue(restored.auto_anchor)
+        self.assertEqual(restored.anchor_for(1),'MFI')
+        restored.set_auto_anchor(e,False,review_at+1000)
+        self.assertIn('MFI → RSI',e.queue_research.call_args.args[1])
+        self.assertEqual(restored.anchor_for(1),'RSI')
 
     def test_old_alerts_use_verified_observation_times(self):
         db=sqlite3.connect(':memory:')

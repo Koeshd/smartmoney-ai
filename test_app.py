@@ -875,7 +875,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             denied = await client.post(settings, json={'xgb': True})
             self.assertEqual(denied.status, 401)
             for body in ({}, [], {'unknown': True}, {'multi': 1}, {'reversal': True, 'multi': 'off'}, {'xgb': 1},
-                         {'rf_frames': [2]}, {'rf_frames': [True]}, {'rf_frames': [1,1]}, {'rf_frames': '1'}):
+                         {'rf_frames': [2]}, {'rf_frames': [True]}, {'rf_frames': [1,1]}, {'rf_frames': '1'},
+                         {'rf_auto_anchor': 'on'}):
                 with self.subTest(body=body):
                     invalid = await client.post(settings, headers=headers, json=body)
                     self.assertEqual(invalid.status, 400)
@@ -913,11 +914,15 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             disabled_rf = await client.post(settings, headers=headers, json={'rf': False})
             self.assertFalse((await disabled_rf.json())['rf'])
             self.assertEqual(e.db.execute('SELECT status FROM outbox ORDER BY id DESC LIMIT 1').fetchone()[0], 'expired')
+            auto = await client.post(settings, headers=headers, json={'rf_auto_anchor': True})
+            self.assertEqual(auto.status,200)
+            self.assertTrue((await auto.json())['rf_auto_anchor'])
 
         reopened = app.Engine(self.db_path)
         try:
             self.assertEqual(reopened.research_alerts, dict(dict.fromkeys(defaults, True), rf=False))
             self.assertEqual(reopened.rf_alerts.notify_frames,(1,5))
+            self.assertTrue(reopened.rf_alerts.auto_anchor)
         finally:
             for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,reopened.bybit_score.db,reopened.bybit_live.db,
                        reopened.macro131.db, reopened.db):

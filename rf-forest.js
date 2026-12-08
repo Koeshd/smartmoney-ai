@@ -219,15 +219,43 @@
     return { ...live, bars: bars.length, trades: trades.concat(live.trades), stats };
   }
 
+  function compareAnchors(bars, config, step, anchors, warmup) {
+    if (bars.length < warmup * 2) return {};
+    const midpoint = bars[Math.floor(bars.length / 2)].s, segments = [];
+    for (let start = 0; start < bars.length;) {
+      let stop = start + 1;
+      while (stop < bars.length && bars[stop].s - bars[stop - 1].s === step) stop++;
+      if (stop - start > warmup) segments.push(bars.slice(start, stop));
+      start = stop;
+    }
+    return Object.fromEntries(anchors.map(anchor => {
+      const blocks = [{ ...EMPTY }, { ...EMPTY }];
+      for (const segment of segments) {
+        for (const trade of replay(segment, { ...config, anchor }).trades) {
+          if (trade.entryBar < warmup || !Number.isFinite(trade.pnl)) continue;
+          // Neither period receives a label from a trade that crossed the boundary.
+          if (trade.s < midpoint && trade.end >= midpoint) continue;
+          recordResult(blocks[Number(trade.s >= midpoint)], trade.pnl);
+        }
+      }
+      return [anchor, blocks.map(({ total, wins, pnl }) => ({ n: total, wins, pnl }))];
+    }));
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { replay, resolveTrade, estimate, chartReplay };
+    module.exports = { replay, resolveTrade, estimate, chartReplay, compareAnchors };
     if (require.main === module && process.argv[2] === '--survey') {
-      const { config, frames } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+      const { config, frames, anchors = {} } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
       const signals = Object.fromEntries(Object.entries(frames).map(([tf, bars]) => {
-        const result = chartReplay(bars, config, Number(tf) * 60000, bars[0]?.s);
+        const result = chartReplay(bars, { ...config, anchor: anchors[tf] || config.anchor }, Number(tf) * 60000, bars[0]?.s);
         return [tf, result.latest?.emitted ? result.trades.at(-1) : null];
       }));
       process.stdout.write(JSON.stringify(signals));
+    }
+    if (require.main === module && process.argv[2] === '--anchors') {
+      const { config, frames, anchors, warmup } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+      process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(frames).map(([tf, bars]) =>
+        [tf, compareAnchors(bars, config, Number(tf) * 60000, anchors, warmup)]))));
     }
   } else self.onmessage = ({ data }) => {
     try {

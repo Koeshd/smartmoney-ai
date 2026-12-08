@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.24-RF-ALERT-TIMEFRAMES'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.25-RF-AUTO-ANCHOR'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -4925,6 +4925,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.external_alert_since = self.confluence_alert_since
         self.confluence_alert_checked = None
         self.rf_alerts=rf_alerts.Alerts(now(),self.symbol)
+        self.rf_alerts.load_anchors(self.db)
         saved_frames=self.db.execute("SELECT v FROM meta922 WHERE k='research_alert_rf_frames'").fetchone()
         if saved_frames:
             try:self.rf_alerts.notify_frames=rf_alerts.parse_notification_frames(json.loads(saved_frames[0]))
@@ -5487,7 +5488,7 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
         cutoff=bucket(t-16000,tf)
         trend=trend_cloud_state(self.db,tf,[r for r in chart_rows if r['s']<cutoff],first,
                                 expected=cutoff-tf*60000,decision=decisions.get(str(tf)))
-        return dict(trend_cloud=trend,external_consensus=self.terminal20.ensemble.snapshot(tf,first,t,rows[-1]['s']+STEP if rows else t),chart_studies=chart_studies(self.db,tf,chart_rows,first,t-16000),xgb_burst=self.terminal20.burst.state(tf,first,t),xgb_reversal=self.terminal20.xgb.state(tf,first,t,live=True),research_alerts=dict(self.research_alerts),rf_alert_status=dict(frames=self.rf_alerts.notify_frames,checked=dict(self.rf_alerts.checked),checked_after_ms=dict(self.rf_alerts.checked_after_ms),error=self.rf_alerts.error),reversal_ai=self.terminal20.reversal_marks(tf,first,t),reversal_ai_status=self.terminal20.reversal_status(tf),version=VERSION,symbol=self.symbol,direction42=decisions,final_signals42=signals,flow_trace42=flow_trace42(self.db,t),signal_trace42=dict(candidates=self.db.execute('SELECT count(*) FROM signal1100 WHERE created>=?',(t-86400000,)).fetchone()[0],checked=self.db.execute("SELECT count(*) FROM trade1100 WHERE policy='reference' AND available>=? AND net IS NOT NULL AND entry IS NOT NULL",(t-86400000,)).fetchone()[0],sent=self.db.execute("SELECT count(*) FROM outbox WHERE status='sent' AND at>=? AND msg LIKE 'V13 통합 AI | 검증 후보 | %'",(t-86400000,)).fetchone()[0]),quick_direction42=quick_direction42(current_flow,self.connected and self.ack and 0<=t-self.last<30000),horizon_research42=self.terminal20.horizon_research42(t,current_flow),market_flow42=current_flow,terminal20=self.terminal20.state(t,tf,sr),sr132=sr,instant1312=self.instant_context1312(t),macro131=self.macro131.state(t),fusion1300=fusion,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),smc_ml=self.smc_ml.state(t),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=connected,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=forming,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
+        return dict(trend_cloud=trend,external_consensus=self.terminal20.ensemble.snapshot(tf,first,t,rows[-1]['s']+STEP if rows else t),chart_studies=chart_studies(self.db,tf,chart_rows,first,t-16000),xgb_burst=self.terminal20.burst.state(tf,first,t),xgb_reversal=self.terminal20.xgb.state(tf,first,t,live=True),research_alerts=dict(self.research_alerts),rf_alert_status=dict(frames=self.rf_alerts.notify_frames,auto_anchor=self.rf_alerts.auto_anchor,anchors=self.rf_alerts.anchor_state,anchor_review=self.rf_alerts.anchor_review,checked=dict(self.rf_alerts.checked),checked_after_ms=dict(self.rf_alerts.checked_after_ms),error=self.rf_alerts.error),reversal_ai=self.terminal20.reversal_marks(tf,first,t),reversal_ai_status=self.terminal20.reversal_status(tf),version=VERSION,symbol=self.symbol,direction42=decisions,final_signals42=signals,flow_trace42=flow_trace42(self.db,t),signal_trace42=dict(candidates=self.db.execute('SELECT count(*) FROM signal1100 WHERE created>=?',(t-86400000,)).fetchone()[0],checked=self.db.execute("SELECT count(*) FROM trade1100 WHERE policy='reference' AND available>=? AND net IS NOT NULL AND entry IS NOT NULL",(t-86400000,)).fetchone()[0],sent=self.db.execute("SELECT count(*) FROM outbox WHERE status='sent' AND at>=? AND msg LIKE 'V13 통합 AI | 검증 후보 | %'",(t-86400000,)).fetchone()[0]),quick_direction42=quick_direction42(current_flow,self.connected and self.ack and 0<=t-self.last<30000),horizon_research42=self.terminal20.horizon_research42(t,current_flow),market_flow42=current_flow,terminal20=self.terminal20.state(t,tf,sr),sr132=sr,instant1312=self.instant_context1312(t),macro131=self.macro131.state(t),fusion1300=fusion,performance1220=performance1220(self,t),tape1213=self.execution11.tape_state1213(),signals1211=self.signals1211(),live1212=dict(error=self.live1212.error,counts=dict(self.db.execute("SELECT vstatus,count(*) FROM live1212 GROUP BY vstatus")),verified_n=self.db.execute("SELECT count(*) FROM live1212 WHERE vnet IS NOT NULL").fetchone()[0]),flow1200=self.flow12.state(t),stability111=self.stability111.state(t),v1100=self.execution11.state(t),v1000=self.research10.state(t),lab940=self.lab940.state(t),diagnostics931=diagnostics931(self,t),gaps922=self.gap_state922(t),market916=dict(funding=self.ticker['fundingRate'][0] if self.connected and 'fundingRate' in self.ticker and 0<=t-self.ticker['fundingRate'][1]<300000 else None),market930=self.multi915.market930.state(t),multi915=self.multi915.state(),smc_ml=self.smc_ml.state(t),competition920=self.multi915.competition.state(t),research904=self.state904(t),research903=self.research_state(t),tf=tf,overlays=overlays,chart_signals=chart_signals,connected=connected,price=price,error=self.error,rest_error=self.rest_error,imported_prices=self.imported_prices,import_error=self.import_error,reason=self.reason,detail=self.detail,metrics=self.metrics(),train=n,active=active,history=[dict(x) for x in r],candles=rows,forming=forming,frames={str(f):dict(n=len(self.contiguous(f,t-16000,350)),structure=structure(self.contiguous(f,t-16000,120))) for f in TFS},flow_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND flow_ok=1').fetchone()[0],book_count=self.db.execute('SELECT count(*) FROM candles WHERE tf=3 AND imb IS NOT NULL').fetchone()[0],blocks=[list(x) for x in self.db.execute('SELECT reason,n FROM diagnostic ORDER BY n DESC LIMIT 15')],telegram=self.telegram,notifications=dict(self.db.execute('SELECT status,count(*) FROM outbox GROUP BY status')),storage=bool(os.path.ismount(Path(os.environ.get('DATA_DIR','/data')))))
 
 def archive_read904(day, targets, opener=urllib.request.urlopen):
     # Official completed UTC daily trade export, not a substitute exchange or fabricated flow.
@@ -6380,7 +6381,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 </header>
 <main>
 <section id="page-chart" class="page" aria-label="__MARKET_SYMBOL__ 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" data-go="signals"><span>__MARKET_VERDICT__</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><small id="chartJumpStatus50" hidden role="status"></small><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">__MARKET_ICON__</span><span class="asset-name"><b>__MARKET_SYMBOL__</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><article id="chart"><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>__MARKET_SYMBOL__.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="trendCloudStatus" hidden aria-live="polite"><strong>AI 수급 구름</strong><span>확정봉 수신 대기</span></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
-<section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary id="rfSettingsTitle">랜덤 포레스트 설정</summary><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
+<section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary id="rfSettingsTitle">랜덤 포레스트 설정</summary><button id="rfAnchorSettings" type="button" class="linkbtn" data-go="alerts">기준 지표 자동 선택 설정 ›</button><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
 <section id="xgbPanel" hidden aria-label="XGBoost 반전 연구">
 <div id="xgbSummary"></div>
 <details id="xgbSettings"><summary>XGBoost 설정</summary>
@@ -6419,7 +6420,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <article><h2>신호·체결·텔레그램 대조</h2>
 <input id="opsSearch" type="search" aria-label="신호 ID 검색" placeholder="텔레그램 신호 ID 검색">
 <div id="opsTrace">자료 수신 대기</div></article><article data-btc-only><a href="/auto40" style="display:block;padding:10px;color:#49d8b1;font-weight:700">V40 독립 모의 자동매매 관리 →</a><a href="/auto40#accuracy4021" style="display:block;padding:10px;color:#a8c9ff;font-weight:700">적중률 검증 바로가기 →</a></article><article id="terminal20Card"><div class="v20title"><h2>V20.1 통합 연구</h2><span class="v20badge">모의 전용</span></div><div id="terminal20Body">데이터 수집 대기</div></article><article id="fusionCard13" aria-label="통합 AI">통합 AI 수집 대기</article><article id="quality13">데이터 품질 대기</article><article><details><summary>AI 전략 경쟁 · 검증 현황</summary><div id="duel13"></div></details></article><article class="perfpanel1220"><div class="titlebar"><h2>엔진별 성적표</h2><span class="muted" id="perfAt1220">대기</span></div><div class="perfcontrols1220"><select id="perfTf1220" aria-label="성과 시간봉"><option value="all">전체 시간봉</option><option value="1">1분봉</option><option value="3">3분봉</option><option value="5">5분봉</option></select><select id="perfGroup1220" aria-label="연구 엔진"><option value="main">주요 연구</option><option value="all">모든 엔진</option><option value="lab">전략 실험</option><option value="validation">독립 검증</option><option value="ai">AI 비교</option></select></div><a href="/accuracy-v42">3분봉 적중률 비교</a><div id="perfBoard1220"></div><details><summary>성과 계산 기준</summary><p class="muted">승률은 비용 반영 순수익 양수 / 유효 종료 체결. TP율과 다릅니다. 방향은 신호 마감 뒤 한 봉을 건너뛴 다음 전체 봉 시가(실제 등록 시각이 더 늦으면 그 이후 첫 전체 봉) 대비 1봉·3봉 종가의 방향 일치율입니다. 보합은 미적중, 미체결도 방향 평가 가능, 공백·미완료 봉 제외. 등록 시각 없는 기존 기록은 봉 기준 근사. 같은 시간·방향의 방향 표본 및 동일 매매 계획은 중복 제거. 엔진끼리 표본이 겹치므로 합산하지 않습니다. 최근 30일, 엔진당 최신 최대 2,000후보. 20건 미만은 잠정 표본입니다.</p></details></article><article><h2>시장 방향 AI</h2><div id="perfForecast1220"></div><small>기존 5·15·30분 상승·중립·하락 분류의 과거 사전 예측 적중률. 매매 승률과 별개.</small></article><article><details id="perfDiagnostics1220"><summary>상세 분석 · 데이터 상태 · 기존 성적표</summary><article><div class="titlebar"><h2>🧠 AI 시장 판단</h2><span class="tag">독립 연구</span></div><div class="compsel"><select id="marketTf930" aria-label="분석 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="marketTier930" aria-label="국면 경쟁 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="diag931"></div><details><summary>🐋 V12 실제 수급 · AI 비교</summary><div id="flow1200"></div></details><details><summary>👑 V11 체결 순서 · 독립 검증</summary><div id="v1100"></div></details><details><summary>🧠 V10 장기 학습 · 검증 센터</summary><div id="v1000"></div></details><details><summary>🧪 V9.4.0 전략 개선 실험실</summary><div id="lab940"></div></details><details><summary>📋 기존 시장·수급 상세</summary><div id="market930"></div></details><details><summary>국면별 전략 경쟁</summary><div id="rank930"></div></details><details><summary>신호 등급 성적</summary><div id="grades930"></div></details></article><article><h2>🔮 5·15·30분 방향 연구</h2><div id="forecast930"></div><details><summary>💧 유동성 첫 도달 연구 (30분)</summary><div id="route930"></div></details><small>1분 확정봉 기반 · ±0.05% 중립 · 수익 확률 아님 · 유사 사례 20개 이상에서만 표시 · 실제 예측 검증 전 연구용</small></article><article><div class="titlebar"><h2>🏆 AI 전략 경쟁</h2><span class="tag">모의 검증</span></div><div class="compsel"><select id="compTf" aria-label="경쟁 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="compTier" aria-label="연구 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="compBoard"></div><details><summary>신규 신호 우선순위 검증</summary><div id="compCohorts"></div></details><small>신호는 차단하지 않음 · 선두는 최근 30일, 종료 40건 및 5일 이상, 평균 순수익과 일별 보수 점수가 모두 양수일 때만 선정 · 모의 결과</small></article><article><h2>시간봉 준비 상태</h2><div id="scanReady"></div><div id="scanStatus"></div></article><article><details><summary>실시간 SMC 진단</summary><div id="research903"></div></details><details><summary>보조 AI · 수집 품질</summary><div id="research904"></div></details><details><summary>기존 다중 전략 성적표</summary><div id="multi915"></div></details><details><summary>데이터 수집</summary><div id="data"></div></details><details><summary>신호 차단 통계</summary><div id="blocks"></div></details><small>스마트머니 의도는 공개 데이터로 확인할 수 없음 · 관측 기반 후보</small></article></details></article></section>
-<section id="page-alerts" class="page" hidden><h2>알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>텔레그램 연구 알림</h2><form id="researchAlertForm"><label class="researchAlertChoice"><span>랜덤 포레스트 롱·숏</span><input id="researchAlertRf" type="checkbox" disabled></label><fieldset id="rfAlertFrames"><legend>RF 알림 시간봉</legend><div><label><input type="checkbox" value="1" disabled> 1분</label><label><input type="checkbox" value="3" disabled> 3분</label><label><input type="checkbox" value="5" disabled> 5분</label></div></fieldset><small id="rfTelegramStatus" class="muted">기본 설정으로 서버에서 감시</small><label class="researchAlertChoice"><span>반전 AI 후보</span><input id="researchAlertReversal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>다중 SMC 기계학습 후보</span><input id="researchAlertMulti" type="checkbox" disabled></label><label class="researchAlertChoice"><span>XGBoost 반전 연구 후보</span><input id="researchAlertXgb" type="checkbox" disabled></label><label class="researchAlertChoice"><span>VWAP·수급 종합 LONG/SHORT</span><input id="researchAlertConfluence" type="checkbox" disabled></label><label class="researchAlertChoice" data-btc-only><span>외부시장 종합 LONG/SHORT</span><input id="researchAlertExternal" type="checkbox" disabled></label><div class="bar"><button id="saveResearchAlerts" type="submit" disabled>연구 알림 저장</button><small>관리자 비밀번호 필요</small></div><div id="researchAlertStatus" class="statusline" role="status" aria-live="polite"></div></form></article><article data-btc-only><h2>텔레그램 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
+<section id="page-alerts" class="page" hidden><h2>알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>텔레그램 연구 알림</h2><form id="researchAlertForm"><label class="researchAlertChoice"><span>랜덤 포레스트 롱·숏</span><input id="researchAlertRf" type="checkbox" disabled></label><fieldset id="rfAlertFrames"><legend>RF 알림 시간봉</legend><div><label><input type="checkbox" value="1" disabled> 1분</label><label><input type="checkbox" value="3" disabled> 3분</label><label><input type="checkbox" value="5" disabled> 5분</label></div></fieldset><small id="rfTelegramStatus" class="muted">기본 설정으로 서버에서 감시</small><label class="researchAlertChoice"><span>RF 기준 지표 자동 선택</span><input id="researchAlertRfAutoAnchor" type="checkbox" disabled></label><small id="rfAutoAnchorStatus" class="muted"></small><label class="researchAlertChoice"><span>반전 AI 후보</span><input id="researchAlertReversal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>다중 SMC 기계학습 후보</span><input id="researchAlertMulti" type="checkbox" disabled></label><label class="researchAlertChoice"><span>XGBoost 반전 연구 후보</span><input id="researchAlertXgb" type="checkbox" disabled></label><label class="researchAlertChoice"><span>VWAP·수급 종합 LONG/SHORT</span><input id="researchAlertConfluence" type="checkbox" disabled></label><label class="researchAlertChoice" data-btc-only><span>외부시장 종합 LONG/SHORT</span><input id="researchAlertExternal" type="checkbox" disabled></label><div class="bar"><button id="saveResearchAlerts" type="submit" disabled>연구 알림 저장</button><small>관리자 비밀번호 필요</small></div><div id="researchAlertStatus" class="statusline" role="status" aria-live="polite"></div></form></article><article data-btc-only><h2>텔레그램 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
 <section id="page-menu" class="page" hidden><article><h2>운영·데모 주문</h2><div id="terminalStatus50">연결 상태 확인 중</div>
 <details id="demoPanel50" hidden><summary>Bybit 데모 관리자</summary>
 <form id="demoForm50"><label for="demoRef50">최종 신호 ID 또는 데모 주문 번호</label>
@@ -6697,7 +6698,7 @@ const rfFields=[
 const rfDisplayFields=new Set(['mobile','showSignals','showTPSL','showHistLines','showBacktest','panelPosition','notify']);
 const rfPositions={'오른쪽 위':'top-right','왼쪽 위':'top-left','오른쪽 아래':'bottom-right','왼쪽 아래':'bottom-left'};
 const rfStorageKey='smc.indicators.forest', rfBtcMinuteKey=rfStorageKey+'.btc.1m';
-let rfWorker=null,rfResult=null,rfKey='',rfTf=null,rfLastCandle=null,rfFailure=false,rfNoticeText='',rfContent='';
+let rfWorker=null,rfResult=null,rfKey='',rfTf=null,rfLastCandle=null,rfFailure=false,rfNoticeText='',rfContent='',rfControlsState='';
 function rfReadSettings(key){
  try{
   const saved=JSON.parse(localStorage.getItem(key));
@@ -6722,6 +6723,7 @@ function rfConfigFor(tf){
 }
 let rfConfig=rfConfigFor(Number($('tf').value));
 function rfBuildSettings(){
+ rfControlsState='';
  $('rfSettingsTitle').textContent=rfIsBtcMinute(Number($('tf').value))?'랜덤 포레스트 설정 · BTC 1분봉':'랜덤 포레스트 설정';
  $('rfFields').innerHTML=rfFields.map(([id,title,initial,low,high,spacing])=>{
   const attrs=' data-rf-field="'+id+'"';
@@ -6759,10 +6761,28 @@ $('rfStudy').addEventListener('change',()=>{
  draw();
 });
 function rfPercent(value,digits=1){return Number.isFinite(value)?value.toFixed(digits)+'%':'—'}
+function rfAutoEnabled(tf){return [1,3,5].includes(tf)&&state?.rf_alert_status?.auto_anchor===true}
+function rfCurrentBasis(tf){
+ const choice=state?.rf_alert_status?.anchors?.[tf];
+ if(!rfAutoEnabled(tf)||!choice)return rfAutoEnabled(tf)?rfDefaults.anchor:rfConfig.anchor;
+ const candle=state?.tf===tf?state.candles?.findLast(row=>!row.forming):null;
+ return candle&&candle.s+tf*60000<=choice.at?choice.previous:choice.anchor;
+}
 function rfRender(){
  const enabled=$('rfStudy').checked, panel=$('rfPanel'), summary=$('rfSummary');
  panel.hidden=summary.hidden=!enabled;
  if(!enabled)return;
+ const tf=Number($('tf').value), auto=rfAutoEnabled(tf), basis=rfCurrentBasis(tf);
+ const upcoming=auto?state?.rf_alert_status?.anchors?.[tf]?.anchor:null;
+ const controlsState=auto+' '+basis;
+ if(rfControlsState!==controlsState){
+  rfControlsState=controlsState;
+  for(const input of $('rfFields').querySelectorAll('[data-rf-field]')){
+   if(!rfDisplayFields.has(input.dataset.rfField))input.disabled=auto;
+   if(input.dataset.rfField==='anchor')input.value=basis;
+  }
+  $('rfReset').disabled=auto;
+ }
  const overlay=rfPositions[rfConfig.panelPosition], target=overlay?$('tvStage403'):$('rfSummarySlot');
  if(summary.parentNode!==target)target.append(summary);
  if(overlay)summary.dataset.overlay=overlay;else delete summary.dataset.overlay;
@@ -6782,6 +6802,7 @@ function rfRender(){
   ['신호 기준',rfPercent(value.threshold*100)],['예상 가격 변화',value.expected==null?'—':num(value.expected,2)],
   ['기준 지표',value.anchor==null?'—':num(value.anchor,1)],['ADX',value.adx==null?'—':num(value.adx,1)]);
  const content='<div class="rf-strip"><b>랜덤 포레스트</b><span>'+status+'</span>'+
+  '<small>기준 '+esc(basis)+(auto?' · 자동':'')+(upcoming&&upcoming!==basis?' → '+esc(upcoming)+' (다음 봉)':'')+'</small>'+
   (value?.bull==null?'':'<small>롱 점수 '+rfPercent(value.bull*100)+'</small>')+'</div>'+
   (metrics.length?'<div class="rf-metrics">'+metrics.map(([name,value])=>'<span>'+name+' <b>'+value+'</b></span>').join('')+'</div>':'')+
   (stat&&rfConfig.showBacktest?'<small>확정 '+rfResult.bars+'봉 · 모의 · 수수료 0</small>':'');
@@ -6801,7 +6822,8 @@ function rfRequest(){
  if(!live.length)return;
  for(const row of live)rows.set(row.s,row);
  const bars=[...rows.values()].sort((a,b)=>a.s-b.s).slice(-1500).map(({s,o,h,l,c,v})=>({s,o,h,l,c,v}));
- const config=Object.fromEntries(Object.entries(rfConfig).filter(([name])=>!rfDisplayFields.has(name)));
+ const config=rfAutoEnabled(tf)?{...rfDefaults,anchor:rfCurrentBasis(tf)}:
+  Object.fromEntries(Object.entries(rfConfig).filter(([name])=>!rfDisplayFields.has(name)));
  const key=JSON.stringify([tf,config,live[0].s,bars]);
  if(key===rfKey)return;
  rfKey=key;
@@ -8041,7 +8063,11 @@ function render916(s){
  }else if(page916==='alerts'){
   const rfServer=s.rf_alert_status||{}, required=rfDefaults.lookback+rfDefaults.trendLen;
   const rfFrames=rfServer.frames||[1,3,5];
-  syncResearchAlerts(s.research_alerts,rfFrames);
+  syncResearchAlerts(s.research_alerts,rfFrames,rfServer.auto_anchor);
+  $('rfAutoAnchorStatus').textContent=rfServer.auto_anchor?[1,3,5].map(tf=>{
+    const basis=rfServer.anchors?.[tf]?.anchor||rfDefaults.anchor, review=rfServer.anchor_review?.[tf];
+    return tf+'분 '+basis+(review?.win!=null?' '+pct(review.win)+' ('+review.n+'건)':'');
+  }).join(' · '):'꺼짐 · 텔레그램 신호 기준 RSI';
   $('rfTelegramStatus').textContent='기본 설정 · '+(!s.research_alerts?.rf?'꺼짐':!s.telegram?'텔레그램 연결 대기':
    !rfFrames.length?'선택한 시간봉 없음':rfServer.error||(!s.connected?'확정봉 연결 대기':rfFrames.map(tf=>{
     const n=frames[tf]?.n??0,last=rfServer.checked?.[tf];
@@ -8054,9 +8080,10 @@ function render916(s){
 
 const researchAlertInputs={rf:$('researchAlertRf'),reversal:$('researchAlertReversal'),multi:$('researchAlertMulti'),xgb:$('researchAlertXgb'),confluence:$('researchAlertConfluence'),external:$('researchAlertExternal')};
 const rfAlertFrameInputs=[...$('rfAlertFrames').querySelectorAll('input')];
+const rfAutoAnchorInput=$('researchAlertRfAutoAnchor');
 const researchAlertDraft=new Set();
 let researchAlertSaving=false;
-function syncResearchAlerts(preferences,frames){
+function syncResearchAlerts(preferences,frames,autoAnchor){
   if(researchAlertSaving||!preferences)return;
   for(const [key,input] of Object.entries(researchAlertInputs)){
     if(typeof preferences[key]!=='boolean')continue;
@@ -8067,9 +8094,11 @@ function syncResearchAlerts(preferences,frames){
     if(!researchAlertDraft.has('rf_frames'))input.checked=frames.includes(Number(input.value));
     input.disabled=false;
   }
+  if(!researchAlertDraft.has('rf_auto_anchor'))rfAutoAnchorInput.checked=autoAnchor===true;
+  rfAutoAnchorInput.disabled=false;
   $('saveResearchAlerts').disabled=!researchAlertDraft.size;
 }
-for(const [key,input] of [...Object.entries(researchAlertInputs),...rfAlertFrameInputs.map(input=>['rf_frames',input])]){
+for(const [key,input] of [...Object.entries(researchAlertInputs),...rfAlertFrameInputs.map(input=>['rf_frames',input]),['rf_auto_anchor',rfAutoAnchorInput]]){
   input.onchange=()=>{
     researchAlertDraft.add(key);
     $('saveResearchAlerts').disabled=false;
@@ -8085,21 +8114,24 @@ $('researchAlertForm').onsubmit=async e=>{
   researchAlertSaving=true;
   for(const input of Object.values(researchAlertInputs))input.disabled=true;
   for(const input of rfAlertFrameInputs)input.disabled=true;
+  rfAutoAnchorInput.disabled=true;
   button.disabled=true;
   try{
     const headers={'Content-Type':'application/json',Authorization:'Basic '+btoa(unescape(encodeURIComponent('admin:'+pw)))};
     pw=null;
     const payload=Object.fromEntries([...researchAlertDraft].map(key=>[key,key==='rf_frames'
-      ?rfAlertFrameInputs.filter(input=>input.checked).map(input=>Number(input.value)):researchAlertInputs[key].checked]));
+      ?rfAlertFrameInputs.filter(input=>input.checked).map(input=>Number(input.value))
+      :key==='rf_auto_anchor'?rfAutoAnchorInput.checked:researchAlertInputs[key].checked]));
     const response=await fetch('/api/research-alerts',{method:'POST',headers,body:JSON.stringify(payload)});
     if(response.status===401)throw Error('관리자 비밀번호를 확인해 주세요.');
     if(!response.ok)throw Error('연구 알림 설정을 저장하지 못했습니다.');
-    const {rf_frames,...saved}=await response.json();
+    const {rf_frames,rf_auto_anchor,rf_anchors,...saved}=await response.json();
     // An earlier state poll can still carry the preferences from before this save.
     stateRequest?.controller.abort();
     stateRequest=null;
     state.research_alerts=saved;
     if(rf_frames)state.rf_alert_status={...state.rf_alert_status,frames:rf_frames};
+    if(typeof rf_auto_anchor==='boolean')state.rf_alert_status={...state.rf_alert_status,auto_anchor:rf_auto_anchor,anchors:rf_anchors,anchor_review:{}};
     researchAlertDraft.clear();
     out.textContent='연구 알림 설정을 저장했습니다.';
     refresh();
@@ -8108,7 +8140,7 @@ $('researchAlertForm').onsubmit=async e=>{
   }finally{
     pw=null;
     researchAlertSaving=false;
-    syncResearchAlerts(state?.research_alerts,state?.rf_alert_status?.frames||[1,3,5]);
+    syncResearchAlerts(state?.research_alerts,state?.rf_alert_status?.frames||[1,3,5],state?.rf_alert_status?.auto_anchor);
   }
 };
 $('telegramCopyTest').onclick=async()=>{
@@ -8384,6 +8416,10 @@ def make_app(e,password='',run=True,*,eth=None):
         try:settings=await req.json()
         except (ValueError,TypeError):raise web.HTTPBadRequest()
         if not isinstance(settings,dict) or not settings:raise web.HTTPBadRequest()
+        auto_anchor=None
+        if 'rf_auto_anchor' in settings:
+            auto_anchor=settings.pop('rf_auto_anchor')
+            if type(auto_anchor) is not bool:raise web.HTTPBadRequest()
         frames=None
         if 'rf_frames' in settings:
             try:frames=rf_alerts.parse_notification_frames(settings.pop('rf_frames'))
@@ -8413,7 +8449,12 @@ def make_app(e,password='',run=True,*,eth=None):
         if frames is not None:
             e.rf_alerts.set_notification_frames(frames,now())
         e.research_alerts.update(settings);state_cache.clear()
-        saved=dict(e.research_alerts,rf_frames=frames) if frames is not None else e.research_alerts
+        saved=dict(e.research_alerts)
+        if frames is not None:saved['rf_frames']=frames
+        if auto_anchor is not None:
+            e.rf_alerts.set_auto_anchor(e,auto_anchor,now())
+            saved['rf_auto_anchor']=e.rf_alerts.auto_anchor
+            saved['rf_anchors']=e.rf_alerts.anchor_state
         return web.json_response(saved,headers={'Cache-Control':'no-store'})
     async def test(req):
         expected='Basic '+base64.b64encode(('admin:'+password).encode()).decode()
@@ -8475,7 +8516,7 @@ def make_app(e,password='',run=True,*,eth=None):
                                 multi_loop915,terminal20_loop,smc_learning_loop,confluence_alert_loop)
                 tasks=[asyncio.create_task(worker(e)) for worker in public_workers]
                 tasks.extend(asyncio.create_task(job) for job in (e.terminal20.xgb.loop(),
-                    e.terminal20.burst.loop(),e.rf_alerts.loop(e,now,alert_time)))
+                    e.terminal20.burst.loop(),e.rf_alerts.loop(e,now,alert_time),e.rf_alerts.selector_loop(e,now)))
             try:
                 yield
             finally:
@@ -8674,6 +8715,7 @@ def make_app(e,password='',run=True,*,eth=None):
             tasks.append(asyncio.create_task(confluence_alert_loop(e)))
             tasks.append(asyncio.create_task(smc_learning_loop(e)))
             tasks.append(asyncio.create_task(e.rf_alerts.loop(e,now,alert_time)))
+            tasks.append(asyncio.create_task(e.rf_alerts.selector_loop(e,now)))
             tasks.append(asyncio.create_task(toobit_paper_loop(e)))
             tasks.append(asyncio.create_task(bybit_score_loop(e)))
             tasks.append(asyncio.create_task(bybit_live_loop(e)))
