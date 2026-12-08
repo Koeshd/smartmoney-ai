@@ -27,6 +27,14 @@ OBSERVATION_KEY = 'ops_rf:'
 ALERT_HEADING = re.compile(r'(🟢 LONG \(롱\)|🔴 SHORT \(숏\)) · (?:BTC|ETH)USDT · ([135])분')
 
 
+def parse_notification_frames(value):
+    if not isinstance(value,list) or any(type(tf) is not int or tf not in FRAMES for tf in value):
+        raise ValueError('RF 알림 시간봉')
+    if len(set(value))!=len(value):
+        raise ValueError('RF 알림 시간봉 중복')
+    return tuple(tf for tf in FRAMES if tf in value)
+
+
 def observation(stamp, tf, side, at):
     return dict(s=stamp, tf=tf, side=side, at=at, groups=[f'rf_{tf}'],
                 id=signal_id('rf', stamp, tf, side))
@@ -70,11 +78,19 @@ class Alerts:
     def __init__(self, since, symbol='BTCUSDT'):
         self.since = since
         self.notify_since = since
+        self.notify_frames = FRAMES
+        self.enabled_at = {}
         self.symbol = symbol
         self.checked = {}
         self.checked_after_ms = {}
         self.wake = asyncio.Event()
         self.error = ''
+
+    def set_notification_frames(self, frames, at):
+        for tf in frames:
+            if tf not in self.notify_frames:
+                self.enabled_at[tf] = at
+        self.notify_frames = frames
 
     async def tick(self, e, clock, alert_time):
         t = clock()
@@ -126,7 +142,8 @@ class Alerts:
         record = observation(stamp,tf,side,at)
         saved = e.db.execute('INSERT OR IGNORE INTO meta922(k,v) VALUES(?,?)',
                              (f'{OBSERVATION_KEY}{stamp:013d}:{tf}',json.dumps(record))).rowcount
-        if not saved or not e.telegram or not e.research_alerts['rf'] or stamp+tf*MINUTE <= self.notify_since:
+        if (not saved or not e.telegram or not e.research_alerts['rf'] or tf not in self.notify_frames
+                or stamp+tf*MINUTE <= max(self.notify_since,self.enabled_at.get(tf,0))):
             return
         key = f'rf_alert_last_{tf}'
         previous = e.db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()

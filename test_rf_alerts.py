@@ -9,6 +9,23 @@ import operations
 
 
 class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
+    def test_timeframe_filter_preserves_evaluation(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE meta922(k TEXT PRIMARY KEY,v TEXT)')
+        e=SimpleNamespace(db=db,telegram=True,research_alerts={'rf':True},queue_research=Mock(return_value=1))
+        minute=rf_alerts.MINUTE
+        alert=rf_alerts.Alerts(0)
+        alert.set_notification_frames((1,5),at=minute)
+        for tf in (1,3,5):
+            stamp=(30-tf)*minute
+            alert._observe(e,tf,dict(s=stamp,c=100),
+                           dict(s=stamp,side=1,entry=100,tp=102,sl=98,probability=.7),30*minute+1000,lambda *_:'')
+        self.assertEqual([call.args[1].splitlines()[0].split(' · ')[-1]
+                          for call in e.queue_research.call_args_list],['1분','5분'])
+        observed=db.execute("SELECT count(*) FROM meta922 WHERE k LIKE 'ops_rf:%'").fetchone()[0]
+        self.assertEqual(observed,3)
+
     async def test_direct_confirmation_skips_grace_but_recovery_does_not(self):
         close=200*rf_alerts.MINUTE
         stamp=close-rf_alerts.MINUTE

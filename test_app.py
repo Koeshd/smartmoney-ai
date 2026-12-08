@@ -869,10 +869,13 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False, 'rf': True}
         async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
             state = await client.get('/api/state?tf=3')
-            self.assertEqual((await state.json())['research_alerts'], defaults)
+            state = await state.json()
+            self.assertEqual(state['research_alerts'], defaults)
+            self.assertEqual(state['rf_alert_status']['frames'], [1,3,5])
             denied = await client.post(settings, json={'xgb': True})
             self.assertEqual(denied.status, 401)
-            for body in ({}, [], {'unknown': True}, {'multi': 1}, {'reversal': True, 'multi': 'off'}, {'xgb': 1}):
+            for body in ({}, [], {'unknown': True}, {'multi': 1}, {'reversal': True, 'multi': 'off'}, {'xgb': 1},
+                         {'rf_frames': [2]}, {'rf_frames': [True]}, {'rf_frames': [1,1]}, {'rf_frames': '1'}):
                 with self.subTest(body=body):
                     invalid = await client.post(settings, headers=headers, json=body)
                     self.assertEqual(invalid.status, 400)
@@ -898,6 +901,14 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await again.json(), dict.fromkeys(defaults, True))
             self.assertEqual([r[0] for r in e.db.execute('SELECT status FROM outbox ORDER BY id')],
                              ['expired', 'pending', 'expired'])
+            for tf in (1,3,5):
+                e.queue_research('rf',f'🟢 LONG (롱) · BTCUSDT · {tf}분\n확정봉')
+            scoped = await client.post(settings, headers=headers, json={'rf_frames': [5,1]})
+            self.assertEqual(await scoped.json(), dict(dict.fromkeys(defaults,True),rf_frames=[1,5]))
+            state = await client.get('/api/state?tf=3')
+            self.assertEqual((await state.json())['rf_alert_status']['frames'],[1,5])
+            self.assertEqual([r[0] for r in e.db.execute("SELECT status FROM outbox WHERE msg LIKE ? ORDER BY id",
+                             (app.RESEARCH_ALERT_PREFIX['rf']+'%',))],['pending','expired','pending'])
             e.queue_research('rf', '랜덤 포레스트 후보')
             disabled_rf = await client.post(settings, headers=headers, json={'rf': False})
             self.assertFalse((await disabled_rf.json())['rf'])
@@ -906,6 +917,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         reopened = app.Engine(self.db_path)
         try:
             self.assertEqual(reopened.research_alerts, dict(dict.fromkeys(defaults, True), rf=False))
+            self.assertEqual(reopened.rf_alerts.notify_frames,(1,5))
         finally:
             for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,reopened.bybit_score.db,reopened.bybit_live.db,
                        reopened.macro131.db, reopened.db):
