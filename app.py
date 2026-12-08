@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.18-RF-PRICE-LABELS'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.19-INDICATOR-PANEL'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6226,23 +6226,38 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 .indicator-bar { display:flex; align-items:center; padding:5px 8px; border-bottom:1px solid var(--border); gap:8px; }
 .indicator-bar button { min-height:40px; color:var(--accent); }
 .indicator-bar small { min-width:0; overflow-wrap:anywhere; }
-#indicatorPanel { width:min(480px,100%); max-width:100%; max-height:min(84dvh,800px); margin:auto 0 0 auto; padding:0; border:1px solid var(--border); border-radius:19px 0 0 0; color:var(--fg); background:var(--panel); }
+#indicatorPanel { width:min(456px,100%); max-width:100%; max-height:min(87dvh,800px); margin:auto 0 0 auto; padding:0; border:1px solid var(--border); border-radius:16px 0 0 0; color:var(--fg); background:var(--panel); overflow:hidden; }
 #indicatorPanel[open] { display:flex; flex-direction:column; }
 #indicatorPanel::backdrop { background:#090a0dbb; }
-.indicator-head { display:grid; gap:10px; padding:14px; border-bottom:1px solid var(--border); }
+.indicator-head { flex-shrink:0; display:grid; gap:8px; padding:8px 14px 11px; border-bottom:1px solid var(--border); }
 .indicator-title { display:flex; align-items:center; justify-content:space-between; }
-.indicator-title h2 { margin:0; font-size:19px; }
-#indicatorSearch { width:100%; padding:11px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--fg); font:inherit; }
-.indicator-filters { display:flex; gap:5px; overflow:auto; padding:2px; }
-.indicator-filters button { flex:none; padding:7px 9px; font-size:12px; min-height:36px; }
-#indicatorList { overflow-y:auto; min-height:100px; padding:6px 12px 12px; overscroll-behavior:contain; }
-.indicator-row { display:grid; grid-template-columns:minmax(0,1fr) 40px; align-items:center; gap:5px; border-bottom:1px solid var(--border); }
-.indicator-pick { display:grid; grid-template-columns:26px minmax(0,1fr); gap:8px; align-items:center; min-height:56px; text-align:left; border:0; background:none; padding-inline:8px; }
-.indicator-pick[aria-pressed=true] { border-radius:8px; }
-.indicator-pick span:first-child { font-size:16px; text-align:center; }
-.indicator-pick small { display:block; margin-top:2px; }
-.indicator-star { padding:0; min-height:40px; border:0; background:none; font-size:21px; }
-.indicator-settings { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 14px max(10px,env(safe-area-inset-bottom)); border-top:1px solid var(--border); }
+.indicator-title h2 { margin:0; font-size:18px; }
+#indicatorPanel #closeIndicators { display:grid; place-items:center; width:44px; min-height:44px; padding:0; border:0; color:var(--mut); background:transparent; }
+#indicatorPanel svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+.indicator-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+.indicator-search-box { display:flex; align-items:center; gap:8px; min-width:0; padding:0 10px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--mut); }
+.indicator-search-box:focus-within { border-color:var(--accent); }
+.indicator-search-box svg { flex:none; }
+#indicatorSearch { width:100%; min-width:0; min-height:42px; padding:0; border:0; outline:0; background:transparent; color:var(--fg); font:inherit; font-size:16px; }
+#indicatorPanel select { min-height:44px; padding:0 8px; font-size:13px; }
+.indicator-filters { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px; padding:3px; border:1px solid var(--border); border-radius:9px; background:var(--bg); }
+#indicatorPanel .indicator-filters button { display:flex; align-items:center; justify-content:center; gap:5px; min-height:38px; padding:5px 2px; border:0; border-radius:6px; background:transparent; color:var(--mut); font-size:12px; white-space:nowrap; }
+#indicatorPanel .indicator-filters button[aria-pressed=true] { background:var(--surface); color:var(--fg); }
+.indicator-filters span { color:var(--mut); font-size:11px; font-variant-numeric:tabular-nums; }
+#indicatorList { overflow-y:auto; min-height:0; padding:0 12px; overscroll-behavior:contain; }
+.indicator-row { display:grid; grid-template-columns:minmax(0,1fr) 44px; align-items:center; border-bottom:1px solid var(--border); }
+.indicator-row:last-child { border-bottom:0; }
+#indicatorPanel .indicator-pick { display:grid; grid-template-columns:minmax(0,1fr) 30px; gap:10px; align-items:center; min-height:54px; padding:7px 8px 7px 4px; text-align:left; border:0; background:transparent; color:var(--fg); }
+.indicator-pick b { display:block; font-size:13px; font-weight:650; }
+.indicator-pick small { display:block; margin-top:2px; font-size:11px; }
+.indicator-switch { display:flex; align-items:center; width:30px; height:17px; padding:2px; border:1px solid var(--border); border-radius:12px; background:var(--bg); }
+.indicator-switch::after { content:''; width:11px; height:11px; border-radius:50%; background:var(--mut); }
+.indicator-pick[aria-pressed=true] .indicator-switch { justify-content:flex-end; border-color:var(--accent); background:var(--accent); }
+.indicator-pick[aria-pressed=true] .indicator-switch::after { background:var(--bg); }
+#indicatorPanel .indicator-star { display:grid; place-items:center; min-height:44px; padding:0; border:0; background:transparent; color:var(--mut); }
+#indicatorPanel .indicator-star[aria-pressed=true] { color:var(--accent); }
+.indicator-star[aria-pressed=true] svg { fill:currentColor; }
+.indicator-settings { flex-shrink:0; display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 14px max(5px,env(safe-area-inset-bottom)); border-top:1px solid var(--border); font-size:12px; color:var(--mut); }
 @media(max-width:700px) { #indicatorPanel { margin:auto 0 0; width:100%; border-radius:18px 18px 0 0; } }
 .indicator-bar #openIndicators { flex:0 0 auto; white-space:nowrap; }
 .indicator-bar { flex-wrap:wrap; }
@@ -6324,13 +6339,13 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <div hidden><input id="rfStudy" type="checkbox"><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
-    <div class="indicator-title"><h2 id="indicatorTitle">차트 지표</h2><button type="button" id="closeIndicators" aria-label="지표창 닫기">닫기</button></div>
-    <input id="indicatorSearch" type="search" placeholder="지표 검색" aria-label="지표 검색">
-    <div id="indicatorViews" class="indicator-filters" role="group" aria-label="지표 목록">
-      <button type="button" data-view="all">전체</button><button type="button" data-view="on">켜짐</button><button type="button" data-view="favorites">즐겨찾기</button>
+    <div class="indicator-title"><h2 id="indicatorTitle">차트 지표</h2><button type="button" id="closeIndicators" aria-label="지표창 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+    <div class="indicator-tools">
+      <label class="indicator-search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><input id="indicatorSearch" type="search" placeholder="지표 검색" aria-label="지표 검색"></label>
+      <select id="indicatorCategories" aria-label="지표 분류"><option value="all">모든 분류</option><option value="signal">신호</option><option value="trend">추세</option><option value="levels">구조·지지저항</option><option value="flow">수급</option><option value="chart">차트</option></select>
     </div>
-    <div id="indicatorCategories" class="indicator-filters" role="group" aria-label="지표 분류">
-      <button type="button" data-category="all">전체</button><button type="button" data-category="signal">신호</button><button type="button" data-category="trend">추세</button><button type="button" data-category="levels">구조·지지저항</button><button type="button" data-category="flow">수급</button><button type="button" data-category="chart">차트</button>
+    <div id="indicatorViews" class="indicator-filters" role="group" aria-label="지표 목록">
+      <button type="button" data-view="all">전체</button><button type="button" data-view="on">켜짐 <span></span></button><button type="button" data-view="favorites">즐겨찾기 <span></span></button>
     </div>
   </div>
   <div id="indicatorList"></div>
@@ -6523,7 +6538,7 @@ const indicatorCatalog=[
 ].filter(([id])=>marketCoin==='BTC'||!['externalStudy','externalHeatmap'].includes(id));
 const indicatorPanel=$('indicatorPanel'),indicatorList=$('indicatorList'),indicatorSearch=$('indicatorSearch');
 const indicatorThree=new Set(['externalHeatmap','externalStudy','confluenceStudy','breakoutStudy','absorptionStudy','xgbBurst112','xgbSelection112']);
-let indicatorView='all',indicatorCategory='all',indicatorFavorites=new Set(),indicatorPrefs={};
+let indicatorView='all',indicatorFavorites=new Set(),indicatorPrefs={};
 try{
  const fav=JSON.parse(localStorage.getItem('smc.indicators.favorites')||'[]');
  if(Array.isArray(fav))indicatorFavorites=new Set(fav);
@@ -6552,11 +6567,10 @@ function renderIndicators(){
  if(!indicatorPanel.open)return;
  $('indicatorViews').querySelectorAll('button').forEach(button=>{
   button.setAttribute('aria-pressed',String(button.dataset.view===indicatorView));
-  if(button.dataset.view==='on')button.textContent='켜짐 '+allOn;
-  if(button.dataset.view==='favorites')button.textContent='즐겨찾기 '+indicatorFavorites.size;
+  if(button.dataset.view==='on')button.firstElementChild.textContent=allOn;
+  if(button.dataset.view==='favorites')button.firstElementChild.textContent=indicatorCatalog.filter(([id])=>indicatorFavorites.has(id)).length;
  });
- $('indicatorCategories').querySelectorAll('button').forEach(button=>
-  button.setAttribute('aria-pressed',String(button.dataset.category===indicatorCategory)));
+ const indicatorCategory=$('indicatorCategories').value;
  const query=indicatorSearch.value.trim().toLocaleLowerCase();
  const visible=indicatorCatalog.filter(([id,name,category,summary])=>
   (indicatorCategory==='all'||indicatorCategory===category)
@@ -6567,10 +6581,9 @@ function renderIndicators(){
   const tf=Number($('tf').value);
   const disabled=$(id).disabled||(indicatorThree.has(id)&&tf!==3)||(id==='signals'&&![1,3,5].includes(tf));
   return '<div class="indicator-row"><button type="button" class="indicator-pick" data-indicator="'+id+
-   '" aria-pressed="'+checked+'"'+(disabled?' disabled':'')+'><span aria-hidden="true">'+
-   (checked?'✓':'○')+'</span><span><b>'+esc(name)+'</b><small>'+esc(summary+(disabled?' · 시간봉 확인':''))+
-   '</small></span></button><button type="button" class="indicator-star" data-star="'+id+
-   '" aria-label="'+esc(name+' 즐겨찾기')+'" aria-pressed="'+starred+'">'+(starred?'★':'☆')+'</button></div>';
+   '" aria-pressed="'+checked+'"'+(disabled?' disabled':'')+'><span><b>'+esc(name)+'</b><small>'+esc(summary+(disabled?' · 시간봉 확인':''))+
+   '</small></span><span class="indicator-switch" aria-hidden="true"></span></button><button type="button" class="indicator-star" data-star="'+id+
+   '" aria-label="'+esc(name+' 즐겨찾기')+'" aria-pressed="'+starred+'"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.6 6.2.9-4.5 4.4 1.1 6.2-5.5-2.9-5.5 2.9 1.1-6.2-4.5-4.4 6.2-.9z"/></svg></button></div>';
  }).join('')||'<p class="empty">표시할 지표가 없습니다.</p>';
 }
 $('openIndicators').onclick=()=>{
@@ -6587,9 +6600,10 @@ indicatorPanel.addEventListener('click',event=>{
  const rect=indicatorPanel.getBoundingClientRect();
  if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)indicatorPanel.close();
 });
-indicatorSearch.oninput=renderIndicators;
-$('indicatorViews').onclick=event=>{const button=event.target.closest('[data-view]');if(button){indicatorView=button.dataset.view;renderIndicators()}};
-$('indicatorCategories').onclick=event=>{const button=event.target.closest('[data-category]');if(button){indicatorCategory=button.dataset.category;renderIndicators()}};
+function filterIndicators(){indicatorList.scrollTop=0;renderIndicators()}
+indicatorSearch.oninput=filterIndicators;
+$('indicatorViews').onclick=event=>{const button=event.target.closest('[data-view]');if(button){indicatorView=button.dataset.view;filterIndicators()}};
+$('indicatorCategories').onchange=filterIndicators;
 indicatorList.onclick=event=>{
  const pick=event.target.closest('[data-indicator]'),star=event.target.closest('[data-star]');
  if(pick){
@@ -6601,13 +6615,13 @@ indicatorList.onclick=event=>{
    try{localStorage.setItem('smc.indicators.visibility',JSON.stringify(indicatorPrefs))}catch(_){}
   }
   renderIndicators();
-  (indicatorList.querySelector('[data-indicator="'+id+'"]')||indicatorSearch).focus({preventScroll:true});
+  (indicatorList.querySelector('[data-indicator="'+id+'"]')||$('indicatorViews').querySelector('[aria-pressed=true]')).focus({preventScroll:true});
  }else if(star){
   const id=star.dataset.star;
   if(indicatorFavorites.has(id))indicatorFavorites.delete(id);else indicatorFavorites.add(id);
   try{localStorage.setItem('smc.indicators.favorites',JSON.stringify([...indicatorFavorites]))}catch(_){}
   renderIndicators();
-  (indicatorList.querySelector('[data-star="'+id+'"]')||indicatorSearch).focus({preventScroll:true});
+  (indicatorList.querySelector('[data-star="'+id+'"]')||$('indicatorViews').querySelector('[aria-pressed=true]')).focus({preventScroll:true});
  }
 };
 const rfDefaults=__RF_MODEL_DEFAULTS__, rfLiveBars=__RF_LIVE_BARS__;
