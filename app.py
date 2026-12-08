@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
-VERSION='V50.1.33-CANDLE-RECOVERY'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.34-RF-ETH3-RESEARCH'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6551,6 +6551,9 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 #rfSummary[data-overlay^="top"] { top:4px; }
 #rfSummary[data-overlay^="bottom"] { bottom:4px; }
 #rfSettings summary,#xgbSettings summary { min-height:38px; align-content:center; }
+#rfEth3Research {margin:8px 0;padding:8px 0;border-bottom:1px solid var(--border)}
+#rfEth3Research label {display:flex;align-items:center;gap:8px;min-height:36px}
+#rfEth3Research small {display:block}
 #rfFields { display:grid; grid-template-columns:repeat(auto-fit,minmax(136px,1fr)); gap:6px 8px; }
 #rfFields label { display:flex; flex-wrap:wrap; align-items:center; gap:3px; font-size:12px; }
 #rfFields select,#rfFields input[type="number"] { width:100%; min-height:36px; font-size:16px; padding:5px 6px; }
@@ -6612,7 +6615,9 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <section id="aiFollowPanel" data-endpoint="/api/ai-follow" aria-labelledby="aiFollowTitle" hidden>
 <div><h2 id="aiFollowTitle">AI 추세추종 롱·숏</h2><strong role="status">대기</strong></div>
 <small>확정봉 확인 중</small></section>
-<section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary id="rfSettingsTitle">랜덤 포레스트 설정</summary><button id="rfAnchorSettings" type="button" class="linkbtn" data-go="alerts">기준 지표 자동 선택 설정 ›</button><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
+<section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary id="rfSettingsTitle">랜덤 포레스트 설정</summary><button id="rfAnchorSettings" type="button" class="linkbtn" data-go="alerts">기준 지표 자동 선택 설정 ›</button>
+<div id="rfEth3Research" hidden><label><input id="rfEth3ResearchToggle" type="checkbox"> ETH 3분 검증 설정 사용</label><small>차트 모의 · 최소 점수 0.62 · 수수료 0 승률 50.0% → 53.2% (240 → 188건) · 왕복 비용 0.095% 가정 후 평균 −0.053%</small></div>
+<div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
 <section id="xgbPanel" hidden aria-label="XGBoost 반전 연구">
 <div id="xgbSummary"></div>
 <details id="xgbSettings"><summary>XGBoost 설정</summary>
@@ -6949,6 +6954,7 @@ const rfFields=[
 const rfDisplayFields=new Set(['mobile','showSignals','showTPSL','showHistLines','showBacktest','panelPosition','notify']);
 const rfPositions={'오른쪽 위':'top-right','왼쪽 위':'top-left','오른쪽 아래':'bottom-right','왼쪽 아래':'bottom-left'};
 const rfStorageKey='smc.indicators.forest', rfBtcMinuteKey=rfStorageKey+'.btc.1m';
+const rfEth3ResearchKey=rfStorageKey+'.eth.3m.research';
 let rfWorker=null,rfResult=null,rfKey='',rfTf=null,rfLastCandle=null,rfFailure=false,rfNoticeText='',rfContent='',rfControlsState='';
 function rfReadSettings(key){
  try{
@@ -6959,6 +6965,10 @@ function rfReadSettings(key){
 }
 const rfSaved=rfReadSettings(rfStorageKey), rfBtcMinuteSaved=rfReadSettings(rfBtcMinuteKey);
 const rfIsBtcMinute=tf=>marketCoin==='BTC'&&tf===1;
+const rfIsEth3=tf=>marketCoin==='ETH'&&tf===3;
+const rfEth3Settings={...rfDefaults,probThreshold:.62};
+let rfEth3ResearchOn=rfReadSettings(rfEth3ResearchKey).enabled===true;
+const rfUsesEth3Research=tf=>rfIsEth3(tf)&&rfEth3ResearchOn;
 function rfValue(field,value){
  const [,,initial,low,high]=field;
  if(typeof initial==='boolean')return typeof value==='boolean'?value:initial;
@@ -6975,7 +6985,10 @@ function rfConfigFor(tf){
 let rfConfig=rfConfigFor(Number($('tf').value));
 function rfBuildSettings(){
  rfControlsState='';
- $('rfSettingsTitle').textContent=rfIsBtcMinute(Number($('tf').value))?'랜덤 포레스트 설정 · BTC 1분봉':'랜덤 포레스트 설정';
+ const tf=Number($('tf').value);
+ $('rfSettingsTitle').textContent=rfIsBtcMinute(tf)?'랜덤 포레스트 설정 · BTC 1분봉':'랜덤 포레스트 설정';
+ $('rfEth3Research').hidden=!rfIsEth3(tf);
+ $('rfEth3ResearchToggle').checked=rfEth3ResearchOn;
  $('rfFields').innerHTML=rfFields.map(([id,title,initial,low,high,spacing])=>{
   const attrs=' data-rf-field="'+id+'"';
   if(typeof initial==='boolean')return '<label><input type="checkbox"'+attrs+(rfConfig[id]?' checked':'')+'> '+title+'</label>';
@@ -7006,14 +7019,22 @@ $('rfFields').onchange=event=>{
  rfSave();
 };
 $('rfReset').onclick=()=>{rfConfig=Object.fromEntries(rfFields.map(([id,,initial])=>[id,initial]));rfLastCandle=null;rfBuildSettings();rfSave()};
+$('rfEth3ResearchToggle').onchange=event=>{
+ if(!rfIsEth3(Number($('tf').value)))return;
+ rfEth3ResearchOn=event.target.checked;
+ try{localStorage.setItem(rfEth3ResearchKey,JSON.stringify({enabled:rfEth3ResearchOn}))}catch(_){}
+ rfResult=null;rfKey='';rfLastCandle=null;rfNoticeText='';rfFailure=false;
+ rfBuildSettings();draw();
+};
 $('rfStudy').addEventListener('change',()=>{
  rfResult=null;rfKey='';rfLastCandle=null;rfNoticeText='';rfFailure=false;showCandleSignals(null,[]);
  if(!$('rfStudy').checked&&rfWorker){rfWorker.terminate();rfWorker=null}
  draw();
 });
 function rfPercent(value,digits=1){return Number.isFinite(value)?value.toFixed(digits)+'%':'—'}
-function rfAutoEnabled(tf){return [1,3,5].includes(tf)&&state?.rf_alert_status?.auto_anchor===true}
+function rfAutoEnabled(tf){return !rfUsesEth3Research(tf)&&[1,3,5].includes(tf)&&state?.rf_alert_status?.auto_anchor===true}
 function rfCurrentBasis(tf){
+ if(rfUsesEth3Research(tf))return rfEth3Settings.anchor;
  const choice=state?.rf_alert_status?.anchors?.[tf];
  if(!rfAutoEnabled(tf)||!choice)return rfAutoEnabled(tf)?rfDefaults.anchor:rfConfig.anchor;
  const candle=state?.tf===tf?state.candles?.findLast(row=>!row.forming):null;
@@ -7023,16 +7044,23 @@ function rfRender(){
  const enabled=$('rfStudy').checked, panel=$('rfPanel'), summary=$('rfSummary');
  panel.hidden=summary.hidden=!enabled;
  if(!enabled)return;
- const tf=Number($('tf').value), auto=rfAutoEnabled(tf), basis=rfCurrentBasis(tf);
+ const tf=Number($('tf').value), auto=rfAutoEnabled(tf), research=rfUsesEth3Research(tf), basis=rfCurrentBasis(tf);
  const upcoming=auto?state?.rf_alert_status?.anchors?.[tf]?.anchor:null;
- const controlsState=auto+' '+basis;
+ const controlsState=auto+' '+research+' '+basis;
  if(rfControlsState!==controlsState){
   rfControlsState=controlsState;
   for(const input of $('rfFields').querySelectorAll('[data-rf-field]')){
-   if(!rfDisplayFields.has(input.dataset.rfField))input.disabled=auto;
-   if(input.dataset.rfField==='anchor')input.value=basis;
+   const id=input.dataset.rfField;
+   if(!rfDisplayFields.has(id)){
+    input.disabled=auto||research;
+    if(research){
+     if(input.type==='checkbox')input.checked=rfEth3Settings[id];
+     else input.value=rfEth3Settings[id];
+    }
+   }
+   if(id==='anchor')input.value=basis;
   }
-  $('rfReset').disabled=auto;
+  $('rfReset').disabled=auto||research;
  }
  const overlay=rfPositions[rfConfig.panelPosition], target=overlay?$('tvStage403'):$('rfSummarySlot');
  if(summary.parentNode!==target)target.append(summary);
@@ -7053,7 +7081,7 @@ function rfRender(){
   ['신호 기준',rfPercent(value.threshold*100)],['예상 가격 변화',value.expected==null?'—':num(value.expected,2)],
   ['기준 지표',value.anchor==null?'—':num(value.anchor,1)],['ADX',value.adx==null?'—':num(value.adx,1)]);
  const content='<div class="rf-strip"><b>랜덤 포레스트</b><span>'+status+'</span>'+
-  '<small>기준 '+esc(basis)+(auto?' · 자동':'')+(upcoming&&upcoming!==basis?' → '+esc(upcoming)+' (다음 봉)':'')+'</small>'+
+  '<small>기준 '+esc(basis)+(research?' · ETH 3분 검증 설정':auto?' · 자동':'')+(upcoming&&upcoming!==basis?' → '+esc(upcoming)+' (다음 봉)':'')+'</small>'+
   (value?.bull==null?'':'<small>롱 점수 '+rfPercent(value.bull*100)+'</small>')+'</div>'+
   (metrics.length?'<div class="rf-metrics">'+metrics.map(([name,value])=>'<span>'+name+' <b>'+value+'</b></span>').join('')+'</div>':'')+
   (stat&&rfConfig.showBacktest?'<small>확정 '+rfResult.bars+'봉 · 모의 · 수수료 0</small>':'');
@@ -7073,7 +7101,7 @@ function rfRequest(){
  if(!live.length)return;
  for(const row of live)rows.set(row.s,row);
  const bars=[...rows.values()].sort((a,b)=>a.s-b.s).slice(-1500).map(({s,o,h,l,c,v})=>({s,o,h,l,c,v}));
- const config=rfAutoEnabled(tf)?{...rfDefaults,anchor:rfCurrentBasis(tf)}:
+ const config=rfUsesEth3Research(tf)?rfEth3Settings:rfAutoEnabled(tf)?{...rfDefaults,anchor:rfCurrentBasis(tf)}:
   Object.fromEntries(Object.entries(rfConfig).filter(([name])=>!rfDisplayFields.has(name)));
  const key=JSON.stringify([tf,config,live[0].s,bars]);
  if(key===rfKey)return;
@@ -7110,7 +7138,8 @@ function rfPaintPlans(context, tf, first, last, x, y, left, right, top, bottom){
  const step=tf*60000,active=rfActivePlan(rfResult,state.candles,state.forming);
  const history=rfConfig.showHistLines?rfResult.trades.filter(p=>p.end!==null&&p.s<=last&&p.end>=first).slice(-16):[];
  for(const plan of active?[...history,active]:history){
-  const end=plan.end??(plan.s+step*rfConfig.lineLookback);
+  const hold=rfUsesEth3Research(tf)?rfEth3Settings.lineLookback:rfConfig.lineLookback;
+  const end=plan.end??(plan.s+step*hold);
   if(plan.s>last||end<first)continue;
   const x1=Math.max(left,x(Math.max(first,plan.s))),x2=end>last?right:Math.min(right,x(end));
   if(!Number.isFinite(x1)||!Number.isFinite(x2)||x2<x1)continue;
