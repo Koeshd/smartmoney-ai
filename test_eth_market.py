@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -13,6 +14,36 @@ import app
 
 
 class EthMarketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_trend_detector_uses_closed_rows_from_the_requested_market(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            eth_folder = folder / 'markets' / app.ETH_SYMBOL
+            eth_folder.mkdir(parents=True)
+            btc = app.Engine(folder / 'smc900.sqlite3')
+            eth = app.Engine(eth_folder / 'smc900.sqlite3', symbol=app.ETH_SYMBOL)
+            cutoff = app.bucket(app.now(), 3)
+            for stamp in (cutoff - 180000, cutoff):
+                btc.insert(3, stamp, (44000,44100,43900,44050,12), 'ws')
+            btc.db.commit()
+            async with TestClient(TestServer(app.make_app(btc, '', False, eth=eth))) as client:
+                with patch.object(app, 'now', return_value=cutoff + 20000):
+                    async with client.get('/api/trend-detector?tf=3') as response:
+                        self.assertEqual(response.status, 200)
+                        state = await response.json()
+                        self.assertEqual((state['symbol'], state['s'], state['status']),
+                                         (app.SYMBOL, cutoff - 180000, 'warming'))
+                    async with client.get('/eth/api/trend-detector?tf=3') as response:
+                        self.assertEqual(response.status, 200)
+                        state = await response.json()
+                        self.assertEqual((state['symbol'], state['s'], state['status']),
+                                         (app.ETH_SYMBOL, None, 'waiting'))
+                self.assertEqual((await client.get('/api/trend-detector?tf=2')).status, 400)
+                async with client.get('/assets/trend-detector-ui.js') as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertIn('smartMoneyTrendDetector', await response.text())
+                async with client.get('/eth/') as response:
+                    self.assertIn('data-endpoint="/eth/api/trend-detector"', await response.text())
+
     async def test_symbol_pages_and_data_are_isolated(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
