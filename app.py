@@ -6589,6 +6589,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
 <script defer src="/assets/trend-detector-ui.js?v=50128"></script>
+<script defer src="/assets/cvd-ui.js?v=50135"></script>
 <script defer src="/assets/harmonic-detector-ui.js?v=50129"></script>
 <script defer src="/assets/knn-navigator-ui.js?v=50131"></script>
 <script defer src="/assets/ai-follow-ui.js?v=50132"></script>
@@ -6625,7 +6626,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <label><input type="checkbox" id="xgbShowLevels" checked> 진입가·익절·손절선 표시</label>
 <small class="charthelp">모의 평가 · 신호봉 종가 진입 · 3차 목표 또는 손절에 전량 종료 · 1차 목표 이후 본절 이동 · 같은 봉에서 목표와 손절을 모두 터치하면 손절 우선 · 누락봉 제외 · 수수료 0</small>
 </details></section>
-<div hidden><input id="rfStudy" type="checkbox"><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="trendDetector" type="checkbox" aria-controls="trendDetectorPanel"><input id="harmonicDetector" type="checkbox" aria-controls="harmonicDetectorPanel"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
+<div hidden><input id="rfStudy" type="checkbox"><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="trendDetector" type="checkbox" aria-controls="trendDetectorPanel"><input id="cvdPane" type="checkbox" checked><input id="harmonicDetector" type="checkbox" aria-controls="harmonicDetectorPanel"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
 <input id="knnNavigator" type="checkbox" hidden aria-controls="knnNavigatorPanel">
 <input id="aiFollow" type="checkbox" hidden aria-controls="aiFollowPanel">
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
@@ -6818,6 +6819,7 @@ const indicatorCatalog=[
  ['knnNavigator','KNN 추세 내비게이터','trend','유사 가격 추세선 · 평균선 · 방향 배경 · 설정 가능'],
  ['aiFollow','AI 추세추종 롱·숏','trend','EMA 추세와 AI 방향이 일치한 확정봉에 표시'],
  ['harmonicDetector','AI 하모닉 패턴','levels','가틀리·배트·버터플라이·크랩 · 학습 점수로 자동 그림'],
+ ['cvdPane','실제 체결 CVD','flow','아래 창 · Bybit 실제 체결 매수−매도 누적 · 다이버전스'],
  ['externalHeatmap','호가 유동성 히트맵','flow','3분 · 관측된 매수·매도 호가벽'],
  ['externalStudy','외부시장 종합 LONG/SHORT','signal','3분 · 24시간 연구 수집 · 알림 KST 09–21시'],
  ['confluenceStudy','VWAP·수급 종합 LONG/SHORT','signal','3분 · VWAP, OI·CVD, 추세·횡보 합의'],
@@ -6858,6 +6860,7 @@ $('externalStudy').addEventListener('change',syncExternalHeat);
 for(const id of ['externalHeatmap','externalStudy','confluenceStudy','breakoutStudy','absorptionStudy'])$(id).addEventListener('change',draw);
 $('trendCloud').addEventListener('change',draw);
 $('trendDetector').addEventListener('change',draw);
+$('cvdPane').addEventListener('change',draw);
 $('harmonicDetector').addEventListener('change',draw);
 $('knnNavigator').addEventListener('change',draw);
 $('knnNavigatorPanel').addEventListener('smartmoney-knn-settings',draw);
@@ -7886,6 +7889,7 @@ function tvDraw112(){if(!state||state.tf!==Number($('tf').value)||$('page-chart'
   q.cloudLead=lead;
   if(atEnd)tvFitLatest403(ts,bars.length);
  }
+ try{window.smartMoneyCvd?.update(chart,window.LightweightCharts,sorted,state.tf,$('cvdPane').checked)}catch(err){console.warn('cvd',err)}
  tvMarks112();tvLines112();tvXgbLines112(tvLatestVisible44());q.primitive?.requestUpdate?.();tvOHLC112();tvProfileInfo44(tvLatestVisible44());if(!bars.length)tvStatus('TradingView · 캔들 수집 중');else if(!q.rangeLoading)tvStatus('TradingView · 저장봉 '+q.rows.size+'개'+(q.done?' · 과거 끝':''));
 }
 function tvLatestVisible44(range=tv112.chart?.timeScale().getVisibleLogicalRange()){
@@ -8750,6 +8754,8 @@ def make_app(e,password='',run=True,*,eth=None):
         return frontend_response(req, page, 'text/html')
     async def rf_forest_asset(req):
         return web.FileResponse(Path(__file__).with_name('rf-forest.js'),headers={'Content-Type':'application/javascript','Cache-Control':'public, max-age=3600'})
+    async def cvd_asset(req):
+        return web.FileResponse(Path(__file__).with_name('cvd-ui.js'),headers={'Content-Type':'application/javascript','Cache-Control':'public, max-age=3600'})
     async def chart_study_asset(req):
         return web.FileResponse(Path(__file__).with_name(req.match_info['asset']+'-ui.js'),
                                 headers={'Content-Type':'application/javascript','Cache-Control':'public, max-age=3600'})
@@ -9277,6 +9283,7 @@ def make_app(e,password='',run=True,*,eth=None):
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
     app.router.add_get('/assets/rf-forest.js',rf_forest_asset)
+    app.router.add_get('/assets/cvd-ui.js',cvd_asset)
     app.router.add_get('/assets/{asset:trend-detector|harmonic-detector|knn-navigator|ai-follow}-ui.js',chart_study_asset)
     app.router.add_get('/api/bybit-executor',bybit_executor_api)
     app.router.add_post('/api/bybit-executor',bybit_executor_api)

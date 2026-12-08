@@ -5,7 +5,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py chart_research.py external_ensemble.py operations.py xgb_burst.py xgb_reversal.py xgb_entry_research.py xgb_selection.py xgb_selection_seed.json ./
 COPY bybit_candle_repair.json eth_bybit_seed.json.gz ./
-COPY rf-forest.js rf_alerts.py rf_cloud_eval.py rf_cloud_archive.json ./
+COPY rf-forest.js cvd-ui.js rf_alerts.py rf_cloud_eval.py rf_cloud_archive.json ./
 COPY trend_detector.py trend-detector-ui.js ai-follow-ui.js ./
 COPY harmonic_detector.py harmonic-detector-ui.js ./
 COPY knn_navigator.py knn-navigator-ui.js ./
