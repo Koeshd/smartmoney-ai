@@ -939,6 +939,16 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.research_alerts['xgb'] = False
         self.assertIsNone(app.pending_telegram(e, app.now()))
 
+    def test_telegram_dispatch_prioritizes_rf_over_other_research(self):
+        e = self.engine
+        e.telegram = True
+        e.research_alerts.update(rf=True, reversal=True)
+        e.queue_research('reversal', '먼저 대기 중인 후보')
+        e.telegram_ready.clear()
+        e.queue_research('rf', '새 RF 후보')
+        self.assertTrue(e.telegram_ready.is_set())
+        self.assertTrue(app.pending_telegram(e, app.now())['msg'].startswith(app.RESEARCH_ALERT_PREFIX['rf']))
+
     def test_telegram_research_price_buttons_use_korean_labels_and_exact_values(self):
         message = '다중 SMC 연구\n📍 지정가  49,999.50\n🎯 목표가  50,200.00\n🛑 손절가  49,900.25'
         payload = app.telegram_payload('test-chat', message)

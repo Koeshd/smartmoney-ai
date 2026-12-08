@@ -8,6 +8,31 @@ import app
 
 
 class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
+    async def test_direct_confirmation_skips_grace_but_recovery_does_not(self):
+        close=200*rf_alerts.MINUTE
+        stamp=close-rf_alerts.MINUTE
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        rows=[dict(s=s,o=100,h=101,l=99,c=100,v=2,source='aggregate')
+              for s in range(close-90*rf_alerts.MINUTE,close,rf_alerts.MINUTE)]
+        engine=SimpleNamespace(telegram=True,research_alerts={'rf':True},connected=True,ack=True,
+                               last=close,db=db,contiguous=lambda tf,cut,n:rows if (tf,cut)==(1,close) else [])
+        alert=rf_alerts.Alerts(close-rf_alerts.MINUTE)
+        with patch.object(rf_alerts,'calculate',return_value={'1':None}) as model:
+            await alert.tick(engine,lambda:close+1000,lambda *_:'')
+            model.assert_not_called()
+            rows[-1]['source']='ws'
+            await alert.tick(engine,lambda:close+1000,lambda *_:'')
+            self.assertEqual(alert.checked,{1:stamp})
+            self.assertEqual(alert.checked_after_ms,{1:1000})
+            model.assert_called_once()
+
+            repaired=rf_alerts.Alerts(close-rf_alerts.MINUTE)
+            rows[-1]['source']='aggregate'
+            await repaired.tick(engine,lambda:close+rf_alerts.RECOVERY_GRACE_MS,lambda *_:'')
+            self.assertEqual(repaired.checked,{1:stamp})
+            self.assertEqual(model.call_count,2)
+
     async def test_only_new_confirmed_signal_is_queued_once(self):
         step = 3 * rf_alerts.MINUTE
         close = 200 * step

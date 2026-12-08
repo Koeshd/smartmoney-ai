@@ -12,6 +12,8 @@ import subprocess
 FRAMES = (1, 3, 5)
 MINUTE = 60_000
 LIVE_BARS = 350
+WS_CONFIRMED_SOURCES = frozenset(('ws', 'ws_price', 'ws_backup'))
+RECOVERY_GRACE_MS = 16_000
 MODEL_CONFIG = dict(anchor='RSI', anchorLen=14, trendLen=20, momLen=10, lookback=60,
                     numTrees=30, numTreesReg=20, probThreshold=.60, signalCooldown=10,
                     adaptiveOn=True, adaptLookback=5, adaptMaxBoost=.08, atrMultTP=2,
@@ -32,6 +34,8 @@ class Alerts:
         self.since = since
         self.symbol = symbol
         self.checked = {}
+        self.checked_after_ms = {}
+        self.wake = asyncio.Event()
         self.error = ''
 
     async def tick(self, e, clock, alert_time):
@@ -41,12 +45,14 @@ class Alerts:
         frames = {}
         for tf in FRAMES:
             step = tf * MINUTE
-            close = (t-16000) // step * step
+            close = t // step * step
             stamp = close-step
             if close <= self.since or t-close >= MINUTE or self.checked.get(tf, -1) >= stamp:
                 continue
             rows = e.contiguous(tf, close, LIVE_BARS)
             if len(rows) < MODEL_CONFIG['lookback'] + MODEL_CONFIG['trendLen']:
+                continue
+            if t-close < RECOVERY_GRACE_MS and rows[-1].get('source') not in WS_CONFIRMED_SOURCES:
                 continue
             frames[tf] = [{k:r[k] for k in ('s','o','h','l','c','v')} for r in rows]
         if not frames:
@@ -69,6 +75,7 @@ class Alerts:
                     self._enqueue(e, tf, bar, signal, alert_time)
                 checked[tf] = stamp
         self.checked.update(checked)
+        self.checked_after_ms.update({tf:finished-stamp-tf*MINUTE for tf,stamp in checked.items()})
         self.error = ''
 
     def _enqueue(self, e, tf, bar, signal, alert_time):
@@ -91,10 +98,14 @@ class Alerts:
 
     async def loop(self, e, clock, alert_time):
         while True:
+            self.wake.clear()
             try:
                 await self.tick(e, clock, alert_time)
             except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, sqlite3.Error):
                 self.error = '서버 계산 재시도 중'
                 await asyncio.sleep(15)
             else:
-                await asyncio.sleep(3)
+                try:
+                    await asyncio.wait_for(self.wake.wait(), timeout=3)
+                except TimeoutError:
+                    pass
