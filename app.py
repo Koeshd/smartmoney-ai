@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.17-RF-ETH-RECOVERY'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.18-RF-PRICE-LABELS'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6748,7 +6748,13 @@ function rfPaintPlans(context, tf, first, last, x, y, left, right, top, bottom){
    const level=y(price);
    if(!Number.isFinite(level)||level<top+1||level>bottom-1)continue;
    context.strokeStyle=color;context.setLineDash([4,4]);context.beginPath();context.moveTo(x1,level);context.lineTo(x2,level);context.stroke();context.setLineDash([]);
-   if(plan===active){context.font='10px system-ui';context.fillStyle=color;context.fillText(label+(rfConfig.mobile?'':' '+num(price,1)),Math.max(left+2,x2-70),Math.max(top+10,level-4))}
+   if(plan===active){
+    const text=label+' '+num(price,2), maxWidth=right-left-4;
+    if(maxWidth<=0)continue;
+    context.font='10px system-ui';context.fillStyle=color;
+    const width=Math.min(maxWidth,context.measureText(text).width);
+    context.fillText(text,Math.max(left+2,Math.min(right-2,x2)-width),Math.max(top+10,level-4),maxWidth);
+   }
   }
  }
 }
