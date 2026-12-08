@@ -624,6 +624,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(app, 'ClientSession', return_value=session),
               patch.object(app, 'now', return_value=END + 21000),
               patch.object(self.engine.execution11, 'writable', return_value=True),
+              patch.object(self.engine, 'rest_due', {tf:END+app.STEP for tf in app.TFS if tf!=3}),
               patch.object(app.asyncio, 'sleep', side_effect=stop)):
             with self.assertRaises(StopAfterRequest):
                 await app.recover(self.engine)
@@ -634,7 +635,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         older = LATEST - app.STEP
         self.engine.insert(3, older, VALUES, 'ws', {'buy': 2, 'sell': 1})
         self.engine.db.commit()
-        params = await self.recover_first_frame(payload(candle(), candle(older, (1, 2, 1, 2, 1))))
+        params = await self.recover_first_frame(payload(candle()))
+        self.assertEqual(params['start'], LATEST)
         self.assertEqual(params['end'], END - 1)
         with closing(sqlite3.connect(self.db_path)) as db:
             rows = db.execute('SELECT s,c,source,flow_ok FROM candles WHERE tf=3 ORDER BY s').fetchall()
@@ -646,16 +648,16 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.rows(3, END), [])
         self.assertIn(3, self.engine.rest_errors)
 
-    async def test_rest_recovery_switches_hosts_for_unclassified_403(self):
+    async def test_rest_recovery_pauses_on_unclassified_403(self):
         denied = FakeSession(None)
         denied.status = 403
         denied.content = type('Body', (), {'read': unittest.mock.AsyncMock(return_value=b'Forbidden')})()
-        alternate = FakeSession(payload(candle()))
-        with patch.object(denied, 'get', side_effect=[denied, alternate]) as get:
+        with patch.object(denied, 'get', return_value=denied) as get:
             rows, error, wait = await app.read_recovery_candles(self.engine,denied,3,LATEST,END)
-        self.assertEqual([call.args[0] for call in get.call_args_list], [app.REST,app.REST_BACKUP])
-        self.assertEqual((rows,error,wait), ({LATEST:VALUES},'',0))
-        self.assertEqual(self.engine.rest_host,app.REST_BACKUP)
+        self.assertEqual([call.args[0] for call in get.call_args_list], [app.REST])
+        self.assertEqual((rows,wait), ({},660000))
+        self.assertIn('접근 거부',error)
+        self.assertEqual(self.engine.rest_host,app.REST)
 
     async def test_rest_recovery_pauses_all_hosts_for_known_restrictions(self):
         for message, wait in ((b'access too frequent',660000),

@@ -1,7 +1,8 @@
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import gzip
 import json
 from pathlib import Path
+from sqlite3 import connect
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -31,6 +32,40 @@ def engine_at(path, now, symbol=app.ETH_SYMBOL):
 
 
 class CandleRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_candle_only_socket_drains_closed_frame_after_disconnect(self):
+        class EndCycle(Exception):
+            pass
+
+        observed=END+21_000
+        row=dict(zip(('open','high','low','close','volume'),map(str,VALUES)))
+        row.update(start=END-MINUTE,end=END-1,confirm=True)
+        with tempfile.TemporaryDirectory() as root:
+            with engine_at(Path(root)/'eth.sqlite3',observed) as engine:
+                topic=f'kline.1.{engine.symbol}'
+                receiver=app.Receiver111([topic],confirmed_only=True)
+                engine.startup_confirmed_feed922=receiver
+                frames=[
+                    dict(op='subscribe',success=True),
+                    dict(topic=topic,data=[dict(row,confirm=False,start=END+MINUTE),dict(row,start=END,end=END+MINUTE-1),
+                                           dict(row,start=END-3*MINUTE,end=END-1)]),
+                    dict(topic='kline.1.BTCUSDT',data=[row]),
+                    dict(topic=topic,data=[row]),
+                    dict(topic=topic,data=[dict(row,close='55009')]),
+                ]
+                self.assertFalse(app.confirmed_frame922(json.dumps(dict(topic=topic,data=[dict(row,confirm=False)]))))
+                for frame in frames:
+                    raw=json.dumps(frame)
+                    receiver.q.put_nowait((observed,raw,len(raw)))
+                receiver.done.set()
+                with (patch.object(engine.execution11,'writable',return_value=True),
+                      patch.object(app.asyncio,'sleep',side_effect=EndCycle),
+                      self.assertRaises(EndCycle)):
+                    await app.confirmed_feed922(engine)
+                saved=engine.db.execute('SELECT s,c,source FROM candles WHERE tf=1').fetchall()
+                self.assertEqual([tuple(record) for record in saved],[(END-MINUTE,VALUES[3],'ws_backup')])
+                self.assertEqual(engine.confirmed_stream922['saved'],1)
+                self.assertFalse(engine.confirmed_stream922['connected'])
+
     async def test_recovery_checks_next_close_after_a_healthy_cycle(self):
         class EndCycle(Exception):
             pass
@@ -137,3 +172,26 @@ class CandleRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.restore_captured_bybit(engine,btc_path,observed),0)
                 btc_close = engine.db.execute('SELECT c,source FROM candles WHERE tf=1 AND s=?',(stamp,)).fetchone()
                 self.assertEqual(tuple(btc_close),(46820.6,'rest'))
+
+    def test_reviewed_capture_targets_each_symbols_exact_gap(self):
+        capture=Path(app.__file__).with_name('bybit_candle_repair.json')
+        entries=json.loads(capture.read_text(encoding='utf-8'))
+        observed=max(response['time'] for entry in entries for response in entry['responses'].values())+1
+        stamp=1796716500000
+        with tempfile.TemporaryDirectory() as root:
+            for symbol,close in ((app.SYMBOL,47642.7),(app.ETH_SYMBOL,1442.8)):
+                path=Path(root)/symbol/'smc.sqlite3'
+                path.parent.mkdir()
+                with engine_at(path,observed,symbol) as engine:
+                    engine.insert(1,stamp-MINUTE,VALUES,'ws')
+                    engine.insert(1,stamp+MINUTE,VALUES,'ws')
+                    engine.db.commit()
+                self.assertTrue(app.backup_price_store922(path))
+                with engine_at(path,observed,symbol) as restarted:
+                    row=restarted.db.execute('SELECT c,source FROM candles WHERE tf=1 AND s=?',(stamp,)).fetchone()
+                    self.assertEqual(tuple(row),(close,'rest'))
+                    self.assertEqual(restarted.gap_state922(observed)['rest_recovered'],1)
+                snapshot=path.with_name('smc900.before-v50.1.33.sqlite3')
+                with closing(connect(snapshot.as_uri()+'?mode=ro',uri=True)) as backup:
+                    before=backup.execute('SELECT s FROM candles WHERE tf=1 ORDER BY s').fetchall()
+                    self.assertEqual(before,[(stamp-MINUTE,),(stamp+MINUTE,)])

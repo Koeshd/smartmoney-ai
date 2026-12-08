@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
-VERSION='V50.1.32-AI-TREND-FOLLOW'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.33-CANDLE-RECOVERY'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -1532,6 +1532,11 @@ def restore_captured_bybit(e,path,t):
     entries = json.loads(path.read_text(encoding='utf-8'))
     verified = []
     for entry in entries:
+        symbol = entry.get('symbol', SYMBOL)
+        if symbol not in (SYMBOL, ETH_SYMBOL):
+            raise ValueError('Bybit 복구 원본 종목 오류')
+        if symbol != e.symbol:
+            continue
         tf, stamp, responses = entry['interval'], entry['start'], entry['responses']
         if tf not in (1,3,5) or set(responses) != {'api.bybit.com','api.bytick.com'}:
             raise ValueError('Bybit 복구 원본 범위 오류')
@@ -1540,7 +1545,7 @@ def restore_captured_bybit(e,path,t):
         for response in responses.values():
             if not end <= response['time'] <= t:
                 raise ValueError('Bybit 복구 원본 조회 시점 오류')
-            copies.append(parse_rest_candles(response,tf*60000,stamp,end))
+            copies.append(parse_rest_candles(response,tf*60000,stamp,end,symbol=symbol))
         if copies[0].keys() != {stamp} or copies[0] != copies[1]:
             raise ValueError('Bybit 복구 원본 불일치')
         verified.append((tf,stamp,copies[0][stamp]))
@@ -1553,6 +1558,25 @@ def restore_captured_bybit(e,path,t):
             if neighbors == 2:
                 restored += int(e.insert(tf,stamp,values,'rest'))
         return restored
+
+def backup_price_store922(path):
+    """Preserve the existing market DB before enabling the reviewed startup repair."""
+    import shutil
+    if not path.is_file():
+        return True
+    snapshot=path.with_name('smc900.before-v50.1.33.sqlite3')
+    if snapshot.is_file():
+        return True
+    wal=path.with_name(path.name+'-wal')
+    try:
+        needed=path.stat().st_size+(wal.stat().st_size if wal.is_file() else 0)
+        if shutil.disk_usage(path.parent).free<needed+48*1024**2:
+            return False
+        recovery_audit.backup(path,snapshot)
+    except (OSError,sqlite3.Error):
+        return False
+    return True
+
 
 def archive_day10(day,opener=urllib.request.urlopen):
     # Official public trade archive only; do not invent empty bars or infer book snapshots.
@@ -4894,8 +4918,9 @@ for(const k of keys)$(k).addEventListener('input',()=>{editing=true;preview401()
 </script></body></html>'''
 
 class Engine:
-    def __init__(self,path,*,symbol=SYMBOL,price_seed=None):
+    def __init__(self,path,*,symbol=SYMBOL,price_seed=None,reviewed_capture=True):
         if symbol not in (SYMBOL,ETH_SYMBOL):raise ValueError('지원하지 않는 종목')
+        self.reviewed_capture922=reviewed_capture
         self.symbol=symbol
         self.research_market=symbol!=SYMBOL
         self.db=sqlite3.connect(path);self.db.row_factory=sqlite3.Row;self.db.execute('PRAGMA journal_mode=WAL');self.db.execute('PRAGMA synchronous=NORMAL')
@@ -4945,24 +4970,30 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
             saved=self.db.execute('SELECT v FROM meta922 WHERE k=?',('research_alert_'+kind,)).fetchone()
             if saved is not None:self.research_alerts[kind]=saved[0]=='1'
         self.backup922=False;self.backup_error922='';self.backup_last922=0;self.recovered922=0;self.archive_price922='대기';self.last_fast922=0
+        self.confirmed_stream922=dict(connected=False,last_at=None,saved=0,error='')
         self.rest_host = REST
         self.rest_recovered = 0
         self.rest_host_status = {}
         try:
-            captured = 0 if self.research_market else restore_captured_bybit(self,Path(__file__).with_name('bybit_candle_repair.json'),now())
+            captured=0
+            if self.reviewed_capture922:
+                captured=restore_captured_bybit(self,Path(__file__).with_name('bybit_candle_repair.json'),now())
+            else:
+                self.rest_host_status['Bybit 이중 확인 원본']='SQLite 백업 미확보 · 원본 묶음 적용 대기'
             if captured:
                 self.rest_recovered = captured
                 self.rest_host_status['Bybit 이중 확인 원본'] = f'누락 확정봉 {captured}개 복구'
         except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
             self.rest_host_status['Bybit 이중 확인 원본'] = '복구 묶음 검증 실패'
-        saved = dict(self.db.execute("SELECT k,v FROM meta922 WHERE k IN ('rest403_until','rest_shared_until')"))
+        saved = dict(self.db.execute("SELECT k,v FROM meta922 WHERE k IN ('rest403_until','rest_shared_until','rest_shared_issue')"))
         # Legacy entries stored a blanket one-hour delay for every 403. Honor
         # at least ten minutes before the first classified probe.
         shared = max(int(saved.get('rest_shared_until',0)),
                      int(saved.get('rest403_until',0))-50*60000)
         if shared > now():
             self.rest_due={tf:shared for tf in TFS}
-            self.rest_error='Bybit REST · 재요청 제한 유지'
+            self.rest_error=saved.get('rest_shared_issue') or 'Bybit REST · 재요청 제한 유지'
+            self.rest_errors={tf:self.rest_error for tf in TFS}
         self.db.commit();self.fast_repair922(now(),force=True)
     def price922(self,tf,s,vals,source='ws_price'):
         # Confirmed price persisted immediately, independent of later flow validation.
@@ -5066,7 +5097,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
             result[str(tf)]=dict(total=total,continuous=n,saved_tail=tail,latest=rows[-1]['s'] if rows else None,expected=last,missing=len(missing),missing_times=missing[-8:],delayed=bool(rows and rows[-1]['s']<last))
         status=recovery_audit.candle_status(self.db,result,self.rest_errors,self.rest_due,t)
         return dict(frames=result,price_recovery=status,recovered=self.recovered922,backup=self.backup922 and 0<=t-self.backup_last922<90000,backup_error=self.backup_error922,archive=self.archive_price922,local_repaired=self.local_repaired1311,local_repair_error=self.local_repair_error1311,
-                    rest_recovered=self.rest_recovered,rest_hosts=dict(self.rest_host_status))
+                    rest_recovered=self.rest_recovered,rest_hosts=dict(self.rest_host_status),confirmed_stream=dict(self.confirmed_stream922))
     def init904(self):
         self.db.executescript("""CREATE TABLE IF NOT EXISTS quality904(s INTEGER PRIMARY KEY, reason TEXT, book_reason TEXT, expected REAL, observed REAL, error_ratio REAL, book_n INTEGER, rejected INTEGER, duplicate INTEGER, session INTEGER);
 CREATE TABLE IF NOT EXISTS sample904(s INTEGER,mode TEXT,side INTEGER,cohort TEXT,x TEXT,p REAL,base REAL,due INTEGER,tp REAL,sl REAL,entry REAL,last INTEGER,status TEXT,net REAL,y INTEGER,PRIMARY KEY(s,mode,side));
@@ -5591,31 +5622,43 @@ async def archive904(e):
         except Exception as ex:e.archive_status='공식 CSV 복구 실패 · '+type(ex).__name__+(': '+str(ex)[:120] if isinstance(ex,ValueError) else '')+(' HTTP '+str(ex.code) if hasattr(ex,'code') else '')
         await asyncio.sleep(3600)
 
-def archive_minutes922(day, targets, opener=urllib.request.urlopen):
-    url=f'https://public.bybit.com/trading/{SYMBOL}/{SYMBOL}{day}.csv.gz'
+class BoundedArchive922:
+    def __init__(self, stream, deadline):
+        self.stream=stream
+        self.deadline=deadline
+        self.size=0
+
+    def read(self, size):
+        if time.monotonic()>self.deadline:
+            raise ValueError('archive download timeout')
+        data=self.stream.read(size)
+        self.size+=len(data)
+        if self.size>384*1024*1024:
+            raise ValueError('archive download limit')
+        return data
+
+
+def archive_minutes922(day, targets, opener=urllib.request.urlopen, *, symbol=SYMBOL):
+    if symbol not in (SYMBOL,ETH_SYMBOL):
+        raise ValueError('archive market mismatch')
+    day=datetime.date.fromisoformat(day).isoformat()
+    url=f'https://public.bybit.com/trading/{symbol}/{symbol}{day}.csv.gz'
     start=int(datetime.datetime.fromisoformat(day).replace(tzinfo=datetime.timezone.utc).timestamp()*1000);until=start+86400000
-    deadline=time.monotonic()+120;data={};seen=set()
-    with tempfile.TemporaryFile() as f:
-        with opener(url,timeout=15) as src:
-            size=0
-            while True:
-                chunk=src.read(1024*1024)
-                if not chunk:break
-                size+=len(chunk)
-                if size>128*1024*1024 or time.monotonic()>deadline:raise ValueError('archive download limit')
-                f.write(chunk)
-        f.seek(0)
-        with gzip.open(f,'rt',encoding='utf-8-sig',newline='') as stream:
+    deadline=time.monotonic()+240;data={};seen=set()
+    # The compressed BTC daily archive can exceed 128 MiB. Stream without writing
+    # the download into temporary storage shared with the trading service.
+    with opener(url,timeout=15) as src:
+        with gzip.open(BoundedArchive922(src,deadline),'rt',encoding='utf-8-sig',newline='') as stream:
             reader=csv.DictReader(stream)
             if not {'timestamp','symbol','side','size','price','trdMatchID'}<=set(reader.fieldnames or []):raise ValueError('archive schema')
             for i,r in enumerate(reader):
-                if i%4096==0 and (i>8000000 or time.monotonic()>deadline):raise ValueError('archive parse limit')
+                if i%4096==0 and (i>16000000 or time.monotonic()>deadline):raise ValueError('archive parse limit')
                 ts=float(r['timestamp'])
                 if not math.isfinite(ts) or not start<=ts*1000<until:raise ValueError('archive day mismatch')
                 a=bucket(int(ts*1000),1)
                 if a not in targets:continue
                 px=float(r['price']);q=float(r['size']);ident=r['trdMatchID']
-                if r['symbol']!=SYMBOL or r['side'] not in ('Buy','Sell') or not ident or len(ident)>128 or not all(math.isfinite(x) and x>0 for x in (px,q)):raise ValueError('archive invalid trade')
+                if r['symbol']!=symbol or r['side'] not in ('Buy','Sell') or not ident or len(ident)>128 or not all(math.isfinite(x) and x>0 for x in (px,q)):raise ValueError('archive invalid trade')
                 if ident in seen or len(seen)>=300000:raise ValueError('archive duplicate/limit')
                 seen.add(ident)
                 if a not in data:data[a]=[px,px,px,px,q,ts,ts,False,False];continue
@@ -5643,32 +5686,64 @@ def apply_archive922(e, anchors, result):
             if x not in old:n+=int(e.insert(1,x,result[x],'archive_price'))
     e.db.commit();return n
 
+def next_archive_gap922(db,t):
+    end=t//86400000*86400000
+    for day_end in (end,end-86400000):
+        day_start=day_end-86400000
+        day=datetime.datetime.fromtimestamp(day_start/1000,datetime.timezone.utc).date().isoformat()
+        key='price_archive:'+day
+        last=db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()
+        if last and t-int(last[0])<21600000:
+            continue
+        cursor_key='price_archive_cursor:'+day
+        old_cursor=db.execute('SELECT v FROM meta922 WHERE k=?',(cursor_key,)).fetchone()
+        cursor=tuple(json.loads(old_cursor[0])) if old_cursor else (day_start-1,0)
+        def anchors_after(position):
+            return db.execute("""SELECT c.tf,c.s,c.o,c.h,c.l,c.c,c.v FROM candles c
+                WHERE c.tf IN (3,5) AND c.s>=? AND c.s<? AND (c.s,c.tf)>(?,?)
+                  AND c.source IN ('ws','ws_price','rest','ws_backup','legacy_flow')
+                  AND (SELECT count(*) FROM candles m WHERE m.tf=1
+                       AND m.s>=c.s AND m.s<c.s+c.tf*60000)<c.tf
+                ORDER BY c.s,c.tf LIMIT 48""",(day_start,day_end,*position)).fetchall()
+        rows=anchors_after(cursor)
+        if not rows and old_cursor:
+            rows=anchors_after((day_start-1,0))
+        if rows:
+            return day,key,cursor_key,(rows[-1][1],rows[-1][0]),{(r[0],r[1]):tuple(r[2:]) for r in rows}
+    return None
+
+
 async def archive_gap922(e):
     while True:
         if not e.execution11.writable(now()) or e.execution11.disk_mode!='normal':await asyncio.sleep(60);continue
         try:
             if os.getenv('SMC_ARCHIVE','1')!='1':e.archive_price922='비활성';await asyncio.sleep(600);continue
-            t=now();end=t//86400000*86400000;start=end-2*86400000
-            anchors={}
-            # Only completed UTC days; never fabricate missing minutes from coarse OHLC alone.
-            for r in e.db.execute("SELECT tf,s,o,h,l,c,v FROM candles WHERE tf IN (3,5) AND s>=? AND s<? AND source IN ('ws','rest','ws_backup','legacy_flow') ORDER BY s DESC",(start,end)):
-                tf,a=r[0],r[1];n=e.db.execute('SELECT count(*) FROM candles WHERE tf=1 AND s>=? AND s<?',(a,a+tf*60000)).fetchone()[0]
-                if n<tf:anchors[(tf,a)]=tuple(r[2:])
-                if len(anchors)>=48:break
-            groups=defaultdict(dict)
-            for (tf,a),v in anchors.items():groups[datetime.datetime.fromtimestamp(a/1000,datetime.timezone.utc).date().isoformat()][(tf,a)]=v
-            for day,group in groups.items():
-                key='price_archive:'+day;last=e.db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()
-                if last and t-int(last[0])<21600000:continue
-                e.db.execute('INSERT OR REPLACE INTO meta922 VALUES(?,?)',(key,str(t)));e.db.commit();e.archive_price922=day+' 공식 CSV 검증 중'
-                targets={a+i*60000 for tf,a in group for i in range(tf)};data=await asyncio.to_thread(archive_minutes922,day,targets);n=apply_archive922(e,group,data);e.recovered922+=n;e.fast_repair922(now(),force=True);e.archive_price922=f'{day} 검증 복구 {n}개';break
-            else:e.archive_price922='완료 UTC 날짜의 복구 대상/재시도 대기'
+            t=now()
+            window=next_archive_gap922(e.db,t)
+            if window:
+                day,key,cursor_key,cursor,anchors=window
+                with e.db:
+                    e.db.execute('INSERT OR REPLACE INTO meta922 VALUES(?,?)',(key,str(t)))
+                e.archive_price922=day+' 공식 CSV 검증 중'
+                targets={a+i*60000 for tf,a in anchors for i in range(tf)}
+                data=await asyncio.to_thread(archive_minutes922,day,targets,symbol=e.symbol)
+                if e.execution11.writable(now()) and e.execution11.disk_mode=='normal':
+                    n=apply_archive922(e,anchors,data)
+                    with e.db:
+                        e.db.execute('INSERT OR REPLACE INTO meta922 VALUES(?,?)',(cursor_key,json.dumps(cursor)))
+                    e.recovered922+=n
+                    if n:
+                        e.fast_repair922(now(),force=True)
+                        e.rf_alerts.wake.set()
+                    e.archive_price922=f'{day} 검증 복구 {n}개'
+            else:
+                e.archive_price922='완료 UTC 날짜의 복구 대상/재시도 대기'
         except asyncio.CancelledError:raise
         except Exception as ex:e.archive_price922='가격 CSV 복구 실패 · '+type(ex).__name__+(': '+str(ex)[:120] if isinstance(ex,ValueError) else '')
         await asyncio.sleep(1800)
 
 async def backup922(e):
-    args=[f'kline.{tf}.{e.symbol}' for tf in TFS]+[f'publicTrade.{e.symbol}',f'tickers.{e.symbol}'];delay=1
+    args=[f'publicTrade.{e.symbol}',f'tickers.{e.symbol}'];delay=1
     while True:
         if not e.execution11.writable(now()):await asyncio.sleep(10);continue
         receiver=Receiver111(args);ack=False;ack_since=None;started_connect=time.monotonic()
@@ -5690,12 +5765,6 @@ async def backup922(e):
                     topic=p.get('topic','')
                     if ack and topic==f'publicTrade.{e.symbol}':e.execution11.tape_feed(p,t,'backup')
                     elif ack and topic==f'tickers.{e.symbol}':e.execution11.funding_feed(p,t,'backup')
-                    elif ack and topic in args and topic.startswith('kline.'):
-                        tf=int(topic.split('.')[1]);step=tf*60000
-                        for x in p.get('data',[]):
-                            if x.get('confirm') is not True:continue
-                            a=int(x['start']);v=tuple(float(x[k]) for k in ('open','high','low','close','volume'))
-                            if a%step==0 and a+step<=t+5000 and valid(*v):e.recovered922+=int(e.price922(tf,a,v,'ws_backup'))
                     if ack:e.backup_last922=t;e.backup_error922=''
                 if ack and time.monotonic()-ack_since>=60:delay=1
                 if not ack and time.monotonic()-started_connect>30:raise ConnectionError('보조 구독 응답 지연')
@@ -5710,8 +5779,9 @@ async def backup922(e):
 
 class Receiver111:
     """Socket owns its own event loop. The engine remains the sole live SQLite writer."""
-    def __init__(self,args):
+    def __init__(self,args,*,confirmed_only=False):
         self.args=args;self.q=queue.Queue(maxsize=512);self.stop=threading.Event();self.done=threading.Event();self.lock=threading.Lock();self.bytes=0;self.error='';self.overflow=False
+        self.confirmed_only=confirmed_only
         self.thread=threading.Thread(target=self.run,daemon=True,name='smc-ws-receiver')
     def run(self):
         try:asyncio.run(self.receive())
@@ -5727,10 +5797,12 @@ class Receiver111:
                     t=now()
                     if m is not None:
                         if m.type!=WSMsgType.TEXT:raise ConnectionError('WebSocket 종료')
-                        raw=m.data;n=len(raw.encode());last=time.monotonic()
-                        with self.lock:
-                            if self.bytes+n>12*1024**2 or self.q.full():self.overflow=True;raise ConnectionError('수신 큐 초과 · 불완전 구간 제외')
-                            self.q.put_nowait((t,raw,n));self.bytes+=n
+                        raw=m.data;last=time.monotonic()
+                        if not self.confirmed_only or confirmed_frame922(raw):
+                            n=len(raw.encode())
+                            with self.lock:
+                                if self.bytes+n>12*1024**2 or self.q.full():self.overflow=True;raise ConnectionError('수신 큐 초과 · 불완전 구간 제외')
+                                self.q.put_nowait((t,raw,n));self.bytes+=n
                     if time.monotonic()-ping>=20:await ws.send_json({'op':'ping'});ping=time.monotonic()
                     if time.monotonic()-last>35:raise ConnectionError('실시간 수신 지연')
     def pop(self):
@@ -5738,6 +5810,104 @@ class Receiver111:
             try:t,raw,n=self.q.get_nowait()
             except queue.Empty:return None
             self.bytes-=n;return t,raw
+
+
+def confirmed_frame922(raw):
+    try:
+        frame=json.loads(raw)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(frame, dict):
+        return False
+    if frame.get('op')=='subscribe':
+        return True
+    data=frame.get('data')
+    return isinstance(data,list) and any(isinstance(row,dict) and row.get('confirm') is True for row in data)
+
+
+def save_confirmed_frame922(e, frame, received):
+    topic=frame.get('topic','')
+    allowed={f'kline.{tf}.{e.symbol}':tf for tf in TFS}
+    tf=allowed.get(topic) if isinstance(topic,str) else None
+    data=frame.get('data')
+    if tf is None or not isinstance(data,list):
+        return 0
+    step=tf*60000
+    count=0
+    for row in data:
+        if not isinstance(row,dict) or row.get('confirm') is not True:
+            continue
+        try:
+            stamp=int(str(row['start']))
+            values=tuple(float(row[key]) for key in ('open','high','low','close','volume'))
+            boundary=stamp+step
+            # Bybit's end timestamp is inclusive.
+            if 'end' in row and int(str(row['end']))!=boundary-1:
+                continue
+        except (KeyError,TypeError,ValueError,OverflowError):
+            continue
+        if stamp>=0 and stamp%step==0 and boundary<=received and valid(*values):
+            count+=int(e.price922(tf,stamp,values,'ws_backup'))
+    return count
+
+
+def start_confirmed_feed922(symbol):
+    receiver=Receiver111([f'kline.{tf}.{symbol}' for tf in TFS],confirmed_only=True)
+    receiver.thread.start()
+    return receiver
+
+
+async def confirmed_feed922(e):
+    """Persist closed-price frames even when the transport ends with frames queued."""
+    receiver=getattr(e,'startup_confirmed_feed922',None)
+    state=e.confirmed_stream922
+    delay=1
+    while True:
+        if not e.execution11.writable(now()):
+            if receiver:
+                receiver.stop.set()
+                if receiver.thread.is_alive():await asyncio.to_thread(receiver.thread.join,17)
+                receiver=None
+            await asyncio.sleep(10)
+            continue
+        receiver=receiver or start_confirmed_feed922(e.symbol)
+        ack_since=None
+        connect_started=time.monotonic()
+        try:
+            while e.execution11.writable(now()):
+                item=receiver.pop()
+                if item is None:
+                    if receiver.done.is_set():
+                        raise ConnectionError(receiver.error or '확정봉 수신 종료')
+                    if ack_since is None and time.monotonic()-connect_started>30:
+                        raise ConnectionError('확정봉 구독 응답 지연')
+                    await asyncio.sleep(.05)
+                    continue
+                received,raw=item
+                frame=json.loads(raw)
+                if frame.get('op')=='subscribe':
+                    if not frame.get('success'):
+                        raise ConnectionError('확정봉 구독 거부')
+                    ack_since=time.monotonic()
+                    state.update(connected=True,error='')
+                elif ack_since is not None:
+                    state['last_at']=received
+                    state['saved']+=save_confirmed_frame922(e,frame,received)
+                    if time.monotonic()-ack_since>=60:
+                        delay=1
+            state['error']='저장 공간 보호 중지'
+        except asyncio.CancelledError:
+            raise
+        except (ConnectionError,sqlite3.Error) as ex:
+            if isinstance(ex,sqlite3.Error):e.db.rollback()
+            state['error']=str(ex)[:100]
+        finally:
+            state['connected']=False
+            receiver.stop.set()
+            if receiver.thread.is_alive():await asyncio.to_thread(receiver.thread.join,17)
+        receiver=None
+        await asyncio.sleep(delay+random.uniform(0,delay*.15))
+        delay=min(30,delay*2)
 
 async def collect(e):
     args=[f'publicTrade.{e.symbol}',f'orderbook.50.{e.symbol}',f'tickers.{e.symbol}',f'allLiquidation.{e.symbol}']+[f'kline.{tf}.{e.symbol}' for tf in TFS]
@@ -5909,11 +6079,11 @@ async def collect_coinbase42(e):
 
 def rest_denial(status, body):
     message = body.lower()
-    if any(s in message for s in ('restricted location', 'country', 'region', 'jurisdiction', 'geographic')):
-        return '접속 지역 제한', 3600000
     if status == 429 or any(s in message for s in ('too frequent', 'rate limit', 'too many requests')):
         return '요청량 제한', 660000
-    return '접근 거부 · 사유 미확인', 0
+    if status == 451 or any(s in message for s in ('restricted location', 'country', 'region', 'jurisdiction', 'geographic')):
+        return '접속 지역 제한', 3600000
+    return '접근 거부 · 사유 미확인', 660000
 
 
 async def read_recovery_candles(e, sess, tf, begin, end):
@@ -5926,24 +6096,29 @@ async def read_recovery_candles(e, sess, tf, begin, end):
         try:
             async with sess.get(url, params=params) as resp:
                 status = getattr(resp,'status',200)
-                if status in (403,429):
-                    body = (await resp.content.read(2048)).decode('utf-8','replace')
+                if status in (401,403,429,451):
+                    try:
+                        body = (await resp.content.read(2048)).decode('utf-8','replace')
+                    except (ClientError, asyncio.TimeoutError, OSError):
+                        body = ''
                     reason, cooldown = rest_denial(status,body)
                     error = f'HTTP {status} · {reason}'
                     e.rest_host_status[name] = error
                     errors.append(f'{name} {error}')
-                    if cooldown:
-                        return {}, ' / '.join(errors), cooldown
-                    continue
+                    return {}, ' / '.join(errors), cooldown
                 resp.raise_for_status()
                 payload = await resp.json()
             if isinstance(payload,dict) and payload.get('retCode') in (10006,10429):
+                e.rest_host_status[name] = '요청량 제한'
                 return {}, name+' · 요청량 제한', 660000
             if isinstance(payload,dict) and payload.get('retCode') in (10009,10024):
+                e.rest_host_status[name] = 'API 접속 제한'
                 return {}, name+' · API 접속 제한', 3600000
             rows = parse_rest_candles(payload,step,begin,end,symbol=e.symbol)
             if not rows:
-                raise ValueError('확정봉 응답 없음')
+                e.rest_host_status[name] = '요청한 확정봉 미수신'
+                errors.append(f'{name} 요청한 확정봉 미수신')
+                continue
             e.rest_host = url
             e.rest_host_status[name] = '확정봉 검증 성공'
             return rows, '', 0
@@ -5952,8 +6127,23 @@ async def read_recovery_candles(e, sess, tf, begin, end):
             error = f'HTTP {code}' if code else '응답 검증 실패' if isinstance(ex,ValueError) else '연결 실패'
             e.rest_host_status[name] = error
             errors.append(f'{name} {error}')
-    cooldown = 660000 if any('HTTP 403' in error for error in errors) else 0
-    return {}, ' / '.join(errors), cooldown
+            if isinstance(ex,ValueError) or (code and code not in (408,425) and not 500<=code<=599):
+                break
+    return {}, ' / '.join(errors), 0
+
+
+def rest_repair_range(db,tf,end):
+    """Fetch a bounded contiguous run of missing candles, prioritizing the recent window."""
+    step=tf*60000
+    first=end-350*step
+    saved={r[0] for r in db.execute('SELECT s FROM candles WHERE tf=? AND s>=? AND s<?',(tf,first,end))}
+    latest_missing=next((s for s in range(end-step,first-step,-step) if s not in saved),None)
+    if latest_missing is None:
+        return None
+    begin=latest_missing
+    while begin>max(first,latest_missing-29*step) and begin-step not in saved:
+        begin-=step
+    return begin,latest_missing+step
 
 
 async def recover(e):
@@ -5961,26 +6151,29 @@ async def recover(e):
         while True:
             if not e.execution11.writable(now()):await asyncio.sleep(60);continue
             e.fast_repair922(now())
-            for tf in (3,1,5,15,60,240):
+            for tf in TFS:
                 if now()<e.rest_due.get(tf,0):continue
                 end = bucket(now() - 20000, tf)
-                gap = operations.missing_price_window(e.db,tf,end)
+                gap = rest_repair_range(e.db,tf,end)
                 if gap is None:
                     e.rest_errors.pop(tf,None)
                     e.rest_due.pop(tf,None)
                     continue
-                begin, _, _ = gap
-                rows, error, cooldown = await read_recovery_candles(e,sess,tf,begin,end)
+                begin,stop=gap
+                rows, error, cooldown = await read_recovery_candles(e,sess,tf,begin,stop)
                 inserted=0
-                if rows:
+                if rows and e.execution11.writable(now()):
                     repaired_at=now()
                     inserted=recovery_audit.record_official_candles(e,tf,rows,repaired_at)
                     e.rest_recovered+=inserted
                     if inserted:
                         e.fast_repair922(repaired_at,force=tf in (1,3))
                         e.rf_alerts.wake.set()
-                    remaining = operations.missing_price_window(e.db,tf,end)
-                    error = f'공식 REST 일부 복구 · 미수신 {remaining[2]}봉' if remaining else ''
+                    remaining = rest_repair_range(e.db,tf,end)
+                    if remaining:
+                        still_requested=begin<=remaining[0]<stop
+                        if still_requested:
+                            error='공식 REST 일부 복구 · 요청 구간 미수신' if inserted else '공식 REST 진전 없음 · 요청 구간 미수신'
                 if error:
                     e.rest_errors[tf] = error
                 else:
@@ -5991,10 +6184,11 @@ async def recover(e):
                     e.rest_due.pop(tf,None)
                 if cooldown:
                     with e.db:
-                        e.db.execute("INSERT OR REPLACE INTO meta922 VALUES('rest_shared_until',?)",
-                                     (str(e.rest_due[tf]),))
+                        e.db.executemany("INSERT OR REPLACE INTO meta922 VALUES(?,?)",
+                                         (('rest_shared_until',str(e.rest_due[tf])),('rest_shared_issue',error)))
                     for other in TFS:
                         e.rest_due[other]=max(e.rest_due.get(other,0),e.rest_due[tf])
+                        if other!=tf:e.rest_errors[other]=error
                     break
                 await asyncio.sleep(.15)
             e.rest_error=' / '.join(f'{tf}분: {err}' for tf,err in sorted(e.rest_errors.items()))
@@ -8832,7 +9026,7 @@ def make_app(e,password='',run=True,*,eth=None):
         async def eth_lifecycle(app):
             tasks=[]
             if run:
-                public_workers=(collect,backup922,collect_coinbase42,recover,notify,lag111,
+                public_workers=(confirmed_feed922,collect,backup922,collect_coinbase42,recover,archive_gap922,notify,lag111,
                                 multi_loop915,terminal20_loop,smc_learning_loop,confluence_alert_loop)
                 tasks=[asyncio.create_task(worker(e)) for worker in public_workers]
                 tasks.extend(asyncio.create_task(job) for job in (e.terminal20.xgb.loop(),
@@ -9033,7 +9227,7 @@ def make_app(e,password='',run=True,*,eth=None):
             await asyncio.sleep(60)
 
     async def lifecycle(app):
-        tasks=[asyncio.create_task(f(e)) for f in (collect,backup922,collect_coinbase42,recover,funding_recover42,funding_reconnect42,notify,archive904,archive_gap922,multi_loop915,research_loop10,lag111,macro_loop131,macro_tick131,terminal20_loop,auto40_loop,ledger_backup_loop)] if run else []
+        tasks=[asyncio.create_task(f(e)) for f in (confirmed_feed922,collect,backup922,collect_coinbase42,recover,funding_recover42,funding_reconnect42,notify,archive904,archive_gap922,multi_loop915,research_loop10,lag111,macro_loop131,macro_tick131,terminal20_loop,auto40_loop,ledger_backup_loop)] if run else []
         if run:
             tasks.append(asyncio.create_task(e.terminal20.xgb.loop()))
             tasks.append(asyncio.create_task(e.terminal20.burst.loop()))
@@ -9079,6 +9273,14 @@ if __name__=='__main__':
     folder=Path(os.getenv('DATA_DIR','/data'));folder.mkdir(parents=True,exist_ok=True)
     eth_folder=folder/'markets'/ETH_SYMBOL
     eth_folder.mkdir(parents=True,exist_ok=True)
-    eth=Engine(eth_folder/'smc900.sqlite3',symbol=ETH_SYMBOL,
-               price_seed=Path(__file__).with_name('eth_bybit_seed.json.gz'))
-    web.run_app(make_app(Engine(folder/'smc900.sqlite3'),os.getenv('DASH_PASSWORD',''),eth=eth),host='0.0.0.0',port=int(os.getenv('PORT','8080')),access_log=None)
+    # Open public candle sockets before loading the research and trading databases.
+    startup_feeds={symbol:start_confirmed_feed922(symbol) for symbol in (SYMBOL,ETH_SYMBOL)}
+    btc_path,eth_path=folder/'smc900.sqlite3',eth_folder/'smc900.sqlite3'
+    btc_backup,eth_backup=backup_price_store922(btc_path),backup_price_store922(eth_path)
+    eth_seed=Path(__file__).with_name('eth_bybit_seed.json.gz') if eth_backup else None
+    eth=Engine(eth_path,symbol=ETH_SYMBOL,price_seed=eth_seed,reviewed_capture=eth_backup)
+    btc=Engine(btc_path,reviewed_capture=btc_backup)
+    print(f'Pre-repair SQLite backup BTC={btc_backup} ETH={eth_backup}',flush=True)
+    for engine in (btc,eth):
+        engine.startup_confirmed_feed922=startup_feeds[engine.symbol]
+    web.run_app(make_app(btc,os.getenv('DASH_PASSWORD',''),eth=eth),host='0.0.0.0',port=int(os.getenv('PORT','8080')),access_log=None)

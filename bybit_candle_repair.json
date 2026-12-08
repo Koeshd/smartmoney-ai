@@ -334,5 +334,103 @@
     },
     "interval": 1,
     "start": 1796693580000
+  },
+  {
+    "responses": {
+      "api.bytick.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796716500000",
+              "47627.8",
+              "47643.7",
+              "47610",
+              "47642.7",
+              "15.834",
+              "754094.1996"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796717113089
+      },
+      "api.bybit.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796716500000",
+              "47627.8",
+              "47643.7",
+              "47610",
+              "47642.7",
+              "15.834",
+              "754094.1996"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796717113198
+      }
+    },
+    "interval": 1,
+    "start": 1796716500000,
+    "symbol": "BTCUSDT"
+  },
+  {
+    "responses": {
+      "api.bytick.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "ETHUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796716500000",
+              "1441.93",
+              "1442.87",
+              "1441.93",
+              "1442.8",
+              "487.66",
+              "703350.2896"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796717113271
+      },
+      "api.bybit.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "ETHUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796716500000",
+              "1441.93",
+              "1442.87",
+              "1441.93",
+              "1442.8",
+              "487.66",
+              "703350.2896"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796717113376
+      }
+    },
+    "interval": 1,
+    "start": 1796716500000,
+    "symbol": "ETHUSDT"
   }
 ]
