@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
-VERSION='V50.1.30-KNN-NAVIGATOR'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.31-KNN-PRICE-ACTION'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6389,7 +6389,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
 <script defer src="/assets/trend-detector-ui.js?v=50128"></script>
 <script defer src="/assets/harmonic-detector-ui.js?v=50129"></script>
-<script defer src="/assets/knn-navigator-ui.js?v=50130"></script>
+<script defer src="/assets/knn-navigator-ui.js?v=50131"></script>
 </head><body data-symbol="__MARKET_SYMBOL__">
 <header class="terminal-header">
   <div class="terminal-brand"><span class="logo" aria-hidden="true">◈</span><h1>SmartMoney <b>SMC</b></h1></div>

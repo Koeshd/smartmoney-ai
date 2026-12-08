@@ -10,7 +10,7 @@
   const modelKeys = ['price', 'target', 'price_period', 'target_period', 'neighbors', 'smoothing'];
   const averages = { sma: '단순 이동평균 (SMA)', wma: '가중 이동평균 (WMA)', ema: '지수 이동평균 (EMA)', hma: '헐 이동평균 (HMA)' };
   const priceOptions = { hl2: '고가·저가 평균 (HL2)', vwap: '거래량 가중 평균 (VWAP)', ...averages };
-  const targetOptions = { price_action: '가격 흐름 (RMA)', vwap: '거래량 가중 평균 (VWAP)', volatility: '변동성 (ATR)', ...averages };
+  const targetOptions = { price_action: '프라이스 액션 (Price Action)', vwap: '거래량 가중 평균 (VWAP)', volatility: '변동성 (ATR)', ...averages };
   const ranges = { price_period: [2, 200], target_period: [2, 200], neighbors: [2, 200], smoothing: [2, 500] };
   const directionLabels = { 1: '상승', '-1': '하락', 0: '중립' };
   const clock = new Intl.DateTimeFormat('ko-KR', {
