@@ -5,8 +5,8 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-import harmonic_detector, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
-VERSION='V50.1.29-AI-HARMONICS'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+import harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
+VERSION='V50.1.30-KNN-NAVIGATOR'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6389,6 +6389,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
 <script defer src="/assets/trend-detector-ui.js?v=50128"></script>
 <script defer src="/assets/harmonic-detector-ui.js?v=50129"></script>
+<script defer src="/assets/knn-navigator-ui.js?v=50130"></script>
 </head><body data-symbol="__MARKET_SYMBOL__">
 <header class="terminal-header">
   <div class="terminal-brand"><span class="logo" aria-hidden="true">◈</span><h1>SmartMoney <b>SMC</b></h1></div>
@@ -6408,6 +6409,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <section id="page-chart" class="page" aria-label="__MARKET_SYMBOL__ 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" data-go="signals"><span>__MARKET_VERDICT__</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><small id="chartJumpStatus50" hidden role="status"></small><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">__MARKET_ICON__</span><span class="asset-name"><b>__MARKET_SYMBOL__</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><article id="chart"><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>__MARKET_SYMBOL__.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="trendCloudStatus" hidden aria-live="polite"><strong>AI 수급 구름</strong><span>확정봉 수신 대기</span></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
 <section id="trendDetectorPanel" data-endpoint="/api/trend-detector" hidden></section>
 <section id="harmonicDetectorPanel" data-endpoint="/api/harmonic-detector" hidden></section>
+<section id="knnNavigatorPanel" data-endpoint="/api/knn-navigator" hidden></section>
 <section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary id="rfSettingsTitle">랜덤 포레스트 설정</summary><button id="rfAnchorSettings" type="button" class="linkbtn" data-go="alerts">기준 지표 자동 선택 설정 ›</button><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
 <section id="xgbPanel" hidden aria-label="XGBoost 반전 연구">
 <div id="xgbSummary"></div>
@@ -6417,6 +6419,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <small class="charthelp">모의 평가 · 신호봉 종가 진입 · 3차 목표 또는 손절에 전량 종료 · 1차 목표 이후 본절 이동 · 같은 봉에서 목표와 손절을 모두 터치하면 손절 우선 · 누락봉 제외 · 수수료 0</small>
 </details></section>
 <div hidden><input id="rfStudy" type="checkbox"><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="trendDetector" type="checkbox" aria-controls="trendDetectorPanel"><input id="harmonicDetector" type="checkbox" aria-controls="harmonicDetectorPanel"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
+<input id="knnNavigator" type="checkbox" hidden aria-controls="knnNavigatorPanel">
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
     <div class="indicator-title"><h2 id="indicatorTitle">차트 지표</h2><button type="button" id="closeIndicators" aria-label="지표창 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
@@ -6604,6 +6607,7 @@ const indicatorCatalog=[
  ['signals','다중 SMC 기계학습','signal','1·3·5분 · 검증된 롱·숏 신호와 가격선'],
  ['trendCloud','AI 수급 구름','trend','26봉 선행 · CVD · 대량 체결 · 외부시장 · OI · 호가'],
  ['trendDetector','AI 추세 감지기','trend','확정봉으로 상승·중립·하락 점수 계산'],
+ ['knnNavigator','KNN 추세 내비게이터','trend','유사 가격 추세선 · 평균선 · 방향 배경 · 설정 가능'],
  ['harmonicDetector','AI 하모닉 패턴','levels','가틀리·배트·버터플라이·크랩 · 학습 점수로 자동 그림'],
  ['externalHeatmap','호가 유동성 히트맵','flow','3분 · 관측된 매수·매도 호가벽'],
  ['externalStudy','외부시장 종합 LONG/SHORT','signal','3분 · 24시간 연구 수집 · 알림 KST 09–21시'],
@@ -6646,8 +6650,11 @@ for(const id of ['externalHeatmap','externalStudy','confluenceStudy','breakoutSt
 $('trendCloud').addEventListener('change',draw);
 $('trendDetector').addEventListener('change',draw);
 $('harmonicDetector').addEventListener('change',draw);
+$('knnNavigator').addEventListener('change',draw);
+$('knnNavigatorPanel').addEventListener('smartmoney-knn-settings',draw);
 document.addEventListener('smartmoney-trend-detector-ready',requestChartStudies);
 document.addEventListener('smartmoney-harmonic-ready',requestChartStudies);
+document.addEventListener('smartmoney-knn-navigator-ready',requestChartStudies);
 function indicatorEnabled(id){
  const control=$(id);
  return control.type==='checkbox'?control.checked:control.getAttribute('aria-pressed')==='true';
@@ -7097,16 +7104,19 @@ function drawLegacy112(){
  const candleRight=plotRight-cloudLead*dx,x=i=>candleRight-(r.length-i-.5)*dx;
  const index=t=>r.findIndex(v=>v.s<=t&&t<v.s+ms),first=r[0].s,last=r[r.length-1].s+ms;
  function xp(t){if(t<=first)return Math.max(left,x(0)-dx/2);if(t>=last)return candleRight;let i=index(t);if(i>=0)return x(i)-dx/2+(t-r[i].s)/ms*dx;let j=r.findIndex(v=>v.s>t);return j<0?candleRight:x(j)-dx/2}
+ const visibleIndex=new Map(r.map((bar,i)=>[bar.s,i]));
+ const chartX=stamp=>visibleIndex.has(stamp)?x(visibleIndex.get(stamp)):null;
+ const navBounds={x:chartX,y,left,right:plotRight,top,bottom};
+ paintKnnNavigator(c,navBounds,true);
  c.font='11px system-ui';for(let i=0;i<=5;i++){let v=high-(high-low)*i/5,yy=y(v);c.strokeStyle='#202b3a';c.beginPath();c.moveTo(left,yy);c.lineTo(right,yy);c.stroke();c.fillStyle='#a3afc0';c.fillText(num(v,1),right+3,yy+3)}
  if(r.length<15){c.fillStyle='#a3afc0';c.fillText('캔들 부족 · '+r.length+'개',left+4,top+13)}
  const ov=state.overlays||{};const color=side=>side===1?'#20ad96':'#ef657b';
  c.save();c.beginPath();c.rect(left,top,right-left,bottom-top);c.clip();
- const heatIndex=new Map(r.map((bar,i)=>[bar.s,i]));
  const lastCandle=all.at(-1).s;
- const cloudX=stamp=>heatIndex.has(stamp)?x(heatIndex.get(stamp)):
+ const cloudX=stamp=>visibleIndex.has(stamp)?chartX(stamp):
   !offset&&stamp>lastCandle?x(r.length-1)+(stamp-lastCandle)/ms*dx:null;
  paintTrendCloud(c,[state],state.tf,cloudX,y,plotRight,lastCandle);
- paintExternalHeat(c,[state],state.tf,stamp=>heatIndex.has(stamp)?x(heatIndex.get(stamp)):null,y);
+ paintExternalHeat(c,[state],state.tf,chartX,y);
  if(profileWidth)paintProfileBars44(c,p,right,top,bottom,profileWidth,y);
  if(showStructure){
    paintZones44(c,ov.zones||[],first,last,low,high,xp,y,left,right,top,bottom,plotRight,labels);
@@ -7119,10 +7129,7 @@ function drawLegacy112(){
  for(const [value,label,color] of xgbPlan)line(value,label,color);
  if(profileWidth)paintProfilePoc44(c,p,left,right,top,bottom,profileWidth,y,labels);
  const byStamp=new Map(r.map(bar=>[bar.s,bar]));
- const chartX=stamp=>{
-  const i=index(stamp);
-  return r[i]?.s===stamp?x(i):null;
- };
+ paintKnnNavigator(c,navBounds);
  paintHarmonics(c,{x:chartX,y,left,right:plotRight,top,bottom});
  paintStudyVwap(c,[state],state.tf,chartX,y);
  rfPaintPlans(c,state.tf,first,last,xp,y,left,plotRight,top,bottom);
@@ -7711,6 +7718,7 @@ function tvPaintProfile44({context:c,mediaSize:{width:w,height:h}}){
   const scale=tv112.chart.timeScale();
   const sources=tvAll112(),coordinate=s=>tv112.rows.has(s)?scale.timeToCoordinate(s/1000):null;
   const price=v=>tv112.series.priceToCoordinate(v);
+  paintKnnNavigator(c,{x:coordinate,y:price,left:0,top:0,right:w,bottom:h},true);
   const lastIndex=tv112.current.length-1, lastCandle=tv112.current[lastIndex]?.time*1000;
   const cloudX=s=>s>lastCandle?scale.logicalToCoordinate(lastIndex+(s-lastCandle)/(state.tf*60000)):scale.timeToCoordinate(s/1000);
   paintTrendCloud(c,sources,state.tf,cloudX,price,w,lastCandle);
@@ -7896,6 +7904,7 @@ function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
  const first=q.current[0]?.time*1000,last=q.current.at(-1)?.time*1000;
  const xx=t=>t<first?-8:t>last?w:ts.timeToCoordinate(t/1000);
  const yy=v=>q.series.priceToCoordinate(v);
+ const loadedX=stamp=>q.rows.has(stamp)?ts.timeToCoordinate(stamp/1000):null;
  const profile=tvCfg403.profile&&tvLatestVisible44()?state.terminal20?.profile:null;
  const reserve=profile?.chart_levels?.length?profileWidth44(w):0;
  const zoneRight=reserve?Math.max(w-reserve-3,Math.min(w,xx(last)+4)):w;
@@ -7939,34 +7948,44 @@ function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
   }
   c.globalAlpha=1;
  }
- paintHarmonics(c,{x:stamp=>q.rows.has(stamp)?ts.timeToCoordinate(stamp/1000):null,
-                   y:yy,left:1,right:zoneRight,top:2,bottom:h-2});
+ paintKnnNavigator(c,{x:loadedX,y:yy,left:0,right:w,top:0,bottom:h});
+ paintHarmonics(c,{x:loadedX,y:yy,left:1,right:zoneRight,top:2,bottom:h-2});
  paintSR132(c,w,h,yy,reserve,labels,sr);
  tvPaintDraw403(c,w,h,xx,yy);c.restore();
 }
 async function tvMore112(){const q=tv112;if(!q.chart||q.rangeLoading||q.done||!q.rows.size||q.rows.size>=5000||$('page-chart').hidden||q.tf!==Number($('tf').value))return;const tf=q.tf,gen=q.generation,before=Math.min(...q.rows.keys());q.rangeLoading=true;tvStatus('과거 확정봉 불러오는 중…');try{let r=await fetch('/api/chart-history?tf='+tf+'&before='+before,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);let z=await r.json();if(gen!==q.generation||tf!==Number($('tf').value))return;for(const row of z.candles||[])if(!q.rows.has(row.s))q.rows.set(row.s,row);const boundary=(z.candles||[]).at(-1)?.s+tf*60000;if(Number.isFinite(boundary))for(const list of [z.overlays?.zones||[],z.overlays?.levels||[]])for(const v of list)if(v.end==null)v.end=boundary;q.history.push(z);q.done=!z.has_more||!(z.candles||[]).length;rfRequest();tvDraw112()}catch(e){if(gen===q.generation)tvStatus('과거 조회 실패 · 다시 왼쪽 이동')}finally{if(gen===q.generation)q.rangeLoading=false}}
 $('walls12').addEventListener('change',()=>draw());$('sr132').addEventListener('change',()=>draw());$('smcMode132').addEventListener('change',()=>draw());
 const chartStudyLoads={
- trendDetector:{tf:null,stamp:null,at:0,controller:null,data:null},
- harmonicDetector:{tf:null,stamp:null,at:0,controller:null,data:null}
+ trendDetector:{query:null,stamp:null,at:0,controller:null,data:null},
+ harmonicDetector:{query:null,stamp:null,at:0,controller:null,data:null},
+ knnNavigator:{query:null,stamp:null,at:0,controller:null,data:null}
 };
 function paintHarmonics(ctx,project){
  const data=chartStudyLoads.harmonicDetector.data;
  if($('harmonicDetector').checked&&data?.tf===state?.tf&&data?.tf===Number($('tf').value))
   window.smartMoneyHarmonic?.draw(ctx,data,{...project,panel:$('harmonicDetectorPanel')});
 }
+function paintKnnNavigator(ctx,project,background=false){
+ const data=chartStudyLoads.knnNavigator.data,view=window.smartMoneyKnnNavigator;
+ if($('knnNavigator').checked&&data?.tf===state?.tf&&data?.tf===Number($('tf').value)){
+  if(background)view?.drawBackground(ctx,data,project);
+  else view?.draw(ctx,data,project);
+ }
+}
 function requestChartStudies(){
  loadChartStudy('trendDetector',window.smartMoneyTrendDetector,!$('chart').classList.contains('full'));
  loadChartStudy('harmonicDetector',window.smartMoneyHarmonic,true);
+ loadChartStudy('knnNavigator',window.smartMoneyKnnNavigator,true);
 }
 function loadChartStudy(id,view,visible){
  if(!view)return;
  const panel=$(id+'Panel'),load=chartStudyLoads[id];
  const enabled=visible&&$(id).checked&&!$('page-chart').hidden;
  const tf=Number($('tf').value);
- if(!enabled||tf!==load.tf){
+ const query=enabled?new URLSearchParams({tf,...view.settings?.()}).toString():null;
+ if(!enabled||query!==load.query){
   load.controller?.abort();
-  Object.assign(load,{tf:enabled?tf:null,stamp:null,at:0,controller:null,data:null});
+  Object.assign(load,{query,stamp:null,at:0,controller:null,data:null});
   if(enabled||!panel.hidden)view.render(panel,null,enabled);
  }
  if(!enabled||state?.tf!==tf)return;
@@ -7975,7 +7994,7 @@ function loadChartStudy(id,view,visible){
  load.controller?.abort();
  const controller=new AbortController();
  Object.assign(load,{stamp,at:now,controller});
- fetch(panel.dataset.endpoint+'?tf='+tf,{signal:controller.signal})
+ fetch(panel.dataset.endpoint+'?'+query,{signal:controller.signal})
   .then(async response=>{
    if(!response.ok)throw new Error();
    const data=await response.json();
@@ -7988,7 +8007,7 @@ function loadChartStudy(id,view,visible){
    load.controller=null;
    load.data=data;
    view.render(panel,data,true);
-   if(id==='harmonicDetector'){
+   if(view.draw){
     if(tv112.chart)tv112.primitive?.requestUpdate?.();
     else drawLegacy112();
    }
@@ -8447,8 +8466,9 @@ PAGE=PAGE.replace('__RF_MODEL_DEFAULTS__',json.dumps(rf_alerts.MODEL_CONFIG)).re
 
 def make_app(e,password='',run=True,*,eth=None):
     app=web.Application(client_max_size=65536);state_cache={}
-    chart_models={'trend-detector':(trend_detector.build,420),'harmonic-detector':(harmonic_detector.build,5000)}
-    chart_study_cache={}
+    chart_models={'trend-detector':(trend_detector.build,420),'harmonic-detector':(harmonic_detector.build,5000),
+                  'knn-navigator':(knn_navigator.build,2200)}
+    chart_study_cache=OrderedDict()
     chart_study_locks={name:asyncio.Lock() for name in chart_models}
     ops_lock=asyncio.Lock()
     ops_cache=None
@@ -8498,7 +8518,16 @@ def make_app(e,password='',run=True,*,eth=None):
             raise web.HTTPBadRequest()
         name=req.match_info['study']
         model,candle_limit=chart_models[name]
-        key=(name,tf)
+        args=()
+        if name=='knn-navigator':
+            try:
+                settings=knn_navigator.parse_settings([(key,value) for key,value in req.query.items() if key!='tf'])
+            except ValueError:
+                raise web.HTTPBadRequest()
+            args=(settings,)
+            if tf==1 and 'vwap' in (settings.price,settings.target):
+                candle_limit=3500
+        key=(name,tf,args)
         async with chart_study_locks[name]:
             cutoff=bucket(now()-16000,tf)
             expected=cutoff-tf*60000
@@ -8507,12 +8536,15 @@ def make_app(e,password='',run=True,*,eth=None):
                 body=cached[2]
             else:
                 rows=e.rows(tf,cutoff,candle_limit)
-                result=await asyncio.to_thread(model,rows,tf,expected=expected)
+                result=await asyncio.to_thread(model,rows,tf,*args,expected=expected)
                 result['symbol']=e.symbol
                 body=json.dumps(result,ensure_ascii=False,allow_nan=False)
                 chart_study_cache[key]=(expected,time.monotonic(),body)
+            chart_study_cache.move_to_end(key)
+            if len(chart_study_cache)>36:
+                chart_study_cache.popitem(last=False)
         return frontend_response(req,body,'application/json')
-    app.router.add_get('/api/{study:trend-detector|harmonic-detector}',market_chart_study)
+    app.router.add_get('/api/{study:trend-detector|harmonic-detector|knn-navigator}',market_chart_study)
 
     async def state(req):
         try:tf=int(req.query.get('tf','3'))
@@ -9001,7 +9033,7 @@ def make_app(e,password='',run=True,*,eth=None):
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
     app.router.add_get('/assets/rf-forest.js',rf_forest_asset)
-    app.router.add_get('/assets/{asset:trend-detector|harmonic-detector}-ui.js',chart_study_asset)
+    app.router.add_get('/assets/{asset:trend-detector|harmonic-detector|knn-navigator}-ui.js',chart_study_asset)
     app.router.add_get('/api/bybit-executor',bybit_executor_api)
     app.router.add_post('/api/bybit-executor',bybit_executor_api)
     app.router.add_get('/api/toobit-paper',toobit_paper_api)

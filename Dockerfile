@@ -8,5 +8,6 @@ COPY bybit_candle_repair.json eth_bybit_seed.json.gz ./
 COPY rf-forest.js rf_alerts.py rf_cloud_eval.py rf_cloud_archive.json ./
 COPY trend_detector.py trend-detector-ui.js ./
 COPY harmonic_detector.py harmonic-detector-ui.js ./
+COPY knn_navigator.py knn-navigator-ui.js ./
 COPY terminal_trials.py xgb_first_hit.py bybit_demo.py bybit_performance.py bybit_live.py recovery_audit.py flow_cloud.py xgb_bonus.py toobit_paper.py smc_learning.py ./
 CMD ["python","app.py"]

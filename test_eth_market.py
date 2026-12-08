@@ -26,7 +26,9 @@ class EthMarketTests(unittest.IsolatedAsyncioTestCase):
                 btc.insert(3, stamp, (44000,44100,43900,44050,12), 'ws')
             btc.db.commit()
             async with TestClient(TestServer(app.make_app(btc, '', False, eth=eth))) as client:
-                for study,view in [('trend-detector','smartMoneyTrendDetector'),('harmonic-detector','smartMoneyHarmonic')]:
+                studies=[('trend-detector','smartMoneyTrendDetector'),('harmonic-detector','smartMoneyHarmonic'),
+                         ('knn-navigator','smartMoneyKnnNavigator')]
+                for study,view in studies:
                     with patch.object(app, 'now', return_value=cutoff + 20000):
                         async with client.get(f'/api/{study}?tf=3') as response:
                             self.assertEqual(response.status, 200)
@@ -42,10 +44,21 @@ class EthMarketTests(unittest.IsolatedAsyncioTestCase):
                     async with client.get(f'/assets/{study}-ui.js') as response:
                         self.assertEqual(response.status, 200)
                         self.assertIn(view, await response.text())
+                for query,settings in [
+                    ('',dict(price='hl2',target='price_action',price_period=5,target_period=5,neighbors=3,smoothing=50)),
+                    ('&price=ema&target=volatility&neighbors=12&smoothing=30',
+                     dict(price='ema',target='volatility',price_period=5,target_period=5,neighbors=12,smoothing=30)),
+                ]:
+                    async with client.get('/api/knn-navigator?tf=3'+query) as response:
+                        self.assertEqual(response.status,200)
+                        self.assertEqual((await response.json())['settings'],settings)
+                for query in ('neighbors=201','price=broken','smoothing=1','target_period=201','neighbors=3&neighbors=4'):
+                    self.assertEqual((await client.get('/api/knn-navigator?tf=3&'+query)).status,400)
                 async with client.get('/eth/') as response:
                     page = await response.text()
                     self.assertIn('data-endpoint="/eth/api/trend-detector"', page)
                     self.assertIn('data-endpoint="/eth/api/harmonic-detector"', page)
+                    self.assertIn('data-endpoint="/eth/api/knn-navigator"', page)
 
     async def test_symbol_pages_and_data_are_isolated(self):
         with tempfile.TemporaryDirectory() as directory:
