@@ -14,7 +14,7 @@ import app
 
 
 class EthMarketTests(unittest.IsolatedAsyncioTestCase):
-    async def test_trend_detector_uses_closed_rows_from_the_requested_market(self):
+    async def test_chart_studies_use_closed_rows_from_the_requested_market(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             eth_folder = folder / 'markets' / app.ETH_SYMBOL
@@ -26,23 +26,26 @@ class EthMarketTests(unittest.IsolatedAsyncioTestCase):
                 btc.insert(3, stamp, (44000,44100,43900,44050,12), 'ws')
             btc.db.commit()
             async with TestClient(TestServer(app.make_app(btc, '', False, eth=eth))) as client:
-                with patch.object(app, 'now', return_value=cutoff + 20000):
-                    async with client.get('/api/trend-detector?tf=3') as response:
+                for study,view in [('trend-detector','smartMoneyTrendDetector'),('harmonic-detector','smartMoneyHarmonic')]:
+                    with patch.object(app, 'now', return_value=cutoff + 20000):
+                        async with client.get(f'/api/{study}?tf=3') as response:
+                            self.assertEqual(response.status, 200)
+                            state = await response.json()
+                            self.assertEqual((state['symbol'], state['s'], state['status']),
+                                             (app.SYMBOL, cutoff - 180000, 'warming'))
+                        async with client.get(f'/eth/api/{study}?tf=3') as response:
+                            self.assertEqual(response.status, 200)
+                            state = await response.json()
+                            self.assertEqual((state['symbol'], state['s'], state['status']),
+                                             (app.ETH_SYMBOL, None, 'waiting'))
+                    self.assertEqual((await client.get(f'/api/{study}?tf=2')).status, 400)
+                    async with client.get(f'/assets/{study}-ui.js') as response:
                         self.assertEqual(response.status, 200)
-                        state = await response.json()
-                        self.assertEqual((state['symbol'], state['s'], state['status']),
-                                         (app.SYMBOL, cutoff - 180000, 'warming'))
-                    async with client.get('/eth/api/trend-detector?tf=3') as response:
-                        self.assertEqual(response.status, 200)
-                        state = await response.json()
-                        self.assertEqual((state['symbol'], state['s'], state['status']),
-                                         (app.ETH_SYMBOL, None, 'waiting'))
-                self.assertEqual((await client.get('/api/trend-detector?tf=2')).status, 400)
-                async with client.get('/assets/trend-detector-ui.js') as response:
-                    self.assertEqual(response.status, 200)
-                    self.assertIn('smartMoneyTrendDetector', await response.text())
+                        self.assertIn(view, await response.text())
                 async with client.get('/eth/') as response:
-                    self.assertIn('data-endpoint="/eth/api/trend-detector"', await response.text())
+                    page = await response.text()
+                    self.assertIn('data-endpoint="/eth/api/trend-detector"', page)
+                    self.assertIn('data-endpoint="/eth/api/harmonic-detector"', page)
 
     async def test_symbol_pages_and_data_are_isolated(self):
         with tempfile.TemporaryDirectory() as directory:
