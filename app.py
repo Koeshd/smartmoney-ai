@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.16-RF-EXIT-LINES'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.17-RF-ETH-RECOVERY'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6678,10 +6678,10 @@ function rfRender(){
  const status=rfFailure?'계산 실패 · 지표 다시 켜기':!value||value.bull==null?'학습할 확정봉 대기':
   !value.adxPass?'추세 강도 대기':value.emitted===1?'▲ 롱':value.emitted===-1?'▼ 숏':'다음 신호 대기';
  const metrics=[];
- if(stat&&rfConfig.showBacktest){
-  metrics.push(['평가',stat.total+'건'],['승률',rfPercent(stat.total?100*stat.wins/stat.total:null)],
-   ['평균 손익',rfPercent(stat.total?stat.pnl/stat.total:null,3)]);
-  if(!rfConfig.mobile)metrics.push(['승 / 패',stat.wins+' / '+stat.losses],['손익 합계',rfPercent(stat.pnl,3)],
+ if(rfConfig.showBacktest){
+  metrics.push(['평가',stat?stat.total+'건':'—'],['승률',rfPercent(stat?.total?100*stat.wins/stat.total:null)],
+   ['평균 손익',rfPercent(stat?.total?stat.pnl/stat.total:null,3)]);
+  if(stat&&!rfConfig.mobile)metrics.push(['승 / 패',stat.wins+' / '+stat.losses],['손익 합계',rfPercent(stat.pnl,3)],
    ['총이익 / 총손실',stat.loss?num(stat.profit/stat.loss,2):stat.profit?'∞':'—']);
  }
  if(value&&!rfConfig.mobile)metrics.push(['숏 점수',rfPercent(value.bull==null?null:100*(1-value.bull))],
@@ -7935,9 +7935,12 @@ function render916(s){
   $('systeminfo').innerHTML=kv('WebSocket',s.connected?'연결':'대기')+kv('REST',s.rest_error||'오류 없음')+kv('영구 저장소',s.storage?'마운트 확인':'확인 필요');
  }else if(page916==='alerts'){
   syncResearchAlerts(s.research_alerts);
-  const rfServer=s.rf_alert_status||{}, checked=Object.entries(rfServer.checked||{}).sort((a,b)=>b[1]+Number(b[0])*60000-a[1]-Number(a[0])*60000)[0];
+  const rfServer=s.rf_alert_status||{}, required=rfDefaults.lookback+rfDefaults.trendLen;
   $('rfTelegramStatus').textContent='기본 설정 · '+(!s.research_alerts?.rf?'꺼짐':!s.telegram?'텔레그램 연결 대기':
-   rfServer.error||(!s.connected?'확정봉 연결 대기':checked?'최근 '+checked[0]+'분 마감 검토 '+date(checked[1]+Number(checked[0])*60000):'서버 감시 중'));
+   rfServer.error||(!s.connected?'확정봉 연결 대기':[1,3,5].map(tf=>{
+    const n=frames[tf]?.n??0,last=rfServer.checked?.[tf];
+    return tf+'분 '+(n<required?'연속 '+n+'/'+required+'봉 대기':last!=null?'검토 '+clock(last+tf*60000):'다음 마감 대기');
+   }).join(' · ')));
   $('alertStatus').innerHTML=kv('텔레그램',s.telegram?'활성':'비활성')+Object.entries(s.notifications||{}).map(([k,v])=>kv(({sent:'전송 성공',pending:'전송 대기',failed:'전송 실패',expired:'만료'})[k]||k,v+'건')).join('')+(!Object.keys(s.notifications||{}).length?kv('전송 기록','없음'):'');
  }
  lists916(s);
