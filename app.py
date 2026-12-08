@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.15-XGB-PANEL'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.16-RF-EXIT-LINES'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6710,7 +6710,7 @@ function rfRequest(){
  rfKey=key;
  try{
   if(!rfWorker){
-   rfWorker=new Worker('/assets/rf-forest.js?v=50110');
+   rfWorker=new Worker('/assets/rf-forest.js?v=50116');
    rfWorker.onerror=()=>{if($('rfStudy').checked){rfFailure=true;rfResult=null;rfRender()}};
    rfWorker.onmessage=({data})=>{
     if(data.key!==rfKey||!$('rfStudy').checked)return;
@@ -6728,19 +6728,27 @@ function rfRequest(){
   rfWorker.postMessage({key,config,bars,step:tf*60000,liveStart:live[0].s});
  }catch(_){rfFailure=true;rfResult=null;rfRender()}
 }
+function rfActivePlan(result, candles, forming){
+ const plan=result.trades.findLast(p=>p.end===null&&p.s>=result.liveFrom);
+ if(!plan)return null;
+ const touched=(s,h,l)=>s>plan.s&&(plan.side===1?h>=plan.tp||l<=plan.sl:l<=plan.tp||h>=plan.sl);
+ if(candles.some(r=>r.s>result.latest.s&&touched(r.s,r.h,r.l)))return null;
+ return forming&&touched(forming[0],forming[2],forming[3])?null:plan;
+}
 function rfPaintPlans(context, tf, first, last, x, y, left, right, top, bottom){
  if(!indicatorEnabled('rfStudy')||tf!==rfTf||!rfConfig.showTPSL||!rfResult?.trades.length)return;
- const step=tf*60000,latest=rfResult.trades.at(-1),span=step*rfConfig.lineLookback;
- const plans=rfConfig.showHistLines?rfResult.trades.filter(plan=>plan.s<=last&&plan.s+span>=first).slice(-16):[latest];
- for(const plan of plans){
-  if(plan.s>last||plan.s+span<first)continue;
-  const x1=Math.max(left,x(Math.max(first,plan.s))),x2=plan.s+span>last?right:Math.min(right,x(plan.s+span));
+ const step=tf*60000,active=rfActivePlan(rfResult,state.candles,state.forming);
+ const history=rfConfig.showHistLines?rfResult.trades.filter(p=>p.end!==null&&p.s<=last&&p.end>=first).slice(-16):[];
+ for(const plan of active?[...history,active]:history){
+  const end=plan.end??(plan.s+step*rfConfig.lineLookback);
+  if(plan.s>last||end<first)continue;
+  const x1=Math.max(left,x(Math.max(first,plan.s))),x2=end>last?right:Math.min(right,x(end));
   if(!Number.isFinite(x1)||!Number.isFinite(x2)||x2<x1)continue;
   for(const [price,label,color] of [[plan.tp,'RF 익절','#4bceb4'],[plan.sl,'RF 손절','#ff7787']]){
    const level=y(price);
    if(!Number.isFinite(level)||level<top+1||level>bottom-1)continue;
    context.strokeStyle=color;context.setLineDash([4,4]);context.beginPath();context.moveTo(x1,level);context.lineTo(x2,level);context.stroke();context.setLineDash([]);
-   if(plan===latest){context.font='10px system-ui';context.fillStyle=color;context.fillText(label+(rfConfig.mobile?'':' '+num(price,1)),Math.max(left+2,x2-70),Math.max(top+10,level-4))}
+   if(plan===active){context.font='10px system-ui';context.fillStyle=color;context.fillText(label+(rfConfig.mobile?'':' '+num(price,1)),Math.max(left+2,x2-70),Math.max(top+10,level-4))}
   }
  }
 }

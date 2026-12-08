@@ -201,6 +201,7 @@
     let tail = bars.length - 1;
     while (tail && bars[tail].s - bars[tail - 1].s === step && bars[tail - 1].s >= liveStart) tail--;
     const live = replay(bars.slice(tail), config);
+    live.liveFrom = bars[tail].s;
     if (!tail) return live;
     const trades = [];
     const stats = { ...live.stats };
