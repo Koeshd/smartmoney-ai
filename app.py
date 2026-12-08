@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
-VERSION='V50.1.31-KNN-PRICE-ACTION'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.32-AI-TREND-FOLLOW'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6384,12 +6384,17 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 .market-picker a:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
 .market-picker a[aria-current="page"] {background:#332a21;color:var(--accent)}
 body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
+#aiFollowPanel {padding:10px 12px;border-bottom:1px solid var(--border);background:var(--panel)}
+#aiFollowPanel[hidden], #chart.full #aiFollowPanel {display:none}
+#aiFollowPanel div {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+#aiFollowPanel h2 {margin:0;font-size:13px}
 </style>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
 <script defer src="/assets/trend-detector-ui.js?v=50128"></script>
 <script defer src="/assets/harmonic-detector-ui.js?v=50129"></script>
 <script defer src="/assets/knn-navigator-ui.js?v=50131"></script>
+<script defer src="/assets/ai-follow-ui.js?v=50132"></script>
 </head><body data-symbol="__MARKET_SYMBOL__">
 <header class="terminal-header">
   <div class="terminal-brand"><span class="logo" aria-hidden="true">◈</span><h1>SmartMoney <b>SMC</b></h1></div>
@@ -6410,6 +6415,9 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <section id="trendDetectorPanel" data-endpoint="/api/trend-detector" hidden></section>
 <section id="harmonicDetectorPanel" data-endpoint="/api/harmonic-detector" hidden></section>
 <section id="knnNavigatorPanel" data-endpoint="/api/knn-navigator" hidden></section>
+<section id="aiFollowPanel" data-endpoint="/api/ai-follow" aria-labelledby="aiFollowTitle" hidden>
+<div><h2 id="aiFollowTitle">AI 추세추종 롱·숏</h2><strong role="status">대기</strong></div>
+<small>확정봉 확인 중</small></section>
 <section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary id="rfSettingsTitle">랜덤 포레스트 설정</summary><button id="rfAnchorSettings" type="button" class="linkbtn" data-go="alerts">기준 지표 자동 선택 설정 ›</button><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
 <section id="xgbPanel" hidden aria-label="XGBoost 반전 연구">
 <div id="xgbSummary"></div>
@@ -6420,6 +6428,7 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 </details></section>
 <div hidden><input id="rfStudy" type="checkbox"><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="trendDetector" type="checkbox" aria-controls="trendDetectorPanel"><input id="harmonicDetector" type="checkbox" aria-controls="harmonicDetectorPanel"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
 <input id="knnNavigator" type="checkbox" hidden aria-controls="knnNavigatorPanel">
+<input id="aiFollow" type="checkbox" hidden aria-controls="aiFollowPanel">
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
     <div class="indicator-title"><h2 id="indicatorTitle">차트 지표</h2><button type="button" id="closeIndicators" aria-label="지표창 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
@@ -6608,6 +6617,7 @@ const indicatorCatalog=[
  ['trendCloud','AI 수급 구름','trend','26봉 선행 · CVD · 대량 체결 · 외부시장 · OI · 호가'],
  ['trendDetector','AI 추세 감지기','trend','확정봉으로 상승·중립·하락 점수 계산'],
  ['knnNavigator','KNN 추세 내비게이터','trend','유사 가격 추세선 · 평균선 · 방향 배경 · 설정 가능'],
+ ['aiFollow','AI 추세추종 롱·숏','trend','EMA 추세와 AI 방향이 일치한 확정봉에 표시'],
  ['harmonicDetector','AI 하모닉 패턴','levels','가틀리·배트·버터플라이·크랩 · 학습 점수로 자동 그림'],
  ['externalHeatmap','호가 유동성 히트맵','flow','3분 · 관측된 매수·매도 호가벽'],
  ['externalStudy','외부시장 종합 LONG/SHORT','signal','3분 · 24시간 연구 수집 · 알림 KST 09–21시'],
@@ -6652,9 +6662,11 @@ $('trendDetector').addEventListener('change',draw);
 $('harmonicDetector').addEventListener('change',draw);
 $('knnNavigator').addEventListener('change',draw);
 $('knnNavigatorPanel').addEventListener('smartmoney-knn-settings',draw);
+$('aiFollow').addEventListener('change',draw);
 document.addEventListener('smartmoney-trend-detector-ready',requestChartStudies);
 document.addEventListener('smartmoney-harmonic-ready',requestChartStudies);
 document.addEventListener('smartmoney-knn-navigator-ready',requestChartStudies);
+document.addEventListener('smartmoney-ai-follow-ready',requestChartStudies);
 function indicatorEnabled(id){
  const control=$(id);
  return control.type==='checkbox'?control.checked:control.getAttribute('aria-pressed')==='true';
@@ -7131,6 +7143,7 @@ function drawLegacy112(){
  const byStamp=new Map(r.map(bar=>[bar.s,bar]));
  paintKnnNavigator(c,navBounds);
  paintHarmonics(c,{x:chartX,y,left,right:plotRight,top,bottom});
+ paintAiFollow(c,navBounds);
  paintStudyVwap(c,[state],state.tf,chartX,y);
  rfPaintPlans(c,state.tf,first,last,xp,y,left,plotRight,top,bottom);
  const signalMarks=collectSignalMarks([state],state.tf,byStamp);
@@ -7950,6 +7963,7 @@ function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
  }
  paintKnnNavigator(c,{x:loadedX,y:yy,left:0,right:w,top:0,bottom:h});
  paintHarmonics(c,{x:loadedX,y:yy,left:1,right:zoneRight,top:2,bottom:h-2});
+ paintAiFollow(c,{x:loadedX,y:yy,left:1,right:zoneRight,top:2,bottom:h-2});
  paintSR132(c,w,h,yy,reserve,labels,sr);
  tvPaintDraw403(c,w,h,xx,yy);c.restore();
 }
@@ -7958,8 +7972,14 @@ $('walls12').addEventListener('change',()=>draw());$('sr132').addEventListener('
 const chartStudyLoads={
  trendDetector:{query:null,stamp:null,at:0,controller:null,data:null},
  harmonicDetector:{query:null,stamp:null,at:0,controller:null,data:null},
- knnNavigator:{query:null,stamp:null,at:0,controller:null,data:null}
+ knnNavigator:{query:null,stamp:null,at:0,controller:null,data:null},
+ aiFollow:{query:null,stamp:null,at:0,controller:null,data:null}
 };
+function paintAiFollow(ctx,project){
+ const data=chartStudyLoads.aiFollow.data;
+ if($('aiFollow').checked&&data?.tf===state?.tf&&data?.tf===Number($('tf').value))
+  window.smartMoneyAiFollow?.draw(ctx,data,project);
+}
 function paintHarmonics(ctx,project){
  const data=chartStudyLoads.harmonicDetector.data;
  if($('harmonicDetector').checked&&data?.tf===state?.tf&&data?.tf===Number($('tf').value))
@@ -7976,6 +7996,7 @@ function requestChartStudies(){
  loadChartStudy('trendDetector',window.smartMoneyTrendDetector,!$('chart').classList.contains('full'));
  loadChartStudy('harmonicDetector',window.smartMoneyHarmonic,true);
  loadChartStudy('knnNavigator',window.smartMoneyKnnNavigator,true);
+ loadChartStudy('aiFollow',window.smartMoneyAiFollow,true);
 }
 function loadChartStudy(id,view,visible){
  if(!view)return;
@@ -8467,7 +8488,7 @@ PAGE=PAGE.replace('__RF_MODEL_DEFAULTS__',json.dumps(rf_alerts.MODEL_CONFIG)).re
 def make_app(e,password='',run=True,*,eth=None):
     app=web.Application(client_max_size=65536);state_cache={}
     chart_models={'trend-detector':(trend_detector.build,420),'harmonic-detector':(harmonic_detector.build,5000),
-                  'knn-navigator':(knn_navigator.build,2200)}
+                  'knn-navigator':(knn_navigator.build,2200),'ai-follow':(trend_detector.build_follow,420)}
     chart_study_cache=OrderedDict()
     chart_study_locks={name:asyncio.Lock() for name in chart_models}
     ops_lock=asyncio.Lock()
@@ -8544,7 +8565,7 @@ def make_app(e,password='',run=True,*,eth=None):
             if len(chart_study_cache)>36:
                 chart_study_cache.popitem(last=False)
         return frontend_response(req,body,'application/json')
-    app.router.add_get('/api/{study:trend-detector|harmonic-detector|knn-navigator}',market_chart_study)
+    app.router.add_get('/api/{study:trend-detector|harmonic-detector|knn-navigator|ai-follow}',market_chart_study)
 
     async def state(req):
         try:tf=int(req.query.get('tf','3'))
@@ -9033,7 +9054,7 @@ def make_app(e,password='',run=True,*,eth=None):
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
     app.router.add_get('/assets/rf-forest.js',rf_forest_asset)
-    app.router.add_get('/assets/{asset:trend-detector|harmonic-detector|knn-navigator}-ui.js',chart_study_asset)
+    app.router.add_get('/assets/{asset:trend-detector|harmonic-detector|knn-navigator|ai-follow}-ui.js',chart_study_asset)
     app.router.add_get('/api/bybit-executor',bybit_executor_api)
     app.router.add_post('/api/bybit-executor',bybit_executor_api)
     app.router.add_get('/api/toobit-paper',toobit_paper_api)

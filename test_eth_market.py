@@ -27,7 +27,7 @@ class EthMarketTests(unittest.IsolatedAsyncioTestCase):
             btc.db.commit()
             async with TestClient(TestServer(app.make_app(btc, '', False, eth=eth))) as client:
                 studies=[('trend-detector','smartMoneyTrendDetector'),('harmonic-detector','smartMoneyHarmonic'),
-                         ('knn-navigator','smartMoneyKnnNavigator')]
+                         ('knn-navigator','smartMoneyKnnNavigator'),('ai-follow','smartMoneyAiFollow')]
                 for study,view in studies:
                     with patch.object(app, 'now', return_value=cutoff + 20000):
                         async with client.get(f'/api/{study}?tf=3') as response:

@@ -85,6 +85,52 @@ def build(rows, tf, *, expected=None):
                 points=[dict(point, scores=point['scores'].copy()) for point in report['points']])
 
 
+def build_follow(rows, tf, *, expected=None):
+    """Use the learned direction only when it agrees with the confirmed EMA trend."""
+    rows = list(rows)
+    forecast = build(rows, tf, expected=expected)
+    points = {point['s']: point for point in forecast['points']}
+    step = tf * 60_000
+    fast = slow = None
+    contiguous = 0
+    last = previous_side = None
+    trend = side = 0
+    signals = []
+    for row in rows:
+        candle = _candle(row, step, expected)
+        if candle is None:
+            continue
+        stamp, _, high, low, close, _ = candle
+        if last is not None and stamp <= last:
+            continue
+        if last is None or stamp - last != step:
+            fast = slow = close
+            previous_side = None
+            contiguous = 0
+        previous_fast = fast
+        fast += 2 / 13 * (close - fast)
+        slow += 2 / 37 * (close - slow)
+        contiguous += 1
+        last = stamp
+        trend = 0
+        if contiguous >= 36:
+            if close >= fast > slow and fast > previous_fast:
+                trend = 1
+            elif close <= fast < slow and fast < previous_fast:
+                trend = -1
+        point = points.get(stamp)
+        side = trend if point and point['side'] == trend else 0
+        if side and previous_side is not None and side != previous_side:
+            signals.append(dict(s=stamp, side=side, price=low if side == 1 else high))
+        previous_side = side if point else None
+    forecast.pop('points')
+    forecast['model_side'] = forecast['side']
+    forecast['trend'] = trend if forecast['status'] != 'gap' else None
+    forecast['side'] = side if forecast['status'] == 'ready' else None
+    forecast['signals'] = signals
+    return forecast
+
+
 @lru_cache(maxsize=12)
 def _replay(candles, tf, expected):
     step = tf * 60_000

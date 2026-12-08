@@ -4,10 +4,12 @@ import unittest
 import trend_detector
 
 
-def bars(count, tf=1):
+def bars(count, tf=1, *, trend_follow=False):
     rows = []
     for index in range(count):
         close = 100 + 5 * sin(index * .25) + 2 * sin(index * .41)
+        if trend_follow:
+            close = 100 + 8 * sin(index * .085) + sin(index * .31)
         opening = rows[-1]['c'] if rows else close
         rows.append(dict(s=index * tf * 60_000, o=opening, h=max(opening, close) + .25,
                          l=min(opening, close) - .25, c=close, v=10 + index % 13))
@@ -15,6 +17,22 @@ def bars(count, tf=1):
 
 
 class TrendDetectorTests(unittest.TestCase):
+    def test_trend_follow_signals_require_alignment_and_are_causal(self):
+        rows = bars(420, trend_follow=True)
+        report = trend_detector.build_follow(rows, 1)
+        signals = report['signals']
+        self.assertTrue(signals)
+        self.assertEqual({signal['side'] for signal in signals}, {-1, 1})
+        by_stamp = {row['s']: row for row in rows}
+        for signal in signals:
+            stamp = signal['s']
+            prefix = trend_detector.build_follow(rows, 1, expected=stamp)
+            self.assertEqual((prefix['trend'], prefix['model_side'], prefix['side']),
+                             (signal['side'],) * 3)
+            self.assertEqual(signal['price'], by_stamp[stamp]['l' if signal['side'] == 1 else 'h'])
+        gap = trend_detector.build_follow(rows[:-1], 1, expected=rows[-1]['s'])
+        self.assertEqual((gap['status'], gap['side']), ('gap', None))
+
     def test_model_has_three_normalized_scores_only_after_training(self):
         self.assertEqual(trend_detector.build([], 1)['status'], 'waiting')
         untrained = trend_detector.build(bars(30), 1)
