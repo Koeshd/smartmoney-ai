@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.25-RF-AUTO-ANCHOR'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.26-LEADING-FLOW-CLOUD'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -6570,7 +6570,7 @@ const marketDrawKey=marketCoin==='BTC'?'smc.chart.draw403':'smc.chart.draw403.'+
 const indicatorCatalog=[
  ['rfStudy','랜덤 포레스트 롱·숏','signal','확정봉 신호 · 익절·손절선 · 모의 성과'],
  ['signals','다중 SMC 기계학습','signal','1·3·5분 · 검증된 롱·숏 신호와 가격선'],
- ['trendCloud','AI 수급 구름','trend','CVD · 대량 체결 · 외부시장 · OI · 호가'],
+ ['trendCloud','AI 수급 구름','trend','26봉 선행 · CVD · 대량 체결 · 외부시장 · OI · 호가'],
  ['externalHeatmap','호가 유동성 히트맵','flow','3분 · 관측된 매수·매도 호가벽'],
  ['externalStudy','외부시장 종합 LONG/SHORT','signal','3분 · 24시간 연구 수집 · 알림 KST 09–21시'],
  ['confluenceStudy','VWAP·수급 종합 LONG/SHORT','signal','3분 · VWAP, OI·CVD, 추세·횡보 합의'],
@@ -6966,8 +6966,9 @@ function renderTrendCloud(){
  const cloud=state?.tf===Number($('tf').value)?state.trend_cloud:null;
  const side=cloud?.side||0;
  const reason=cloud?.reason||'확정봉 수신 대기';
- const text=side?(side===1?'LONG':'SHORT')+' · 확인 AI '+cloud.confirmed+'개':
-  (cloud?.structure===1?'수급 LONG · ':cloud?.structure===-1?'수급 SHORT · ':'')+reason;
+ const lead=cloud?.lead_bars;
+ const text=(lead?lead+'봉 선행 · ':'')+(side?(side===1?'LONG':'SHORT')+' · 확인 AI '+cloud.confirmed+'개':
+  (cloud?.structure===1?'수급 LONG · ':cloud?.structure===-1?'수급 SHORT · ':'')+reason);
  const label=element.querySelector('span');
  if(label.textContent!==text)label.textContent=text;
  label.className=side===1?'pos':side===-1?'neg':'muted';
@@ -6975,33 +6976,52 @@ function renderTrendCloud(){
  const direction=v=>v==null?'자료 대기':v>.05?'매수 우세':v<-.05?'매도 우세':'중립';
  const source=cloud?.sources||{};
  const external=source.external==null?'':(' ('+(cloud.venues||[]).join('·')+' '+date(cloud.external_at)+' 기준)');
- detail.textContent='수급 구름 · '+[
+ detail.textContent='수급 구름'+(lead?' · 확인된 수급을 '+lead+'봉 앞으로 표시':'')+' · '+[
   'CVD '+direction(source.cvd),'대량 체결 '+direction(source.large),
   '외부시장 '+direction(source.external)+external,'OI '+direction(source.oi),'호가 '+direction(source.book)
  ].join(' · ');
 }
-function paintTrendCloud(c,sources,tf,coordinate,price,width){
+function trendCloudLead(){
+ if(!$('trendCloud').checked||state?.tf!==Number($('tf').value))return 0;
+ const cloud=state.trend_cloud;
+ const last=state.forming?.[0]??state.candles?.at(-1)?.s;
+ return cloud?.points?.length>1&&cloud.points.at(-1)[0]+cloud.lead_bars*state.tf*60000>last?cloud.lead_bars:0;
+}
+function paintTrendCloud(c,sources,tf,coordinate,price,width,lastCandle){
  if(!$('trendCloud').checked)return;
- const unique=new Map();
+ const unique=new Map(), step=tf*60000;
  for(const source of sources){
-  for(const point of source.trend_cloud?.points||[])unique.set(point[0],point);
+  const cloud=source.trend_cloud;
+  if(!cloud?.lead_bars)continue;
+  for(const [origin,a,b,side] of cloud.points) {
+   const stamp=origin+cloud.lead_bars*step;
+   unique.set(stamp,[stamp,a,b,side]);
+  }
  }
  const plot=(left,right,direction)=>{
-  c.fillStyle=direction===1?'#38baa740':direction===-1?'#e76d853d':'#8392a42e';
+  const future=right.stamp>lastCandle;
+  c.fillStyle=direction===1?(future?'#38baa75c':'#38baa736'):
+    direction===-1?(future?'#e76d8555':'#e76d8533'):(future?'#8392a448':'#8392a426');
   c.beginPath();c.moveTo(left.x,left.a);c.lineTo(right.x,right.a);
   c.lineTo(right.x,right.b);c.lineTo(left.x,left.b);c.closePath();c.fill();
+  if(future){
+   c.strokeStyle=direction===1?'#54cbb68c':direction===-1?'#fc8ea48c':'#a7b4c27d';
+   c.lineWidth=1;
+   c.beginPath();c.moveTo(left.x,left.a);c.lineTo(right.x,right.a);
+   c.moveTo(left.x,left.b);c.lineTo(right.x,right.b);c.stroke();
+  }
  };
  c.save();
  let previous;
  for(const [stamp,a,b,flowSide] of [...unique.values()].sort((x,y)=>x[0]-y[0])){
   const current={stamp,x:coordinate(stamp),a:price(a),b:price(b),dir:flowSide||0};
   if(![current.x,current.a,current.b].every(Number.isFinite)){previous=null;continue}
-  if(previous&&stamp-previous.stamp===tf*60000&&current.x>=0&&previous.x<=width){
+  if(previous&&stamp-previous.stamp===step&&current.x>=0&&previous.x<=width){
    const da=previous.a-previous.b,db=current.a-current.b;
    if(da*db<0){
     const fraction=da/(da-db);
     const y=previous.a+(current.a-previous.a)*fraction;
-    const cross={x:previous.x+(current.x-previous.x)*fraction,a:y,b:y};
+    const cross={stamp:stamp-step+step*fraction,x:previous.x+(current.x-previous.x)*fraction,a:y,b:y};
     plot(previous,cross,previous.dir);plot(cross,current,current.dir);
    }else{
     plot(previous,current,current.dir);
@@ -7032,15 +7052,22 @@ function drawLegacy112(){
  const xgbPlan=xgbPlan112(!offset);
  let a=mlPlanOnChart(state),showSignals=$('signals').checked,showStructure=$('structure').checked;
  if(!offset&&showSignals&&a){for(let v of [a.lim,a.tp,a.sl])if(v!=null){low=Math.min(low,v);high=Math.max(high,v)}}
- if(!offset&&Number.isFinite(state.price)){low=Math.min(low,state.price);high=Math.max(high,state.price)} let span=Math.max(high-low,1);low-=span*.12;high+=span*.12;let y=v=>top+(high-v)/(high-low)*(bottom-top),dx=(plotRight-left)/Math.max(15,r.length),x=i=>plotRight-(r.length-i-.5)*dx;
+ if(!offset&&Number.isFinite(state.price)){low=Math.min(low,state.price);high=Math.max(high,state.price)}
+ const cloudLead=offset?0:trendCloudLead();
+ let span=Math.max(high-low,1);low-=span*.12;high+=span*.12;
+ const y=v=>top+(high-v)/(high-low)*(bottom-top),dx=(plotRight-left)/Math.max(15,r.length+cloudLead);
+ const candleRight=plotRight-cloudLead*dx,x=i=>candleRight-(r.length-i-.5)*dx;
  const index=t=>r.findIndex(v=>v.s<=t&&t<v.s+ms),first=r[0].s,last=r[r.length-1].s+ms;
- function xp(t){if(t<=first)return Math.max(left,x(0)-dx/2);if(t>=last)return plotRight;let i=index(t);if(i>=0)return x(i)-dx/2+(t-r[i].s)/ms*dx;let j=r.findIndex(v=>v.s>t);return j<0?plotRight:x(j)-dx/2}
+ function xp(t){if(t<=first)return Math.max(left,x(0)-dx/2);if(t>=last)return candleRight;let i=index(t);if(i>=0)return x(i)-dx/2+(t-r[i].s)/ms*dx;let j=r.findIndex(v=>v.s>t);return j<0?candleRight:x(j)-dx/2}
  c.font='11px system-ui';for(let i=0;i<=5;i++){let v=high-(high-low)*i/5,yy=y(v);c.strokeStyle='#202b3a';c.beginPath();c.moveTo(left,yy);c.lineTo(right,yy);c.stroke();c.fillStyle='#a3afc0';c.fillText(num(v,1),right+3,yy+3)}
  if(r.length<15){c.fillStyle='#a3afc0';c.fillText('캔들 부족 · '+r.length+'개',left+4,top+13)}
  const ov=state.overlays||{};const color=side=>side===1?'#20ad96':'#ef657b';
  c.save();c.beginPath();c.rect(left,top,right-left,bottom-top);c.clip();
  const heatIndex=new Map(r.map((bar,i)=>[bar.s,i]));
- paintTrendCloud(c,[state],state.tf,stamp=>heatIndex.has(stamp)?x(heatIndex.get(stamp)):null,y,right);
+ const lastCandle=all.at(-1).s;
+ const cloudX=stamp=>heatIndex.has(stamp)?x(heatIndex.get(stamp)):
+  !offset&&stamp>lastCandle?x(r.length-1)+(stamp-lastCandle)/ms*dx:null;
+ paintTrendCloud(c,[state],state.tf,cloudX,y,plotRight,lastCandle);
  paintExternalHeat(c,[state],state.tf,stamp=>heatIndex.has(stamp)?x(heatIndex.get(stamp)):null,y);
  if(profileWidth)paintProfileBars44(c,p,right,top,bottom,profileWidth,y);
  if(showStructure){
@@ -7429,6 +7456,18 @@ $('tvProfile44').setAttribute('aria-pressed',String(tvCfg403.profile));
 try{const saved=JSON.parse(localStorage.getItem(marketDrawKey)||'{}');for(const tf of [1,3,5,15,60,240])if(Array.isArray(saved[tf]))tvCfg403.drawings[tf]=saved[tf].filter(d=>['trend','hline','measure'].includes(d.kind)&&Number.isFinite(d.a?.t)&&Number.isFinite(d.a?.p)&&d.a.p>0&&(d.kind==='hline'||(Number.isFinite(d.b?.t)&&Number.isFinite(d.b?.p)&&d.b.p>0))).slice(-50)}catch(_){}
 const tvButtons403={cursor:'tvCursor403',trend:'tvTrend403',hline:'tvHline403',measure:'tvMeasure403'};
 function tvCount403(){return Math.max(22,Math.min(80,Math.floor(($('tvPlot403').clientWidth-68)/7)))}
+function tvFitLatest403(scale,len){
+ if(!len)return;
+ const lead=trendCloudLead();
+ scale.setVisibleLogicalRange({from:Math.max(0,len-tvCount403()),to:len+(lead||4)});
+ if(!lead)scale.applyOptions({rightOffsetPixels:tvCfg403.profile?78:36});
+}
+function tvFollowLatest403(scale){
+ const lead=trendCloudLead(), range=scale.getVisibleLogicalRange();
+ if(!lead||!range){scale.scrollToRealTime();return}
+ const span=range.to-range.from, to=tv112.current.length-1+Math.min(lead+1,span*.48);
+ scale.setVisibleLogicalRange({from:to-span,to});
+}
 function tvDrawings403(){const tf=tv112.tf||Number($('tf').value);return tvCfg403.drawings[tf]||(tvCfg403.drawings[tf]=[])}
 function tvSave403(){try{localStorage.setItem(marketDrawKey,JSON.stringify(tvCfg403.drawings))}catch(_){}tv112.primitive?.requestUpdate?.()}
 function tvTool403(m){tvCfg403.mode=m;tvCfg403.draft=null;for(const [k,id] of Object.entries(tvButtons403))$(id).setAttribute('aria-pressed',String(m===k));const hint=$('tvHint403');hint.hidden=m==='cursor';hint.textContent=m==='hline'?'차트에서 수평선 가격을 누르세요':m==='trend'?'추세선 시작점을 누르세요':m==='measure'?'측정 시작점을 누르세요':'';if(tv112.chart)tv112.chart.applyOptions({handleScroll:{pressedMouseMove:m==='cursor',horzTouchDrag:m==='cursor',vertTouchDrag:m==='cursor'}});tv112.primitive?.requestUpdate?.()}
@@ -7440,7 +7479,7 @@ function tvLiveLine403(){let q=tv112;if(!Number.isFinite(state.price)){if(q.live
 function tvApply403(){let q=tv112;if(!q.chart)return;let L=window.LightweightCharts; q.volume.applyOptions({visible:tvCfg403.volume});q.chart.applyOptions({grid:{vertLines:{visible:tvCfg403.grid},horzLines:{visible:tvCfg403.grid}},rightPriceScale:{autoScale:tvCfg403.auto,mode:tvCfg403.log?L.PriceScaleMode.Logarithmic:L.PriceScaleMode.Normal,scaleMargins:{top:.10,bottom:tvCfg403.volume?.20:.08}}});for(const [k,id] of [['volume','tvVol403'],['grid','tvGrid403'],['auto','tvAuto403'],['log','tvLog403']])$(id).setAttribute('aria-pressed',String(tvCfg403[k]));}
 function tvFull403(full){$('chart').classList.toggle('full',full);document.body.classList.toggle('tvFull403',full);$('full').textContent=full?'×':'⛶';$('full').setAttribute('aria-label',full?'전체화면 닫기':'전체화면');if(full&&$('indicatorPanel').open)$('indicatorPanel').close();requestAnimationFrame(draw)}
 for(const [mode,id] of Object.entries(tvButtons403))$(id).onclick=()=>{if(tv112.chart)tvTool403(mode);else if(mode!=='cursor')tvStatus('그리기 도구는 공식 차트 연결 후 사용 가능')};$('tvUndo403').onclick=()=>{tvDrawings403().pop();tvSave403();tvTool403('cursor')};$('tvClear403').onclick=()=>{if(tvDrawings403().length&&confirm('이 시간봉의 직접 그린 선을 모두 삭제할까요?')){tvDrawings403().length=0;tvSave403();tvTool403('cursor')}};
-for(const [k,id] of [['volume','tvVol403'],['grid','tvGrid403'],['auto','tvAuto403'],['log','tvLog403']])$(id).onclick=()=>{if(!tv112.chart){tvStatus('공식 차트 연결 후 사용 가능');return}tvCfg403[k]=!tvCfg403[k];tvApply403()};$('tvFit403').onclick=()=>{if(!tv112.chart){n=60;offset=0;draw();return}let ts=tv112.chart.timeScale(),len=tv112.current.length;tvCfg403.auto=true;tvApply403();if(len)ts.setVisibleLogicalRange({from:Math.max(0,len-tvCount403()),to:len+4})};document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(tvCfg403.mode!=='cursor')tvTool403('cursor');else if($('chart').classList.contains('full'))tvFull403(false)}});setInterval(tvTimer403,1000);
+for(const [k,id] of [['volume','tvVol403'],['grid','tvGrid403'],['auto','tvAuto403'],['log','tvLog403']])$(id).onclick=()=>{if(!tv112.chart){tvStatus('공식 차트 연결 후 사용 가능');return}tvCfg403[k]=!tvCfg403[k];tvApply403()};$('tvFit403').onclick=()=>{if(!tv112.chart){n=60;offset=0;draw();return}let ts=tv112.chart.timeScale(),len=tv112.current.length;tvCfg403.auto=true;tvApply403();tvFitLatest403(ts,len)};document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(tvCfg403.mode!=='cursor')tvTool403('cursor');else if($('chart').classList.contains('full'))tvFull403(false)}});setInterval(tvTimer403,1000);
 function tvInit112(){
  if(tv112.disabled)return false;if(tv112.chart)return true;
  const L=window.LightweightCharts,host=$('tv112');if(!L?.createChart||!L.CandlestickSeries||!L.createSeriesMarkers)return false;
@@ -7478,7 +7517,12 @@ function tvDraw112(){if(!state||state.tf!==Number($('tf').value)||$('page-chart'
  const bars=[],vol=[],sorted=[...q.rows.values()].sort((a,b)=>a.s-b.s),step=state.tf*60000;
  for(let i=0;i<sorted.length;i++){let r=sorted[i];if(i&&r.s-sorted[i-1].s>step){let start=sorted[i-1].s+step;let missing=Math.min(120,Math.floor((r.s-start)/step));for(let j=0;j<missing;j++){let time=(start+j*step)/1000;bars.push({time});vol.push({time})}}let time=r.s/1000;bars.push({time,open:r.o,high:r.h,low:r.l,close:r.c});vol.push({time,value:r.v,color:r.c>=r.o?'#08998170':'#f2364570'})}
  const key=JSON.stringify([bars,vol]);if(key!==q.dataKey){q.dataKey=key;q.current=bars;const oldN=prev.length;let common=oldN&&bars.length>=oldN&&prev.every((v,i)=>i===oldN-1?v.time===bars[i]?.time:JSON.stringify(v)===JSON.stringify(bars[i])&&JSON.stringify(q.prevVol[i])===JSON.stringify(vol[i]));q.prevVol=vol;if(common&&oldN&&bars.length-oldN<=1){for(let i=oldN-1;i<bars.length;i++){q.series.update(bars[i]);q.volume.update(vol[i])}}else{q.series.setData(bars);q.volume.setData(vol);if(vr&&!reset&&oldFirst!=null){let shift=bars.findIndex(v=>v.time===oldFirst);if(shift>=0)ts.setVisibleLogicalRange({from:vr.from+shift,to:vr.to+shift})}}
- if(reset||!oldN){if(bars.length){ts.setVisibleLogicalRange({from:Math.max(0,bars.length-tvCount403()),to:bars.length+4});ts.applyOptions({rightOffsetPixels:tvCfg403.profile?78:36})}}else if(atEnd&&bars.length>oldN&&bars[0]?.time===oldFirst){ts.scrollToRealTime()}}
+ if(reset||!oldN){tvFitLatest403(ts,bars.length)}else if(atEnd&&bars.length>oldN&&bars[0]?.time===oldFirst){tvFollowLatest403(ts)}}
+ const lead=trendCloudLead();
+ if(lead!==q.cloudLead){
+  q.cloudLead=lead;
+  if(atEnd)tvFitLatest403(ts,bars.length);
+ }
  tvMarks112();tvLines112();tvXgbLines112(tvLatestVisible44());q.primitive?.requestUpdate?.();tvOHLC112();tvProfileInfo44(tvLatestVisible44());if(!bars.length)tvStatus('TradingView · 캔들 수집 중');else if(!q.rangeLoading)tvStatus('TradingView · 저장봉 '+q.rows.size+'개'+(q.done?' · 과거 끝':''));
 }
 function tvLatestVisible44(range=tv112.chart?.timeScale().getVisibleLogicalRange()){
@@ -7500,7 +7544,10 @@ $('tvProfile44').onclick=()=>{
  $('tvProfile44').setAttribute('aria-pressed',String(tvCfg403.profile));
  try{localStorage.setItem('smc.chart.profile44',tvCfg403.profile?'on':'off')}catch(_){}
  const scale=tv112.chart?.timeScale(),range=scale?.getVisibleLogicalRange();
- if(scale){scale.applyOptions({rightOffsetPixels:tvCfg403.profile?78:36});if(range&&!tvLatestVisible44(range))scale.setVisibleLogicalRange(range)}
+ if(scale){
+  scale.applyOptions({rightOffsetPixels:tvCfg403.profile?78:36});
+  if(range&&(trendCloudLead()||!tvLatestVisible44(range)))scale.setVisibleLogicalRange(range);
+ }
  draw();
 };
 function profileWidth44(width){return Math.min(72,width*.28)}
@@ -7544,7 +7591,9 @@ function tvPaintProfile44({context:c,mediaSize:{width:w,height:h}}){
   const scale=tv112.chart.timeScale();
   const sources=tvAll112(),coordinate=s=>tv112.rows.has(s)?scale.timeToCoordinate(s/1000):null;
   const price=v=>tv112.series.priceToCoordinate(v);
-  paintTrendCloud(c,sources,state.tf,coordinate,price,w);
+  const lastIndex=tv112.current.length-1, lastCandle=tv112.current[lastIndex]?.time*1000;
+  const cloudX=s=>s>lastCandle?scale.logicalToCoordinate(lastIndex+(s-lastCandle)/(state.tf*60000)):scale.timeToCoordinate(s/1000);
+  paintTrendCloud(c,sources,state.tf,cloudX,price,w,lastCandle);
   if($('externalHeatmap').checked)paintExternalHeat(c,sources,state.tf,coordinate,price);
  }
  if(!tvCfg403.profile||!tvLatestVisible44())return;
@@ -7777,7 +7826,7 @@ async function tvMore112(){const q=tv112;if(!q.chart||q.rangeLoading||q.done||!q
 $('walls12').addEventListener('change',()=>draw());$('sr132').addEventListener('change',()=>draw());$('smcMode132').addEventListener('change',()=>draw());
 function draw(){if($('page-chart').hidden)return;rfRequest();renderTrendCloud();reversalStatus112();xgbStatus112();xgbSummary112();xgbSelectionStatus112();xgbBurstStatus112();chartStudyStatus();if(!indicatorPanel.open)renderIndicators();tvTimer403();if(window.LightweightCharts&&tvInit112()){try{tvDraw112();return}catch(e){console.warn('TradingView draw',e);try{tv112.chart?.remove()}catch(_){}tv112.chart=null;tv112.disabled=true;$('tv112').hidden=true;$('cv').hidden=false;tvStatus('기본 차트 · TradingView 표시 오류')}}tvProfileInfo44(!offset);drawLegacy112()}
 function tvZoom112(delta){const q=tv112;if(!q.chart)return false;let ts=q.chart.timeScale(),r=ts.getVisibleLogicalRange();if(r){let length=Math.max(10,Math.min(5000,(r.to-r.from)*delta));ts.setVisibleLogicalRange({from:r.to-length,to:r.to})}return true}
-function tvLatest112(){if(!tv112.chart)return false;tv112.chart.timeScale().scrollToRealTime();return true}
+function tvLatest112(){if(!tv112.chart)return false;tvFollowLatest403(tv112.chart.timeScale());return true}
 $('tvLibrary112').addEventListener('load',()=>{draw()});$('tvLibrary112').addEventListener('error',()=>tvStatus('기본 차트 · TradingView CDN 연결 실패'));
 
 setTimeout(()=>{if(!tv112.chart&&!window.LightweightCharts)tvStatus('기본 차트 · TradingView 연결 대기 또는 차단')},6000);

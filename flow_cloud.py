@@ -1,4 +1,4 @@
-"""A same-venue price overlay whose two spans are driven by measured flow."""
+"""A leading price overlay whose two spans are driven by measured flow."""
 
 from bisect import bisect_right
 from math import isfinite
@@ -10,6 +10,7 @@ EXTERNAL_STEP=180_000
 EXTERNAL_MAX_AGE=2*EXTERNAL_STEP
 HISTORY=7*86400000
 WINDOWS=((9,5),(26,13),(52,26))
+LEAD_BARS=26
 WEIGHTS={'cvd':.40,'large':.25,'external':.20,'oi':.10,'book':.05}
 
 
@@ -84,7 +85,7 @@ def _mean_pressure(history,length,minimum):
 def build(rows,step,flows,external,*,first=0,expected=None,decision=None):
     observed=[item['at'] for item in external]
     points,history,prices,ranges=[],[],[],[]
-    result=dict(points=points,side=0,structure=0,confirmed=0,asof=None,sources={},venues=[])
+    result=dict(points=points,lead_bars=LEAD_BARS,side=0,structure=0,confirmed=0,asof=None,sources={},venues=[])
     previous=None
     last_point=None
     for row in rows:

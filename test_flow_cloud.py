@@ -23,7 +23,8 @@ class FlowCloudTests(unittest.TestCase):
         for side in (1,-1):
             result=flow_cloud.build(prices,STEP,flow_rows(60,side),[],expected=59*STEP,
                                     decision=dict(models=dict(price=side)))
-            _,fast,slow,direction=result['points'][-1]
+            observed,fast,slow,direction=result['points'][-1]
+            self.assertEqual((observed,result['asof'],result['lead_bars']),(59*STEP,60*STEP,26))
             self.assertEqual((result['side'],direction),(side,side))
             self.assertGreater(side*(fast-slow),0)
         empty=flow_cloud.build(prices,STEP,{},[],expected=59*STEP,decision=dict(models=dict(price=1)))
