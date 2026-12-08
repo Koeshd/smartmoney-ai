@@ -12,6 +12,17 @@ def bar(index, low=98.0, high=102.0, close=100.0):
 
 
 class XgbReversalTests(unittest.TestCase):
+    def test_paper_summary_counts_closed_plans_and_excludes_gaps(self):
+        def plan(index):
+            return dict(s=index*STEP, side=1, active=True, entry=100, stop=95,
+                        tp1=105, tp2=108, tp3=110, hits=[False, False, False])
+        bars = [bar(0, high=120), bar(1, high=111), bar(2, high=106),
+                bar(3, high=111), bar(4), bar(6)]
+        result = xgb.paper_summary(bars, [plan(0), plan(1), plan(4), plan(6)], STEP)
+        self.assertEqual((result['bars'], result['evaluated'], result['wins'],
+                          result['open'], result['gaps']), (6, 2, 1, 1, 1))
+        self.assertAlmostEqual(result['average'], .05)
+
     def test_label_uses_all_fifteen_following_bars_and_excludes_candidate(self):
         bars = [bar(0, low=73, high=120), *[bar(i) for i in range(1, 16)]]
         atr = [4.0] * len(bars)

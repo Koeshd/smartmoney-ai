@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.14-RF-TELEGRAM'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.15-XGB-PANEL'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3393,6 +3393,9 @@ class XGBChart:
             'SELECT plan FROM xgb_markers WHERE tf=? AND s>=? AND s<? ORDER BY s,side', (tf,first,end))]
         status=section.get('status','확정봉으로 학습 중' if tf in V20_TF else '1·3·5분에서 사용할 수 있어요')
         state = dict(signals=signals,latest=section.get('latest') if live else None,status=status)
+        if live and tf in V20_TF:
+            state.update(paper=section.get('paper'), asof=section.get('s'),
+                         signal=section.get('signal'))
         if tf == 3:
             state['selection'] = dict(ready=self.selection_model is not None, n=self.selection_n)
         return state
@@ -3477,6 +3480,11 @@ class XGBChart:
                     notices.append(signal)
         row=self.db.execute('SELECT plan FROM xgb_markers WHERE tf=? AND s<=? ORDER BY s DESC LIMIT 1',(tf,s)).fetchone()
         plan=json.loads(row[0]) if row else None
+        evaluation=rows[-350:]
+        recent_plans=[json.loads(r[0]) for r in self.db.execute(
+            'SELECT plan FROM xgb_markers WHERE tf=? AND s BETWEEN ? AND ? ORDER BY s,side',
+            (tf,evaluation[0]['s'],s))]
+        paper=xgb_reversal.paper_summary(evaluation,recent_plans,step)
         latest=None
         if plan and plan['s']>=rows[0]['s']:
             tail=[bar for bar in rows if bar['s']>=plan['s']]
@@ -3492,7 +3500,8 @@ class XGBChart:
         if n<=lookback:status=f'연속 확정봉 {n}/{lookback+1}개 · 학습 대기'
         elif n<=lookback+bars_to_anchor:status='다음 모델 재학습 봉 대기'
         else:status='확정봉 반전 감시 중'
-        section.update(s=s,latest=latest,status=status)
+        signal={k:plan[k] for k in ('s','side','p')} if plan and plan['s']>=evaluation[0]['s'] else None
+        section.update(s=s,latest=latest,status=status,paper=paper,signal=signal)
         current=now()
         if notices and s==bucket(current-16000,tf)-step and self.e.connected and self.e.ack:
             with self.e.db:
@@ -6246,17 +6255,17 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 #trendCloudStatus strong { flex:none; color:var(--muted); }
 #trendCloudStatus span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #chartSignalReadout { margin:0; padding:7px 9px; color:var(--fg); border-bottom:1px solid var(--border); font-size:11px; overflow-wrap:anywhere; }
-#rfPanel { padding:5px 8px; border-bottom:1px solid var(--border); }
-#rfSummary { font-size:12px; color:var(--fg); }
-#rfSummary .rf-strip { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; padding:5px 2px; }
-#rfSummary .rf-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(102px,1fr)); gap:5px 10px; margin:3px 0; }
-#rfSummary .rf-metrics span { white-space:nowrap; font-size:11px; }
+#rfPanel,#xgbPanel { padding:5px 8px; border-bottom:1px solid var(--border); }
+#rfSummary,#xgbSummary { font-size:12px; color:var(--fg); }
+#rfSummary .rf-strip,#xgbSummary .rf-strip { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; padding:5px 2px; }
+#rfSummary .rf-metrics,#xgbSummary .rf-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(102px,1fr)); gap:5px 10px; margin:3px 0; }
+#rfSummary .rf-metrics span,#xgbSummary .rf-metrics span { white-space:nowrap; font-size:11px; }
 #rfSummary[data-overlay] { position:absolute; z-index:5; max-width:68%; padding:4px 7px; background:var(--panel); border:1px solid var(--border); border-radius:7px; pointer-events:none; }
 #rfSummary[data-overlay$="right"] { right:76px; }
 #rfSummary[data-overlay$="left"] { left:38px; }
 #rfSummary[data-overlay^="top"] { top:4px; }
 #rfSummary[data-overlay^="bottom"] { bottom:4px; }
-#rfSettings summary { min-height:38px; align-content:center; }
+#rfSettings summary,#xgbSettings summary { min-height:38px; align-content:center; }
 #rfFields { display:grid; grid-template-columns:repeat(auto-fit,minmax(136px,1fr)); gap:6px 8px; }
 #rfFields label { display:flex; flex-wrap:wrap; align-items:center; gap:3px; font-size:12px; }
 #rfFields select,#rfFields input[type="number"] { width:100%; min-height:36px; font-size:16px; padding:5px 6px; }
@@ -6305,6 +6314,13 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <main>
 <section id="page-chart" class="page" aria-label="__MARKET_SYMBOL__ 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" data-go="signals"><span>__MARKET_VERDICT__</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><small id="chartJumpStatus50" hidden role="status"></small><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">__MARKET_ICON__</span><span class="asset-name"><b>__MARKET_SYMBOL__</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><article id="chart"><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>__MARKET_SYMBOL__.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="trendCloudStatus" hidden aria-live="polite"><strong>AI 수급 구름</strong><span>확정봉 수신 대기</span></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
 <section id="rfPanel" hidden aria-label="랜덤 포레스트 연구"><div id="rfSummarySlot"><div id="rfSummary"></div></div><p id="rfNotice" role="status" hidden></p><details id="rfSettings"><summary>랜덤 포레스트 설정</summary><div id="rfFields"></div><button id="rfReset" type="button">기본값 복원</button></details></section>
+<section id="xgbPanel" hidden aria-label="XGBoost 반전 연구">
+<div id="xgbSummary"></div>
+<details id="xgbSettings"><summary>XGBoost 설정</summary>
+<label><input type="checkbox" id="xgbShowStats" checked> 모의 성과 표시</label>
+<label><input type="checkbox" id="xgbShowLevels" checked> 진입가·익절·손절선 표시</label>
+<small class="charthelp">모의 평가 · 신호봉 종가 진입 · 3차 목표 또는 손절에 전량 종료 · 1차 목표 이후 본절 이동 · 같은 봉에서 목표와 손절을 모두 터치하면 손절 우선 · 누락봉 제외 · 수수료 0</small>
+</details></section>
 <div hidden><input id="rfStudy" type="checkbox"><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox" checked><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
@@ -6392,6 +6408,33 @@ function xgbSelectionStatus112(){
   !xgbToggle112.checked?'XGBoost 반전 표시 대기':
   (view?.ready?'◆ 선별 후보':'모델 준비 중')+(Number.isInteger(view?.n)&&view.n>=0?' · 학습 '+view.n+'건':''));
  if(note.textContent!==label)note.textContent=label;
+}
+let xgbSummaryHtml='';
+for(const id of ['xgbShowStats','xgbShowLevels']){
+ const checkbox=$(id), key='smc.chart.'+id;
+ try{checkbox.checked=localStorage.getItem(key)!=='off'}catch(_){}
+ checkbox.onchange=()=>{try{localStorage.setItem(key,checkbox.checked?'on':'off')}catch(_){}draw()};
+}
+function xgbSummary112(){
+ const panel=$('xgbPanel');
+ panel.hidden=!xgbToggle112.checked||![1,3,5].includes(Number($('tf').value));
+ if(panel.hidden)return;
+ const view=state?.tf===Number($('tf').value)?state.xgb_reversal:null;
+ const signal=view?.signal, summary=view?.paper;
+ const side=signal?.side===1?'롱':'숏';
+ const status=view?.latest?(view.latest.side===1?'롱 모의 진행':'숏 모의 진행'):
+  view?.status==='확정봉 반전 감시 중'?'다음 신호 대기':view?.status||'확정봉 데이터 대기';
+ let html='<div class="rf-strip"><b>XGBoost 반전</b><span>'+esc(status)+'</span>'+
+  (Number.isFinite(signal?.p)?'<small>최근 '+side+' 점수 '+num(signal.p*100,1)+'%</small>':'')+'</div>';
+ if($('xgbShowStats').checked){
+  const count=summary?.evaluated??0, win=count?num(100*summary.wins/count,1)+'%':'—';
+  const average=Number.isFinite(summary?.average)?num(summary.average*100,3)+'%':'—';
+  html+='<div class="rf-metrics"><span>평가 <b>'+count+'건</b></span><span>승률 <b>'+win+
+   '</b></span><span>평균 손익 <b>'+average+'</b></span></div>';
+  html+='<small>'+(summary?.bars?'확정 '+summary.bars+'봉 · ':'')+'모의 · 수수료 0'+
+   (summary?.open?' · 진행 '+summary.open+'건':'')+(summary?.gaps?' · 누락 제외 '+summary.gaps+'건':'')+'</small>';
+ }
+ if(html!==xgbSummaryHtml){xgbSummaryHtml=html;$('xgbSummary').innerHTML=html}
 }
 function xgbStatus112(){
  const note=$('xgbStatus112');
@@ -6837,7 +6880,7 @@ function paintTrendCloud(c,sources,tf,coordinate,price,width){
 }
 function xgbPlan112(visible){
  const latest=state?.xgb_reversal?.latest;
- if(!visible||!xgbToggle112.checked||!xgbSignal112(latest,state.tf)||latest.active===false)return [];
+ if(!visible||!xgbToggle112.checked||!$('xgbShowLevels').checked||!xgbSignal112(latest,state.tf)||latest.active===false)return [];
  const targets=[latest.tp1,latest.tp2,latest.tp3].map((price,i)=>[
   price,'XG '+(i+1)+'차 목표가'+(latest.hits?.[i]?' ✓':''),latest.hits?.[i]?'#68e6cf':['#73ceb3','#49ac96','#24a08c'][i]]);
  return [[latest.entry,'XG 진입가','#c4abff'],[latest.stop??latest.sl,'XG 손절가','#fb8f9a'],
@@ -7597,7 +7640,7 @@ function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
 }
 async function tvMore112(){const q=tv112;if(!q.chart||q.rangeLoading||q.done||!q.rows.size||q.rows.size>=5000||$('page-chart').hidden||q.tf!==Number($('tf').value))return;const tf=q.tf,gen=q.generation,before=Math.min(...q.rows.keys());q.rangeLoading=true;tvStatus('과거 확정봉 불러오는 중…');try{let r=await fetch('/api/chart-history?tf='+tf+'&before='+before,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);let z=await r.json();if(gen!==q.generation||tf!==Number($('tf').value))return;for(const row of z.candles||[])if(!q.rows.has(row.s))q.rows.set(row.s,row);const boundary=(z.candles||[]).at(-1)?.s+tf*60000;if(Number.isFinite(boundary))for(const list of [z.overlays?.zones||[],z.overlays?.levels||[]])for(const v of list)if(v.end==null)v.end=boundary;q.history.push(z);q.done=!z.has_more||!(z.candles||[]).length;rfRequest();tvDraw112()}catch(e){if(gen===q.generation)tvStatus('과거 조회 실패 · 다시 왼쪽 이동')}finally{if(gen===q.generation)q.rangeLoading=false}}
 $('walls12').addEventListener('change',()=>draw());$('sr132').addEventListener('change',()=>draw());$('smcMode132').addEventListener('change',()=>draw());
-function draw(){if($('page-chart').hidden)return;rfRequest();renderTrendCloud();reversalStatus112();xgbStatus112();xgbSelectionStatus112();xgbBurstStatus112();chartStudyStatus();if(!indicatorPanel.open)renderIndicators();tvTimer403();if(window.LightweightCharts&&tvInit112()){try{tvDraw112();return}catch(e){console.warn('TradingView draw',e);try{tv112.chart?.remove()}catch(_){}tv112.chart=null;tv112.disabled=true;$('tv112').hidden=true;$('cv').hidden=false;tvStatus('기본 차트 · TradingView 표시 오류')}}tvProfileInfo44(!offset);drawLegacy112()}
+function draw(){if($('page-chart').hidden)return;rfRequest();renderTrendCloud();reversalStatus112();xgbStatus112();xgbSummary112();xgbSelectionStatus112();xgbBurstStatus112();chartStudyStatus();if(!indicatorPanel.open)renderIndicators();tvTimer403();if(window.LightweightCharts&&tvInit112()){try{tvDraw112();return}catch(e){console.warn('TradingView draw',e);try{tv112.chart?.remove()}catch(_){}tv112.chart=null;tv112.disabled=true;$('tv112').hidden=true;$('cv').hidden=false;tvStatus('기본 차트 · TradingView 표시 오류')}}tvProfileInfo44(!offset);drawLegacy112()}
 function tvZoom112(delta){const q=tv112;if(!q.chart)return false;let ts=q.chart.timeScale(),r=ts.getVisibleLogicalRange();if(r){let length=Math.max(10,Math.min(5000,(r.to-r.from)*delta));ts.setVisibleLogicalRange({from:r.to-length,to:r.to})}return true}
 function tvLatest112(){if(!tv112.chart)return false;tv112.chart.timeScale().scrollToRealTime();return true}
 $('tvLibrary112').addEventListener('load',()=>{draw()});$('tvLibrary112').addEventListener('error',()=>tvStatus('기본 차트 · TradingView CDN 연결 실패'));

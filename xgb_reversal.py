@@ -208,6 +208,37 @@ def advance(plan, row):
     return updated
 
 
+def paper_summary(bars, plans, step):
+    """Evaluate the original plans on confirmed candles with zero fees."""
+    if not bars:
+        return dict(bars=0, evaluated=0, wins=0, average=None, open=0, gaps=0)
+    by_stamp = {bar['s']: bar for bar in bars}
+    returns = []
+    pending = gaps = 0
+    for signal in plans:
+        if signal['s'] not in by_stamp:
+            continue
+        plan = signal
+        for stamp in range(signal['s'] + step, bars[-1]['s'] + step, step):
+            row = by_stamp.get(stamp)
+            if row is None:
+                gaps += 1
+                break
+            updated = advance(plan, row)
+            if not updated['active']:
+                side, entry = signal['side'], signal['entry']
+                stop = plan['stop']
+                exit_price = signal['tp3'] if updated['status'] == 'tp3' else (
+                    min(stop, row['o']) if side == 1 else max(stop, row['o']))
+                returns.append(side * (exit_price - entry) / entry)
+                break
+            plan = updated
+        else:
+            pending += 1
+    return dict(bars=len(bars), evaluated=len(returns), wins=sum(p > 0 for p in returns),
+                average=fmean(returns) if returns else None, open=pending, gaps=gaps)
+
+
 def _segment_replay(bars, step, first):
     if len(bars) <= LOOKBACK:
         return [], None
