@@ -5,8 +5,11 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
+
+from operations import signal_id
 
 
 FRAMES = (1, 3, 5)
@@ -20,6 +23,40 @@ MODEL_CONFIG = dict(anchor='RSI', anchorLen=14, trendLen=20, momLen=10, lookback
                     atrMultSL=2, tpSlLen=14, lineLookback=20, adxFilterOn=False,
                     adxLen=14, adxThreshold=25)
 
+OBSERVATION_KEY = 'ops_rf:'
+ALERT_HEADING = re.compile(r'(🟢 LONG \(롱\)|🔴 SHORT \(숏\)) · (?:BTC|ETH)USDT · ([135])분')
+
+
+def observation(stamp, tf, side, at):
+    return dict(s=stamp, tf=tf, side=side, at=at, groups=[f'rf_{tf}'],
+                id=signal_id('rf', stamp, tf, side))
+
+
+def evaluation_records(db, since, end, prefix, alert_time):
+    """Include earlier alerts only when their timestamp matches the recorded observation."""
+    first = max(0, since-max(FRAMES)*MINUTE)
+    records = {}
+    for (payload,) in db.execute('SELECT v FROM meta922 WHERE k>=? AND k<?',
+                                 (f'{OBSERVATION_KEY}{first:013d}:', f'{OBSERVATION_KEY}{end:013d}:')):
+        record = json.loads(payload)
+        if since <= record['at'] <= end:
+            records[record['id']] = record
+    alerts = {}
+    for at,msg,status in db.execute('SELECT at,msg,status FROM outbox WHERE at BETWEEN ? AND ? AND msg LIKE ? ORDER BY id',
+                                    (since,end,prefix+'%')):
+        lines = msg.splitlines()
+        heading = ALERT_HEADING.fullmatch(lines[0].removeprefix(prefix))
+        if not heading or len(lines)<2:
+            continue
+        tf = int(heading[2])
+        stamp = (at//(tf*MINUTE)-1)*tf*MINUTE
+        if lines[1] != alert_time(stamp,tf)+' · 확정봉':
+            continue
+        item = observation(stamp,tf,1 if heading[1].startswith('🟢') else -1,at)
+        records.setdefault(item['id'],item)
+        alerts[item['id']] = status
+    return list(records.values()), alerts
+
 
 def calculate(frames):
     engine = Path(__file__).with_name('rf-forest.js')
@@ -32,6 +69,7 @@ def calculate(frames):
 class Alerts:
     def __init__(self, since, symbol='BTCUSDT'):
         self.since = since
+        self.notify_since = since
         self.symbol = symbol
         self.checked = {}
         self.checked_after_ms = {}
@@ -40,7 +78,7 @@ class Alerts:
 
     async def tick(self, e, clock, alert_time):
         t = clock()
-        if not (e.telegram and e.research_alerts['rf'] and e.connected and e.ack and 0 <= t-e.last < 30000):
+        if not (e.connected and e.ack and 0 <= t-e.last < 30000):
             return
         frames = {}
         for tf in FRAMES:
@@ -60,7 +98,7 @@ class Alerts:
         since = self.since
         results = await asyncio.to_thread(calculate, frames)
         finished = clock()
-        if (self.since != since or not e.research_alerts['rf'] or not e.connected or not e.ack
+        if (self.since != since or not e.connected or not e.ack
                 or not 0 <= finished-e.last < 30000):
             return
         checked = {}
@@ -72,19 +110,24 @@ class Alerts:
                     continue
                 signal = results[str(tf)]
                 if signal:
-                    self._enqueue(e, tf, bar, signal, alert_time)
+                    self._observe(e, tf, bar, signal, finished, alert_time)
                 checked[tf] = stamp
         self.checked.update(checked)
         self.checked_after_ms.update({tf:finished-stamp-tf*MINUTE for tf,stamp in checked.items()})
         self.error = ''
 
-    def _enqueue(self, e, tf, bar, signal, alert_time):
+    def _observe(self, e, tf, bar, signal, at, alert_time):
         stamp, side = bar['s'], signal['side']
         price, tp, sl, score = (signal[k] for k in ('entry','tp','sl','probability'))
         if (signal['s'] != stamp or side not in (1, -1) or price != bar['c']
                 or not all(math.isfinite(v) for v in (price,tp,sl,score)) or not 0 <= score <= 1
                 or min(price,tp,sl) <= 0 or side*(tp-price) <= 0 or side*(price-sl) <= 0):
             raise ValueError('Random Forest signal contract')
+        record = observation(stamp,tf,side,at)
+        saved = e.db.execute('INSERT OR IGNORE INTO meta922(k,v) VALUES(?,?)',
+                             (f'{OBSERVATION_KEY}{stamp:013d}:{tf}',json.dumps(record))).rowcount
+        if not saved or not e.telegram or not e.research_alerts['rf'] or stamp+tf*MINUTE <= self.notify_since:
+            return
         key = f'rf_alert_last_{tf}'
         previous = e.db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()
         if previous and int(previous[0]) >= stamp:
@@ -92,7 +135,7 @@ class Alerts:
         direction = '🟢 LONG (롱)' if side == 1 else '🔴 SHORT (숏)'
         body = (f'{direction} · {self.symbol} · {tf}분\n'
                 f'{alert_time(stamp,tf)} · 확정봉\n모델 점수 {score:.1%} · 기본 설정\n\n'
-                f'📍 진입가 {price:,.2f}\n🎯 목표가 {tp:,.2f}\n🛑 손절가 {sl:,.2f}')
+                f'📍 진입가 {price:,.2f}\n🎯 목표가 {tp:,.2f}\n🛑 손절가 {sl:,.2f}\n신호 ID {record["id"]}')
         if e.queue_research('rf', body):
             e.db.execute('INSERT OR REPLACE INTO meta922(k,v) VALUES(?,?)',(key,str(stamp)))
 

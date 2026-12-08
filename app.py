@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
 import rf_alerts, smc_learning
-VERSION='V50.1.22-RF-FAST-ALERTS'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+VERSION='V50.1.23-RF-INTEGRATED-EVALUATION'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3614,6 +3614,8 @@ def operations_snapshot(path,t):
                         'SELECT s,side FROM xgb_markers WHERE tf=3 AND s>=? AND s+?<=?',(since,STEP,cutoff)):
                     records.append(dict(s=stamp,at=stamp+STEP+16000,side=side,groups=['xgb'],
                                         id=operations.signal_id('xgb',stamp,3,side)))
+        rf_records,rf_status = rf_alerts.evaluation_records(db,since,t,RESEARCH_ALERT_PREFIX['rf'],alert_time)
+        records.extend(rf_records)
         direction_records,gates = terminal_trials.snapshot(db,t)
         board, trace = operations.report(records+direction_records,prices,end)
         paper = [dict(row,id=operations.signal_id('final',row['s'],row['tf'],row['side'],row['strategy']))
@@ -3626,7 +3628,7 @@ def operations_snapshot(path,t):
                                 (item.get('tf',3),item['s'])).fetchone()
             item['candle'] = list(candle) if candle else None
         ids={item['id'] for item in trace+paper}
-        alerts={}
+        alerts={ref:status for ref,status in rf_status.items() if ref in ids}
         for msg,status in db.execute("SELECT msg,status FROM outbox WHERE at>=? AND msg LIKE ? ORDER BY id",
                                      (since,'%'+chr(10)+'신호 ID %')):
             ref=msg.rsplit('\n신호 ID ',1)[-1].splitlines()[0]
@@ -7159,7 +7161,7 @@ function renderPage916(s){
  if(page916==='chart'||page916==='scan'||page916==='menu')render930(s);
 }
 let opsData=null,opsLoaded=0,opsBusy=false;
-const opsNames={matched_bybit:'비교군 · Bybit',matched_external:'비교군 · 외부 확인',matched_liquidity:'비교군 · 대량 체결·호가 추가',bybit_observed:'Bybit 관측',external_live:'외부시장 실시간',confluence:'VWAP·수급 재생',xgb:'XGBoost 반전',breakout:'돌파 안착 재생',absorption:'청산 흡수 재생',confluence_live:'VWAP·수급',breakout_live:'돌파 안착',baseline_study_live:'동시 기존 최종 판정'};
+const opsNames={rf_1:'랜덤 포레스트 · 1분',rf_3:'랜덤 포레스트 · 3분',rf_5:'랜덤 포레스트 · 5분',matched_bybit:'비교군 · Bybit',matched_external:'비교군 · 외부 확인',matched_liquidity:'비교군 · 대량 체결·호가 추가',bybit_observed:'Bybit 관측',external_live:'외부시장 실시간',confluence:'VWAP·수급 재생',xgb:'XGBoost 반전',breakout:'돌파 안착 재생',absorption:'청산 흡수 재생',confluence_live:'VWAP·수급',breakout_live:'돌파 안착',baseline_study_live:'동시 기존 최종 판정'};
 let opsMode='live';
 for(const button of $('opsModes').querySelectorAll('button')){
  button.addEventListener('click',()=>{
@@ -7204,7 +7206,8 @@ function renderOps(){
   (d.entry_trials||[]).map(r=>kv((opsNames[r.engine]||r.engine)+' · '+routes[r.route],
    '평가 '+r.evaluated+'/'+r.candidates+' · 미체결 '+r.unfilled+' · 평균 '+pct(r.mean)+' · 최대 낙폭 '+pct(r.drawdown))).join('');
  renderBonusTrial(d.bonus_trial);
- const groups=['confluence','xgb','breakout','absorption'];
+ const rfGroups=['rf_1','rf_3','rf_5'];
+ const groups=['confluence','xgb',...rfGroups,'breakout','absorption'];
  const rows=groups.map(name=>[1,-1].map(side=>{
   const row=d.board.find(r=>r.engine===name&&r.side===side);
   return '<tr><th scope="row">'+esc(opsNames[name])+'</th><td>'+(side===1?'LONG':'SHORT')+
@@ -7234,6 +7237,7 @@ function renderOps(){
  const past='<div class="scroll"><table><thead><tr><th>지표</th><th>방향</th><th>평가/후보</th><th>TP1</th><th>평균 손익</th><th>연속 손실</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
  $('opsBoard').innerHTML=opsMode==='history'?past:'<h3>실시간 모의 검증 · 3분</h3>'+outcomeTable(live)+
   '<small>후보가 관측된 시각부터 평가합니다. 동시 기존 최종 판정은 같은 시각에 활성 후보가 있었던 경우만 집계합니다.</small>'+
+  '<h3>랜덤 포레스트 · 1·3·5분</h3>'+outcomeTable(rfGroups.flatMap(name=>[[name,1],[name,-1]]))+
   '<details'+(detailOpen[0]?' open':'')+'><summary>VWAP·돌파 안착 유형별 성과</summary>'+outcomeTable(subtypes)+
   '<small>유형별 표본은 업데이트 이후 관측분부터 집계합니다.</small></details>'+
   '<details'+(detailOpen[1]===false?'':' open')+'><summary>외부시장 필터 통과·탈락 비교</summary>'+outcomeTable(comparison)+
@@ -8375,7 +8379,7 @@ def make_app(e,password='',run=True,*,eth=None):
         if settings.get('external') and not e.research_alerts['external']:
             e.external_alert_since = now()
         if 'rf' in settings and settings['rf'] != e.research_alerts['rf']:
-            e.rf_alerts.since = now()
+            e.rf_alerts.notify_since = now()
         e.research_alerts.update(settings);state_cache.clear()
         return web.json_response(e.research_alerts,headers={'Cache-Control':'no-store'})
     async def test(req):

@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import rf_alerts
 import app
+import operations
 
 
 class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
@@ -84,19 +85,43 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([b['copy_text']['text'] for b in payload['reply_markup']['inline_keyboard'][0]],
                          ['2000.00','1970.00','2010.00'])
 
-    async def test_disabling_during_computation_drops_signal(self):
+    async def test_disabling_during_computation_keeps_evaluation_without_alert(self):
         step = 3 * rf_alerts.MINUTE
         close, now = 200*step, 200*step+20000
         rows = [dict(s=s,o=100,h=101,l=99,c=100,v=2) for s in range(close-90*step,close,step)]
         alert = rf_alerts.Alerts(close-step)
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE meta922(k TEXT PRIMARY KEY,v TEXT)')
         engine = SimpleNamespace(telegram=True, research_alerts={'rf':True}, connected=True, ack=True,
-                                 last=now, queue_research=Mock(), contiguous=lambda tf,cut,n: rows if tf==3 else [])
+                                 last=now, db=db, queue_research=Mock(), contiguous=lambda tf,cut,n: rows if tf==3 else [])
 
         def calculate(frames):
             engine.research_alerts['rf'] = False
-            alert.since = now
-            return {'3': {'s':close-step}}
+            alert.notify_since = now
+            return {'3': dict(s=close-step,side=-1,entry=100,tp=99,sl=102,probability=.71)}
 
         with patch.object(rf_alerts,'calculate',side_effect=calculate):
             await alert.tick(engine,lambda:now,lambda s,tf:'')
         engine.queue_research.assert_not_called()
+        self.assertEqual(db.execute("SELECT count(*) FROM meta922 WHERE k LIKE 'ops_rf:%'").fetchone()[0],1)
+
+    def test_old_alerts_use_verified_observation_times(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("CREATE TABLE meta922(k TEXT PRIMARY KEY,v TEXT);"
+                         "CREATE TABLE outbox(id INTEGER PRIMARY KEY,at INTEGER,msg TEXT,status TEXT)")
+        close=1200*rf_alerts.MINUTE
+        at=close+2000
+        stamp=close-rf_alerts.MINUTE
+        prefix=app.RESEARCH_ALERT_PREFIX['rf']
+        body=prefix+'🟢 LONG (롱) · BTCUSDT · 1분\n'+app.alert_time(stamp,1)+' · 확정봉'
+        db.executemany('INSERT INTO outbox(at,msg,status) VALUES(?,?,?)',
+                       [(at,body,'sent'),(at+60000,body,'sent')])
+        records, alerts=rf_alerts.evaluation_records(db,close-60000,close+120000,prefix,app.alert_time)
+        self.assertEqual(records,[rf_alerts.observation(stamp,1,1,at)])
+        self.assertEqual(alerts,{f'rf-{stamp}-1-1':'sent'})
+        first=close+60000
+        prices={s:dict(s=s,o=100,h=100.4,l=100,c=100.2) for s in range(first,first+900000,60000)}
+        board,trace=operations.report(records,prices,first+900000)
+        self.assertEqual((board[0]['engine'],board[0]['tp'],trace[0]['outcome']['start']),('rf_1',1,first))
