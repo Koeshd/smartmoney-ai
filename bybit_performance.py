@@ -3,6 +3,7 @@
 from collections import defaultdict
 from contextlib import closing
 import json
+from math import isfinite
 from pathlib import Path
 import sqlite3
 from statistics import fmean
@@ -114,6 +115,27 @@ def leaderboard(records,prices,end,rate=TAKER):
                          evaluated=len(net),mean=mean,recent=recent,eligible=not reason,reason=reason))
     return sorted(rows,key=lambda row:(not row['eligible'],-(row['mean'] or 0),
                                       -row['evaluated'],row['engine'],row['tf'],row['side']))
+
+
+def demo_candidates(path,t,rate):
+    """Build protected demo plans only from currently eligible prospective strategy groups."""
+    records,prices,end=load_market(path,t)
+    eligible={key(row):row for row in leaderboard(records,prices,end,rate) if row['eligible']}
+    fresh=[r for r in records if key(r) in eligible and t-FRESH<r['at']<=t
+           and r['s']%(r['tf']*MINUTE)==0 and r['s']+r['tf']*MINUTE<=r['at']]
+    if len({r['side'] for r in fresh})>1:
+        return []
+    plans=[]
+    with closing(_read_only(Path(path))) as db:
+        for r in fresh:
+            row=db.execute('SELECT c FROM candles WHERE tf=? AND s=?',(r['tf'],r['s'])).fetchone()
+            if not row or row[0] is None or not isfinite(row[0]) or row[0]<=0:
+                continue
+            ref=row[0]
+            stats=eligible[key(r)]
+            plans.append(dict(r,lim=ref,tp=ref*(1+r['side']*.003),sl=ref*(1-r['side']*.003),
+                              expiry=r['at']+FRESH,label=stats['label'],evaluated=stats['evaluated'],mean=stats['mean']))
+    return sorted(plans,key=lambda r:(-r['mean'],r['at'],r['id']))
 
 
 class Paper:

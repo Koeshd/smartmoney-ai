@@ -145,9 +145,10 @@
     stats.loss += Math.max(-pnl, 0);
   }
 
-  function replay(bars, config) {
+  function replay(bars, config, trialBonus = 0) {
     const features = makeFeatures(bars, config), history = [], outcomes = [], trades = [];
     let open = [], previous = { 1: false, '-1': false }, last = { 1: -Infinity, '-1': -Infinity };
+    const trials = [], previousBonus = { 1: false, '-1': false };
     let latest = null;
     const stats = { ...EMPTY };
     for (let index = 0; index < bars.length; index++) {
@@ -166,7 +167,15 @@
       for (const side of [1, -1]) {
         const probability = bull === null ? null : side === 1 ? bull : 1 - bull;
         const qualifies = probability !== null && probability >= threshold;
-        if (qualifies && !previous[side] && adxPass && index - last[side] >= config.signalCooldown && Number.isFinite(row.atr)) {
+        const eligible = adxPass && index - last[side] >= config.signalCooldown && Number.isFinite(row.atr);
+        const fires = qualifies && !previous[side] && eligible;
+        if (trialBonus) {
+          const near = probability !== null && probability >= threshold - trialBonus;
+          const bonusCandidate = near && !qualifies && !previousBonus[side] && eligible;
+          if (fires || bonusCandidate) trials.push({ s: bar.s, side, score: probability, threshold, base: fires, bonus_candidate: bonusCandidate });
+          previousBonus[side] = near;
+        }
+        if (fires) {
           const trade = { s: bar.s, side, probability, entry: bar.c, entryBar: index,
             tp: bar.c + side * config.atrMultTP * row.atr, sl: bar.c - side * config.atrMultSL * row.atr,
             end: null, status: '진행 중' };
@@ -193,7 +202,7 @@
         anchor: row.inputs?.[0] ?? null, adx: Number.isFinite(row.adx) ? row.adx : null,
         expected: ready ? estimate(history, row.inputs, config.numTreesReg, false, bar.s) : null };
     }
-    return { bars: bars.length, latest, trades, stats };
+    return { bars: bars.length, latest, trades, stats, ...(trialBonus ? { trials } : {}) };
   }
 
   function chartReplay(bars, config, step, liveStart) {
@@ -220,37 +229,62 @@
   }
 
   function compareAnchors(bars, config, step, anchors, warmup) {
-    if (bars.length < warmup * 2) return {};
-    const midpoint = bars[Math.floor(bars.length / 2)].s, segments = [];
+    if (bars.length < warmup * 2) return null;
+    const fitStart = bars[0].s;
+    const holdoutStart = bars[Math.floor(bars.length * .6)].s;
+    const end = bars.at(-1).s + step;
+    const segments = [];
     for (let start = 0; start < bars.length;) {
       let stop = start + 1;
       while (stop < bars.length && bars[stop].s - bars[stop - 1].s === step) stop++;
       if (stop - start > warmup) segments.push(bars.slice(start, stop));
       start = stop;
     }
-    return Object.fromEntries(anchors.map(anchor => {
+    const candidates = Object.fromEntries(anchors.map(anchor => {
       const blocks = [{ ...EMPTY }, { ...EMPTY }];
       for (const segment of segments) {
+        const segmentEnd = segment.at(-1).s + step;
         for (const trade of replay(segment, { ...config, anchor }).trades) {
           if (trade.entryBar < warmup || !Number.isFinite(trade.pnl)) continue;
-          // Neither period receives a label from a trade that crossed the boundary.
-          if (trade.s < midpoint && trade.end >= midpoint) continue;
-          recordResult(blocks[Number(trade.s >= midpoint)], trade.pnl);
+          const isHoldout = trade.s >= holdoutStart;
+          const periodEnd = isHoldout ? segmentEnd : Math.min(holdoutStart, segmentEnd);
+          // Keep an equal outcome window at the fit boundary, gaps and the final candle.
+          if (trade.s + (config.lineLookback + 1) * step > periodEnd) continue;
+          recordResult(blocks[Number(isHoldout)], trade.pnl);
         }
       }
       return [anchor, blocks.map(({ total, wins, pnl }) => ({ n: total, wins, pnl }))];
     }));
+    return { fit_start: fitStart, holdout_start: holdoutStart, end, candidates };
   }
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { replay, resolveTrade, estimate, chartReplay, compareAnchors };
     if (require.main === module && process.argv[2] === '--survey') {
-      const { config, frames, anchors = {} } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+      const { config, frames, anchors = {}, cloud_bonus = 0 } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
       const signals = Object.fromEntries(Object.entries(frames).map(([tf, bars]) => {
-        const result = chartReplay(bars, { ...config, anchor: anchors[tf] || config.anchor }, Number(tf) * 60000, bars[0]?.s);
-        return [tf, result.latest?.emitted ? result.trades.at(-1) : null];
+        const settings = { ...config, anchor: anchors[tf] || config.anchor };
+        const result = cloud_bonus ? replay(bars, settings, cloud_bonus) : chartReplay(bars, settings, Number(tf) * 60000, bars[0]?.s);
+        const signal = result.latest?.emitted ? result.trades.at(-1) : null;
+        const latestTrial = result.trials?.at(-1);
+        return [tf, cloud_bonus ? { signal, trial: latestTrial?.s === result.latest?.s ? latestTrial : null } : signal];
       }));
       process.stdout.write(JSON.stringify(signals));
+    }
+    if (require.main === module && process.argv[2] === '--cloud-trials') {
+      const { config, frames, cloud_bonus } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+      const results = {};
+      for (const [tf, bars] of Object.entries(frames)) {
+        const step = Number(tf) * 60000, trials = [];
+        for (let start = 0; start < bars.length;) {
+          let stop = start + 1;
+          while (stop < bars.length && bars[stop].s - bars[stop - 1].s === step) stop++;
+          trials.push(...replay(bars.slice(start, stop), config, cloud_bonus).trials);
+          start = stop;
+        }
+        results[tf] = trials;
+      }
+      process.stdout.write(JSON.stringify(results));
     }
     if (require.main === module && process.argv[2] === '--anchors') {
       const { config, frames, anchors, warmup } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));

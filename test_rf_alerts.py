@@ -1,3 +1,6 @@
+import math
+import os
+import shutil
 import sqlite3
 import unittest
 from types import SimpleNamespace
@@ -113,7 +116,7 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
         engine = SimpleNamespace(telegram=True, research_alerts={'rf':True}, connected=True, ack=True,
                                  last=now, db=db, queue_research=Mock(), contiguous=lambda tf,cut,n: rows if tf==3 else [])
 
-        def calculate(frames, anchors):
+        def calculate(frames, anchors, *, cloud_trial=False):
             engine.research_alerts['rf'] = False
             alert.notify_since = now
             return {'3': dict(s=close-step,side=-1,entry=100,tp=99,sl=102,probability=.71)}
@@ -136,23 +139,70 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
         alert.set_auto_anchor(e,True,1)
         base=[dict(n=20,wins=10,pnl=1),dict(n=20,wins=11,pnl=1)]
         mfi=[dict(n=20,wins=12,pnl=2),dict(n=20,wins=13,pnl=2)]
-        unstable=[dict(n=20,wins=19,pnl=2),dict(n=20,wins=10,pnl=2)]
+        unstable=[dict(n=20,wins=11,pnl=2),dict(n=20,wins=10,pnl=2)]
         scarce=[dict(n=3,wins=3,pnl=2),dict(n=3,wins=3,pnl=2)]
-        with patch.object(rf_alerts,'compare_anchors',return_value={'1':{'RSI':base,'MFI':mfi,
-                          '스토캐스틱':unstable,'표준점수':scarce}}):
+        window=dict(fit_start=1,holdout_start=review_at//2,end=review_at-60000,
+                    candidates={'RSI':base,'MFI':mfi,'스토캐스틱':unstable,'표준점수':scarce})
+        with patch.object(rf_alerts,'compare_anchors',return_value={'1':window}):
             await alert.review_anchors(e,lambda:review_at)
+            review=alert.anchor_review[1]
+            self.assertEqual((review['status'],review['fit_pick'],review['selected']),('promoted','MFI','MFI'))
+            self.assertEqual(review['candidates']['MFI']['holdout'],dict(n=20,wins=13,win=.65,mean=.001))
+            self.assertIsNone(review['candidates']['표준점수']['holdout']['win'])
             await alert.review_anchors(e,lambda:review_at+1000)
         self.assertEqual(alert.anchor_for(1,review_at),'RSI')
         self.assertEqual(alert.anchor_for(1,review_at+60000),'MFI')
         e.queue_research.assert_called_once()
         self.assertIn('RSI → MFI',e.queue_research.call_args.args[1])
+        self.assertIn('독립 검증 모의 승률 65.0% · 20건',e.queue_research.call_args.args[1])
         restored=rf_alerts.Alerts(review_at)
         restored.load_anchors(db)
         self.assertTrue(restored.auto_anchor)
         self.assertEqual(restored.anchor_for(1),'MFI')
+        self.assertEqual(restored.anchor_validated_end,{1:window['end']})
         restored.set_auto_anchor(e,False,review_at+1000)
         self.assertIn('MFI → RSI',e.queue_research.call_args.args[1])
         self.assertEqual(restored.anchor_for(1),'RSI')
+
+    def test_anchor_holdout_can_reject_fit_leader_without_selecting_runner_up(self):
+        window=dict(fit_start=1,holdout_start=200,end=400,candidates={
+            'RSI':[dict(n=20,wins=10,pnl=1),dict(n=20,wins=10,pnl=1)],
+            'MFI':[dict(n=20,wins=16,pnl=2),dict(n=20,wins=9,pnl=2)],
+            '표준점수':[dict(n=20,wins=14,pnl=2),dict(n=20,wins=18,pnl=3)],
+        })
+        result=rf_alerts.anchor_review(window,'RSI',450,0)
+        self.assertEqual((result['fit_pick'],result['selected'],result['status']),('MFI','RSI','holdout_failed'))
+        self.assertEqual(result['validated_end'],400)
+        window['candidates']['MFI'][1]['wins']=18
+        later=rf_alerts.anchor_review(window,'RSI',460,result['validated_end'])
+        self.assertEqual((later['status'],later['selected']),('holdout_reused','RSI'))
+        window.update(fit_start=201,holdout_start=400,end=600)
+        fresh=rf_alerts.anchor_review(window,'RSI',610,result['validated_end'])
+        self.assertEqual((fresh['status'],fresh['selected']),('promoted','MFI'))
+
+    @unittest.skipUnless(shutil.which(os.environ.get('RF_NODE','node')), 'Node.js is unavailable')
+    def test_later_candles_do_not_change_anchor_fit_outcomes_in_js(self):
+        step=rf_alerts.MINUTE
+        bars=[]
+        for i in range(1400):
+            close=100+6*math.sin(i/9)+2*math.sin(i/2.21)
+            opening=bars[-1]['c'] if bars else close
+            bars.append(dict(s=i*step,o=opening,h=max(opening,close)+.2,
+                             l=min(opening,close)-.2,c=close,v=20+i%7))
+        changed=[dict(row) for row in bars]
+        boundary=840
+        for i in range(boundary,len(changed)):
+            close=100+8*math.cos(i/3.13)+3*math.sin(i/7.31)
+            opening=changed[i-1]['c']
+            changed[i].update(o=opening,h=max(opening,close)+.2,l=min(opening,close)-.2,c=close)
+        original=rf_alerts.compare_anchors({1:bars})['1']
+        modified=rf_alerts.compare_anchors({1:changed})['1']
+        self.assertEqual(original['holdout_start'],boundary*step)
+        original_fit={anchor:periods[0] for anchor,periods in original['candidates'].items()}
+        modified_fit={anchor:periods[0] for anchor,periods in modified['candidates'].items()}
+        self.assertEqual(original_fit,modified_fit)
+        self.assertGreater(original_fit['RSI']['n'],0)
+        self.assertNotEqual(original['candidates']['RSI'][1],modified['candidates']['RSI'][1])
 
     def test_old_alerts_use_verified_observation_times(self):
         db=sqlite3.connect(':memory:')

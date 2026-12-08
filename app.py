@@ -5,8 +5,8 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-import rf_alerts, smc_learning
-VERSION='V50.1.26-LEADING-FLOW-CLOUD'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
+import rf_alerts, rf_cloud_eval, smc_learning
+VERSION='V50.1.27-RF-VALIDATION'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
@@ -3580,7 +3580,7 @@ def trend_cloud_state(db,tf,bars,first,expected=None,decision=None):
                             first=first,expected=expected,decision=decision)
 
 
-def operations_snapshot(path,t):
+def operations_snapshot(path,t,symbol=SYMBOL):
     uri = Path(path).resolve().as_uri()+'?mode=ro'
     since = t-operations.WEEK
     cutoff = t-16000
@@ -3618,26 +3618,35 @@ def operations_snapshot(path,t):
         records.extend(rf_records)
         direction_records,gates = terminal_trials.snapshot(db,t)
         board, trace = operations.report(records+direction_records,prices,end)
+        _, rf_trace = operations.report(rf_records,prices,end)
         paper = [dict(row,id=operations.signal_id('final',row['s'],row['tf'],row['side'],row['strategy']))
                  for row in db.execute("""SELECT l.s,l.tf,l.strategy,l.side,l.lim,l.tp,l.sl,
                     l.vstatus,l.ventry,l.vfill,l.vclosed,l.vexit,f.qualified
                     FROM live1212 l JOIN fusion1300 f USING(s,tf,strategy,side)
                     WHERE f.created>=? ORDER BY f.created DESC LIMIT 30""",(since,))]
-        for item in trace+paper:
+        for item in trace+paper+rf_trace:
             candle = db.execute('SELECT o,h,l,c FROM candles WHERE tf=? AND s=?',
                                 (item.get('tf',3),item['s'])).fetchone()
             item['candle'] = list(candle) if candle else None
-        ids={item['id'] for item in trace+paper}
+        ids={item['id'] for item in trace+paper+rf_trace}
         alerts={ref:status for ref,status in rf_status.items() if ref in ids}
-        for msg,status in db.execute("SELECT msg,status FROM outbox WHERE at>=? AND msg LIKE ? ORDER BY id",
-                                     (since,'%'+chr(10)+'신호 ID %')):
+        delivery={}
+        for msg,status,queued,attempt,receipt in db.execute("""
+                SELECT o.msg,o.status,o.at,o.attempt,m.v
+                FROM outbox o LEFT JOIN meta922 m ON m.k='ops_tg:'||o.at||':'||o.id
+                WHERE o.at>=? AND o.msg LIKE ? ORDER BY o.id""",(since,'%'+chr(10)+'신호 ID %')):
             ref=msg.rsplit('\n신호 ID ',1)[-1].splitlines()[0]
             if ref in ids:
                 alerts[ref]=status
+                delivery[ref]=dict(status=status,queued=queued,attempt=attempt,
+                                   **(json.loads(receipt) if receipt else {}))
         level_audit=terminal_trials.level_results(db,bars,bucket(cutoff,3),sr_reaction132)
-        return dict(board=board,trace=trace,paper=paper,alerts=alerts,direction_gates=gates,
+        archive_path=Path(__file__).with_name('rf_cloud_archive.json')
+        archive=json.loads(archive_path.read_text(encoding='utf-8')).get(symbol,{}) if archive_path.is_file() else {}
+        return dict(board=board,trace=trace,rf_trace=rf_trace,paper=paper,alerts=alerts,delivery=delivery,direction_gates=gates,
                     level_audit=level_audit,footprint=terminal_trials.footprint(db,bucket(t-95000,3)),
                     entry_trials=operations.route_report(records,prices,end),bonus_trial=xgb_bonus.report(path,t),
+                    rf_cloud_trial=rf_cloud_eval.report(db,prices,end,t),rf_cloud_archive=archive,
                     coverage=operations.coverage(db,cutoff))
 
 
@@ -5055,7 +5064,8 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
                     if b['s']-a['s']!=step:break
                     tail+=1
             result[str(tf)]=dict(total=total,continuous=n,saved_tail=tail,latest=rows[-1]['s'] if rows else None,expected=last,missing=len(missing),missing_times=missing[-8:],delayed=bool(rows and rows[-1]['s']<last))
-        return dict(frames=result,recovered=self.recovered922,backup=self.backup922 and 0<=t-self.backup_last922<90000,backup_error=self.backup_error922,archive=self.archive_price922,local_repaired=self.local_repaired1311,local_repair_error=self.local_repair_error1311,
+        status=recovery_audit.candle_status(self.db,result,self.rest_errors,self.rest_due,t)
+        return dict(frames=result,price_recovery=status,recovered=self.recovered922,backup=self.backup922 and 0<=t-self.backup_last922<90000,backup_error=self.backup_error922,archive=self.archive_price922,local_repaired=self.local_repaired1311,local_repair_error=self.local_repair_error1311,
                     rest_recovered=self.rest_recovered,rest_hosts=dict(self.rest_host_status))
     def init904(self):
         self.db.executescript("""CREATE TABLE IF NOT EXISTS quality904(s INTEGER PRIMARY KEY, reason TEXT, book_reason TEXT, expected REAL, observed REAL, error_ratio REAL, book_n INTEGER, rejected INTEGER, duplicate INTEGER, session INTEGER);
@@ -5957,22 +5967,28 @@ async def recover(e):
                 gap = operations.missing_price_window(e.db,tf,end)
                 if gap is None:
                     e.rest_errors.pop(tf,None)
-                    e.rest_due[tf]=now()+120000
+                    e.rest_due.pop(tf,None)
                     continue
                 begin, _, _ = gap
                 rows, error, cooldown = await read_recovery_candles(e,sess,tf,begin,end)
+                inserted=0
                 if rows:
-                    with e.db:
-                        for stamp, values in rows.items():
-                            e.rest_recovered += int(e.insert(tf,stamp,values))
+                    repaired_at=now()
+                    inserted=recovery_audit.record_official_candles(e,tf,rows,repaired_at)
+                    e.rest_recovered+=inserted
+                    if inserted:
+                        e.fast_repair922(repaired_at,force=tf in (1,3))
+                        e.rf_alerts.wake.set()
                     remaining = operations.missing_price_window(e.db,tf,end)
                     error = f'공식 REST 일부 복구 · 미수신 {remaining[2]}봉' if remaining else ''
-                    e.fast_repair922(now())
                 if error:
                     e.rest_errors[tf] = error
                 else:
                     e.rest_errors.pop(tf,None)
-                e.rest_due[tf] = now()+max(cooldown,120000)
+                if error or cooldown:
+                    e.rest_due[tf]=now()+max(cooldown,30000 if inserted else 120000)
+                else:
+                    e.rest_due.pop(tf,None)
                 if cooldown:
                     with e.db:
                         e.db.execute("INSERT OR REPLACE INTO meta922 VALUES('rest_shared_until',?)",
@@ -6102,13 +6118,20 @@ async def notify(e):
             r=pending_telegram(e,t)
             if r:
                 ok=False;wait=15
+                started=now()
                 try:
                     status,j=await telegram_send_copy(sess,'https://api.telegram.org/bot'+e.token+'/sendMessage',e.chat,r['msg'])
                     ok=status==200 and j.get('ok') is True;wait=max(15,min(120,int(j.get('parameters',{}).get('retry_after',15))))
                 except asyncio.CancelledError:raise
                 except Exception:pass
-                e.db.execute("UPDATE outbox SET status=?,attempt=attempt+1,next=? WHERE id=? AND (status='pending' OR (? AND status='expired'))",
-                             ('sent' if ok else 'failed' if r['attempt']>=2 else 'pending',now()+wait*1000,r['id'],ok));e.db.commit()
+                finished=now()
+                with e.db:
+                    updated=e.db.execute("UPDATE outbox SET status=?,attempt=attempt+1,next=? WHERE id=? AND (status='pending' OR (? AND status='expired'))",
+                                         ('sent' if ok else 'failed' if r['attempt']>=2 else 'pending',finished+wait*1000,r['id'],ok)).rowcount
+                    if updated and '\n신호 ID ' in r['msg']:
+                        receipt=dict(started=started,finished=finished,ack=finished if ok else None)
+                        e.db.execute('INSERT OR REPLACE INTO meta922(k,v) VALUES(?,?)',
+                                     (f'ops_tg:{r["at"]}:{r["id"]}',json.dumps(receipt)))
                 await asyncio.sleep(2)
             else:
                 try:
@@ -6410,6 +6433,11 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <small>최근 7일 · 관측 뒤 첫 완전한 1분봉 시가 · 15분간 ±0.30% · 수수료 0</small>
 <div id="opsModes" class="ops-switch" aria-label="성과 종류"><button data-ops-mode="live" aria-pressed="true">실시간</button><button data-ops-mode="history" aria-pressed="false">과거 재생</button></div>
 <section id="bybitScoreBoard" data-btc-only aria-label="Bybit 성과 선별 자동매매">성과 자료 수신 대기</section><div id="opsBoard">자료 수신 대기</div></article>
+<article id="rfCloudTrialPanel"><h2>RF · 선행 구름 비교</h2>
+<label for="rfCloudSource">자료</label> <select id="rfCloudSource"><option value="archive">최근 과거 재생</option><option value="archive_older">이전 과거 재생</option><option value="live">실시간 관측</option></select>
+<label for="rfCloudPeriod">평가 구간</label> <select id="rfCloudPeriod"><option value="all">전체</option><option value="earlier">앞 구간</option><option value="later">뒤 검증 구간</option></select>
+<div id="rfCloudTrialBoard">확정 신호 수집 대기</div></article>
+<article><details><summary>RF 기준 지표 독립 검증</summary><div id="rfAnchorAudit">검증 자료 대기</div></details></article>
 <article><details><summary>다중 SMC 기계학습 성과</summary><div id="smcMLPerformance">검증 자료 확인 중</div></details></article>
 <article><details open><summary>지지·저항 사전 예측 검증</summary><div id="levelAudit424">자료 수신 대기</div></details></article>
 <article><details><summary>Bybit 검증 풋프린트 · 3분</summary><div id="footprint424">자료 수신 대기</div></details></article>
@@ -6423,10 +6451,10 @@ body[data-symbol="ETHUSDT"] [data-btc-only] {display:none!important}
 <section id="page-alerts" class="page" hidden><h2>알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>텔레그램 연구 알림</h2><form id="researchAlertForm"><label class="researchAlertChoice"><span>랜덤 포레스트 롱·숏</span><input id="researchAlertRf" type="checkbox" disabled></label><fieldset id="rfAlertFrames"><legend>RF 알림 시간봉</legend><div><label><input type="checkbox" value="1" disabled> 1분</label><label><input type="checkbox" value="3" disabled> 3분</label><label><input type="checkbox" value="5" disabled> 5분</label></div></fieldset><small id="rfTelegramStatus" class="muted">기본 설정으로 서버에서 감시</small><label class="researchAlertChoice"><span>RF 기준 지표 자동 선택</span><input id="researchAlertRfAutoAnchor" type="checkbox" disabled></label><small id="rfAutoAnchorStatus" class="muted"></small><label class="researchAlertChoice"><span>반전 AI 후보</span><input id="researchAlertReversal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>다중 SMC 기계학습 후보</span><input id="researchAlertMulti" type="checkbox" disabled></label><label class="researchAlertChoice"><span>XGBoost 반전 연구 후보</span><input id="researchAlertXgb" type="checkbox" disabled></label><label class="researchAlertChoice"><span>VWAP·수급 종합 LONG/SHORT</span><input id="researchAlertConfluence" type="checkbox" disabled></label><label class="researchAlertChoice" data-btc-only><span>외부시장 종합 LONG/SHORT</span><input id="researchAlertExternal" type="checkbox" disabled></label><div class="bar"><button id="saveResearchAlerts" type="submit" disabled>연구 알림 저장</button><small>관리자 비밀번호 필요</small></div><div id="researchAlertStatus" class="statusline" role="status" aria-live="polite"></div></form></article><article data-btc-only><h2>텔레그램 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
 <section id="page-menu" class="page" hidden><article><h2>운영·데모 주문</h2><div id="terminalStatus50">연결 상태 확인 중</div>
 <details id="demoPanel50" hidden><summary>Bybit 데모 관리자</summary>
-<form id="demoForm50"><label for="demoRef50">최종 신호 ID 또는 데모 주문 번호</label>
+<form id="demoForm50"><label for="demoRef50">성과 통과 신호 ID 또는 데모 주문 번호</label>
 <input id="demoRef50" autocomplete="off" maxlength="120">
 <label for="demoQty50">BTC 수량</label><input id="demoQty50" inputmode="decimal" placeholder="0.001">
-<div class="ops-switch"><button type="submit" value="place">데모 지정가 제출</button><button type="submit" value="reconcile">체결 대조</button><button type="submit" value="cancel">미체결 취소</button><button type="submit" value="list">최근 주문</button></div></form>
+<div class="ops-switch"><button type="submit" value="place">데모 지정가 제출</button><button type="submit" value="reconcile">체결 대조</button><button type="submit" value="cancel">미체결 취소</button><button type="submit" value="list">후보·최근 주문</button></div></form>
 <div id="demoResult50" role="status"></div></details></article><article><h2>Bybit 실전 자동매매</h2><div id="bybitLiveStatus">실전 연결 상태 확인 중</div><div class="ops-switch"><button id="bybitLiveReview" type="button">승인 조건 확인</button><button id="bybitLiveStop" type="button">실전 신규 주문 중지</button></div></article><article><h2>Bybit 성과 선별 모의 자동매매</h2><div id="bybitScoreStatus">운영 상태 수신 대기</div><button id="bybitScoreToggle" type="button" disabled>신규 모의 진입</button></article><article><h2>Toobit 모의 자동매매</h2><div id="toobitPaperStatus">Toobit 확정봉 수신 대기</div><div class="ops-switch"><button type="button" id="toobitPaperToggle" disabled>모의 설정</button></div></article><h2>설정</h2><article><h2>다중전략 알림 등급</h2><div class="bar"><select id="grade930"><option value="C">C 이상 · 모두</option><option value="B">B 이상</option><option value="A">A 이상</option><option value="S">S만</option></select><button id="saveGrade930">서버 설정 저장</button></div><div id="gradeInfo930" class="statusline"></div><small>신규 분류된 다중전략 알림에만 적용 · 연구 기록과 신호 생성은 유지 · 관리자 비밀번호 필요</small></article><article><h2>신호 민감도</h2><div class="bar"><select id="mode915"><option value="safe">보수적</option><option value="normal">균형</option><option value="active">공격적</option><option value="scalp">초단타</option></select><button id="save915">서버 설정 저장</button></div><div id="modeinfo" class="statusline"></div><small>관리자 비밀번호 필요 · 저장 전까지 기존 모드 적용</small></article><article><h2>시스템 정보</h2><div id="systeminfo"></div><small id="version"></small></article><small class="footnote">연구별 비용 가정은 성과 화면에서 확인할 수 있습니다.</small></section>
 </main><script>
 const $=id=>document.getElementById(id),num=(v,n=2)=>v==null?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n}),pct=v=>v==null?'—':num(v*100,2)+'%',esc=v=>String(v??'—').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])),kv=(a,b)=>'<div class="kv"><span>'+esc(a)+'</span><span>'+esc(b)+'</span></div>',date=v=>new Date(v).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -7210,6 +7238,7 @@ function renderPage916(s){
   renderFinalSignals42(s);
  }else if(page916==='scan'){
   renderScan916(s);
+  renderRfAnchorAudit(s.rf_alert_status);
  }else if(page916==='menu'){
   $('version').textContent=s.version+' · 독립 SMC 연구';
   render915(s);
@@ -7246,6 +7275,7 @@ const opsAlert={pending:'전송 대기',sent:'서버 전송 성공',failed:'전�
 function renderOps(){
  if(!opsData)return;
  const d=opsData;
+ renderRfCloudTrial(d);
  renderBybitScoreBoard(d.bybit_auto);
  const audit=d.level_audit||{}, metricLabels={reach:'도달',bounce:'도달 후 반등',breakout:'도달 후 돌파'};
  $('levelAudit424').innerHTML='<small>실제 기록 시점 이후 첫 완전한 3분봉부터 검증합니다.</small>'+
@@ -7311,7 +7341,15 @@ function renderOps(){
   session_partial:'구독 구간 불완전',aggregate_unverified:'분봉 집계 검증 미완료',
   unverified:'체결 미검증',missing:'체결 또는 기준봉 누락',volume_mismatch:'거래량 불일치',
   overflow:'체결 저장 한도 초과'};
- $('opsRecovery').innerHTML=d.coverage.map(r=>kv(r.tf+'분 · 최근 '+r.total+'봉',
+ const recovery=state?.gaps922?.price_recovery||{};
+ const recoveryLabels={ready:'연속봉 확보',collecting:'저장봉 확보 중',pending:'누락 복구 대기',retry:'REST 재시도 대기'};
+ $('opsRecovery').innerHTML=Object.entries(recovery).map(([tf,x])=>{
+  const gaps=state?.gaps922?.frames?.[tf]?.missing_times||[];
+  return kv(tf+'분 확정봉',[recoveryLabels[x.state],gaps.length?'누락 봉 '+gaps.slice(-2).map(date).join(' / '):'',
+   x.last_repair?'최근 '+x.last_repair.count+'봉 복구 '+date(x.last_repair.at):'',
+   x.retry_at?'다음 시도 '+date(x.retry_at):'',x.issue].filter(Boolean).join(' · '));
+ }).join('')+
+  d.coverage.map(r=>kv(r.tf+'분 · 최근 '+r.total+'봉',
   '가격 '+r.price+' · 검증 체결 '+r.trades+' · OI '+r.oi)+(r.gaps.length?kv('가격 공백',r.gaps.map(date).join(' / ')):'')+
   (Object.keys(r.causes||{}).length?kv('관측 원인 · 중복 집계',Object.entries(r.causes).map(([k,n])=>(causeLabels[k]||(k.startsWith('ohlc_')?'OHLC 불일치':k))+' '+n+'봉').join(' · ')):'')).join('')+
   kv('수집 상태',state?.rest_error||'가격은 거래소 확정봉, 체결·OI는 확인된 실측 자료로 복구')+
@@ -7319,6 +7357,44 @@ function renderOps(){
   kv('공식 REST 복구 · 이번 실행',(state?.gaps922?.rest_recovered??0)+'봉')+
   kv('실측 체결 대조 복구 · 이번 실행',(state?.tape1213?.counts?.price_recovered??0)+'봉');
  renderOpsTrace();
+}
+function renderRfCloudTrial(data){
+ const el=$('rfCloudTrialBoard');
+ if(!data)return;
+ const source=$('rfCloudSource');
+ for(const option of source.options)option.hidden=option.value!=='live'&&!data.rf_cloud_archive?.[option.value];
+ if(source.selectedOptions[0]?.hidden)source.value='live';
+ const trial=source.value==='live'?data.rf_cloud_trial:data.rf_cloud_archive?.[source.value];
+ if(!trial)return;
+ const period=$('rfCloudPeriod').value;
+ const rows=(trial.rows||[]).filter(r=>r.period===period);
+ const result=m=>m&&m.evaluated?esc(m.evaluated+'/'+m.signals+'건 · 승률 '+pct(m.win))+
+  '<br><small>'+esc('TP '+pct(m.tp/m.evaluated)+' · SL '+pct(m.sl/m.evaluated))+'</small><br><small>'+
+  esc('평균 '+pct(m.mean)+' · 낙폭 '+pct(m.drawdown))+'</small>':esc('0/'+(m?.signals??0)+'건 · —');
+ const replay=trial.source==='archive_replay';
+ el.innerHTML='<small>'+esc(date(trial.from)+' ~ '+date(trial.through)+' KST'+(replay?' · 복구된 수급이 포함될 수 있는 과거 재생':''))+
+  '</small><br><small>동일한 진입·TP·SL · 수수료 0 · 평가 건수/신호 수</small>'+
+  (rows.some(r=>r.candidates)?'<div class="scroll"><table><thead><tr><th>시간봉·방향</th><th>구름 확인</th><th>RF 단독</th><th>구름 가점</th><th>구름 필터</th></tr></thead><tbody>'+
+   rows.map(r=>'<tr><th scope="row">'+esc(r.tf+'분 '+(r.side===1?'LONG':'SHORT'))+'</th><td>'+esc(r.cloud_known+'/'+r.candidates)+'</td><td>'+
+    result(r.baseline)+'</td><td>'+result(r.bonus)+'</td><td>'+result(r.filter)+'</td></tr>').join('')+'</tbody></table></div>':
+   '<p class="empty">이 구간에 평가할 관측 기록이 없습니다.</p>');
+}
+$('rfCloudSource').onchange=$('rfCloudPeriod').onchange=()=>renderRfCloudTrial(opsData);
+function renderRfAnchorAudit(server){
+ const reviews=server?.anchor_review||{};
+ const states={awaiting_bars:'연속봉 대기',insufficient_fit:'앞 구간 표본 부족',fit_no_gain:'앞 구간 우위 미확인',
+  insufficient_holdout:'뒤 구간 표본 부족',holdout_failed:'뒤 구간 재검증 탈락',holdout_reused:'새 검증 구간 대기',promoted:'독립 검증 통과'};
+ const result=m=>m?.n?m.n+'건 · '+pct(m.win)+' · '+pct(m.mean):'—';
+ $('rfAnchorAudit').innerHTML='<small>앞 구간에서 후보를 고르고 뒤 구간에서 검증 · 표본, 승률, 평균 손익</small>'+
+  [1,3,5].map(tf=>{
+   const r=reviews[tf],basis=server?.anchors?.[tf]?.anchor||'RSI';
+   return '<h3>'+esc(tf+'분 · 현재 '+basis)+'</h3>'+
+    (!r?.candidates?'<small>'+esc(server?.auto_anchor?(states[r?.status]||'검증 대기'):'자동 선택 꺼짐')+'</small>':
+     '<small>'+esc((states[r.status]||r.status)+' · 앞 구간 후보 '+(r.fit_pick||'—'))+'</small>'+
+     '<div class="scroll"><table><thead><tr><th>기준 지표</th><th>앞 구간</th><th>뒤 검증 구간</th></tr></thead><tbody>'+
+     Object.entries(r.candidates).map(([name,m])=>'<tr><th scope="row">'+esc(name)+'</th><td>'+esc(result(m.fit))+'</td><td>'+esc(result(m.holdout))+'</td></tr>').join('')+
+     '</tbody></table></div>');
+  }).join('');
 }
 function renderBybitScoreBoard(p){
  if(!p)return;
@@ -7357,10 +7433,20 @@ function renderOpsTrace(){
  if(!opsData)return;
  const d=opsData, query=$('opsSearch').value.trim().toLowerCase();
  const matches=r=>!query||r.id.toLowerCase().includes(query);
- const tag=r=>kv('텔레그램',opsAlert[d.alerts[r.id]]||'대조 기록 없음');
+ const second=t=>t==null?'—':new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+ const tag=r=>{
+  const delivery=d.delivery?.[r.id], close=r.s+(r.tf||3)*60000;
+  return kv('텔레그램',opsAlert[d.alerts[r.id]]||'대조 기록 없음')+
+   (r.groups?.some(group=>group.startsWith('rf_'))?
+    kv('봉 마감 / 서버 판정',second(close)+' / '+second(r.at))+
+    (r.anchor?kv('RF 기준 지표',r.anchor):''):'')+
+   (delivery?kv('알림 등록 / 서버 전송 확인',second(delivery.queued)+' / '+second(delivery.ack))+
+    (delivery.ack!=null?kv('봉 마감 → 텔레그램 API 성공',num((delivery.ack-close)/1000,2)+'초'):''):'');
+ };
  const candle=r=>kv('신호 봉 시작',date(r.s))+
   (r.candle?kv('시가 / 고가 / 저가 / 종가',r.candle.map(v=>num(v)).join(' / ')):'');
- const research=d.trace.filter(matches).map(r=>{
+ const allResearch=[...new Map([...d.trace,...(d.rf_trace||[])].map(r=>[r.id,r])).values()].sort((a,b)=>b.at-a.at);
+ const research=allResearch.filter(matches).map(r=>{
   const o=r.outcome;
   return '<details><summary>'+esc(date(r.at)+' · '+(opsNames[r.subtype||r.groups[0]]||r.groups[0])+' · '+(r.side===1?'LONG':'SHORT'))+
   '</summary>'+candle(r)+kv('신호 ID',r.id)+tag(r)+kv('공통 모의평가',opsStatus[o.status]||o.status)+
@@ -7886,14 +7972,29 @@ $('demoForm50').addEventListener('submit',async event=>{
   if(!response.ok){out.textContent=await response.text();return}
   const data=await response.json();
   if(action==='list'){
-   out.innerHTML=(data.orders||[]).map(r=>kv(r.ref,r.status+' · '+date(r.created))).join('')||'관리자 데모 주문 없음';
+   const candidates=(data.candidates||[]).map(r=>'<button type="button" class="linkbtn" data-demo-ref="'+esc(r.id)+'">'+
+    esc(r.label+' · '+r.tf+'분 '+(r.side===1?'LONG':'SHORT'))+'</button>'+
+    kv('선별 근거',r.evaluated+'건 · 비용 차감 평균 '+pct(r.mean))+
+    kv('지정가 / TP / SL',[r.lim,r.tp,r.sl].map(v=>num(v)).join(' / '))).join('');
+   const previous=(data.orders||[]).map(r=>{
+    const o=r.observed?JSON.parse(r.observed):{};
+    return kv(r.ref,r.status+' · '+date(r.created))+(o.closed?kv('종료 손익 · Bybit',o.closed.net+' USDT'):'');
+   }).join('');
+   out.innerHTML='<h3>성과 통과 후보</h3>'+(candidates||'<small>신규 후보 대기</small>')+
+    '<h3>최근 데모 주문</h3>'+(previous||'<small>주문 기록 없음</small>');
   }else{
    if(data.ref)$('demoRef50').value=data.ref;
    out.innerHTML=kv('거래소 상태',data.status)+kv('누적 체결 BTC',data.filled||'—')+
-    kv('보호 주문',data.protection===true?'거래소 확인':data.protection===false?'대조 필요':'포지션 확인 대기');
+    kv('보호 주문',data.protection===true?'거래소 확인':data.protection===false?'대조 필요':'포지션 확인 대기')+
+    kv('진입 체결 수수료',Object.entries(data.fees||{}).map(([currency,v])=>v+' '+currency).join(' · ')||'대조 대기')+
+    (data.closed?kv('종료 수수료',data.closed.exit_fee+' USDT')+kv('종료 손익 · Bybit',data.closed.net+' USDT'):'');
   }
  }catch(_){out.textContent='응답 지연 · 다시 제출하기 전에 주문 조회'}
  finally{for(const b of $('demoForm50').querySelectorAll('button'))b.disabled=false}
+});
+$('demoResult50').addEventListener('click',event=>{
+ const button=event.target.closest('[data-demo-ref]');
+ if(button)$('demoRef50').value=button.dataset.demoRef;
 });
 let toobitPaperState=null;
 let bybitScoreState=null;
@@ -8309,7 +8410,7 @@ def make_app(e,password='',run=True,*,eth=None):
         async with ops_lock:
             t=now()
             if ops_cache is None or t-ops_cache[0]>=30000:
-                data=await asyncio.to_thread(operations_snapshot,e.terminal20.path,t)
+                data=await asyncio.to_thread(operations_snapshot,e.terminal20.path,t,e.symbol)
                 if not e.research_market:data['bybit_auto']=e.bybit_score.state(t)
                 ops_cache=(t,json.dumps(data,ensure_ascii=False,allow_nan=False))
         return frontend_response(req,ops_cache[1],'application/json')
@@ -8694,6 +8795,16 @@ def make_app(e,password='',run=True,*,eth=None):
                                       selected=selected if board else None,board=board,rate=paper.rates),
                                  headers={'Cache-Control':'no-store'})
 
+    def demo_ready():
+        t=now()
+        return e.connected and e.ack and 0<=t-e.last<30000 and external_ensemble.session_open(t)
+
+    async def demo_plans():
+        if not demo_ready():
+            return []
+        rate=max(e.execution11.taker,float(e.bybit_live.taker))
+        return await asyncio.to_thread(bybit_performance.demo_candidates,e.terminal20.path,now(),rate)
+
     async def demo47(req):
         auth40(req)
         if req.method=='POST' and (req.headers.get('X-SMC47')!='demo' or req.content_type!='application/json'):
@@ -8707,22 +8818,17 @@ def make_app(e,password='',run=True,*,eth=None):
                 with closing(demo.connect()) as db:
                     if req.method=='GET':
                         orders=[dict(row) for row in db.execute('SELECT ref,signal,status,created,observed FROM orders ORDER BY created DESC LIMIT 20')]
-                        return web.json_response(dict(enabled=True,orders=orders),headers={'Cache-Control':'no-store'})
+                        return web.json_response(dict(enabled=True,orders=orders,candidates=await demo_plans()),headers={'Cache-Control':'no-store'})
                     obj=await req.json()
                     action=obj['action']
                     async with ClientSession(timeout=ClientTimeout(total=10)) as session:
                         if action=='place':
                             if obj.get('confirm') is not True:
                                 raise web.HTTPBadRequest(text='데모 제출 확인 필요')
-                            t=now()
-                            ready=e.connected and e.ack and 0<=t-e.last<30000
-                            market=market_flow42(e,t)
-                            decisions={str(tf):e.terminal20.direction_consensus42(tf,t,market) for tf in (1,3,5)}
-                            signals=final_signals42(e.db,t,decisions,ready and e.fusion13.quality(t)['ready'])
-                            signal=next((r for r in signals.values() if r.get('id') and r['id']==obj.get('ref')),None)
+                            signal=next((r for r in await demo_plans() if r['id']==obj.get('ref')),None)
                             if signal is None:
-                                raise web.HTTPBadRequest(text='활성 최종 신호 ID가 필요합니다')
-                            result=await demo.create(db,session,signal,obj['quantity'],now)
+                                raise web.HTTPBadRequest(text='성과 기준을 통과한 유효 데모 신호 ID가 필요합니다')
+                            result=await demo.create(db,session,signal,obj['quantity'],now,permitted=demo_ready)
                         elif action in ('reconcile','cancel'):
                             ref=obj.get('ref','')
                             if not isinstance(ref,str) or not re.fullmatch(r'smc-demo-[0-9a-f]{24}',ref):
@@ -8746,7 +8852,8 @@ def make_app(e,password='',run=True,*,eth=None):
                     async with demo_lock:
                         with closing(demo.connect()) as db:
                             refs=db.execute("""SELECT ref FROM orders WHERE status NOT IN
-                                ('Cancelled','Rejected','Deactivated') ORDER BY created DESC LIMIT 3""").fetchall()
+                                ('Cancelled','Rejected','Deactivated') AND json_extract(observed,'$.closed') IS NULL
+                                ORDER BY created DESC LIMIT 3""").fetchall()
                             async with ClientSession(timeout=ClientTimeout(total=8)) as session:
                                 for row in refs:
                                     try:await demo.reconcile(db,session,row['ref'],now)

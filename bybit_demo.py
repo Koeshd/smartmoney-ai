@@ -1,14 +1,18 @@
 """Opt-in execution adapter restricted to Bybit's demo trading service."""
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
+import re
 import sqlite3
 import time
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 from urllib.parse import urlencode
+
+from aiohttp import ClientError
 
 
 DEMO = 'https://api-demo.bybit.com'
@@ -47,6 +51,43 @@ def decimal(value):
 
 def text(value):
     return format(value,'f')
+
+
+def entry_fees(order):
+    fees=order.get('cumFeeDetail')
+    if not isinstance(fees,dict) or not fees:
+        return {}
+    result={}
+    for currency,value in fees.items():
+        if not isinstance(currency,str) or not re.fullmatch(r'[A-Z0-9]{2,20}',currency):
+            return {}
+        try:
+            amount=Decimal(str(value))
+        except InvalidOperation:
+            return {}
+        if not amount.is_finite():
+            return {}
+        result[currency]=text(amount)
+    return result
+
+
+def matched_closure(rows,plan,filled,average,opening_fee,after,before):
+    """Require a unique full-position close matching the verified entry fingerprint."""
+    found=[]
+    opposite='Sell' if plan['side']=='Buy' else 'Buy'
+    for row in rows:
+        try:
+            if (row['symbol']!=SYMBOL or row['side']!=opposite or row['execType']!='Trade'
+                    or not after<=int(row['createdTime'])<=before or Decimal(row['closedSize'])!=filled
+                    or not int(row['createdTime'])<=int(row['updatedTime'])<=before
+                    or Decimal(row['avgEntryPrice'])!=decimal(average) or Decimal(row['openFee'])!=Decimal(opening_fee)):
+                continue
+            amounts=[Decimal(row[key]) for key in ('avgExitPrice','openFee','closeFee','closedPnl')]
+            if all(v.is_finite() for v in amounts) and amounts[0]>0:
+                found.append(dict(zip(('exit','entry_fee','exit_fee','net'),map(text,amounts)),at=int(row['updatedTime'])))
+        except (KeyError,TypeError,ValueError,InvalidOperation,DemoError):
+            continue
+    return found[0] if len(found)==1 else None
 
 
 def order_fields(signal,quantity,instrument,cap):
@@ -115,7 +156,7 @@ class DemoLedger:
             raise DemoError('Bybit 데모 오류 '+str(code if type(code) is int else '응답 형식'))
         return document['result']
 
-    async def create(self,db,session,signal,quantity,clock):
+    async def create(self,db,session,signal,quantity,clock,*,permitted=None):
         cap=decimal(self.cap)
         context=dict(category='linear',symbol=SYMBOL)
         details=await self.request(session,'GET','/v5/market/instruments-info',context,clock())
@@ -132,8 +173,8 @@ class DemoLedger:
         pending=await self.request(session,'GET','/v5/order/realtime',dict(context,openOnly=0),clock())
         if any(Decimal(r['size'])>0 or int(r.get('positionIdx',0))!=0 for r in positions['list']) or pending['list']:
             raise DemoError('BTCUSDT 단방향·무포지션·미체결 없음 확인 필요')
-        if signal.get('expiry',0)<=clock():
-            raise DemoError('최종 후보 진입 시간 만료')
+        if signal.get('expiry',0)<=clock() or (permitted is not None and not permitted()):
+            raise DemoError('성과 선별 후보가 만료됐거나 연결이 준비되지 않았습니다')
         with db:
             db.execute('INSERT INTO orders VALUES(?,?,?,?,?,NULL)',
                        (ref,signal['id'],'접수 확인 대기',clock(),json.dumps(order)))
@@ -163,21 +204,37 @@ class DemoLedger:
             raise DemoError('거래소 누적 체결 수량 불일치')
         status=row['orderStatus']
         protected=None
+        fees=entry_fees(row)
+        historical=json.loads(local['observed']) if local['observed'] else {}
+        closure=historical.get('closed')
         if filled>0:
             position=await self.request(session,'GET','/v5/position/list',
                                         dict(category='linear',symbol=SYMBOL),clock())
             opened=[p for p in position['list'] if Decimal(p['size'])>0]
             if opened:
                 protected=(len(opened)==1 and opened[0]['side']==plan['side']
+                           and int(opened[0].get('positionIdx',0))==0 and Decimal(opened[0]['size'])<=filled
                            and Decimal(opened[0].get('takeProfit') or '0')==decimal(plan['takeProfit'])
                            and Decimal(opened[0].get('stopLoss') or '0')==decimal(plan['stopLoss']))
+            elif closure is None and status in SETTLED and row.get('avgPrice') and row.get('updatedTime') and 'USDT' in fees:
+                after=int(row['updatedTime'])
+                next_order=db.execute('SELECT min(created) FROM orders WHERE created>?',(local['created'],)).fetchone()[0]
+                before=min(clock(),after+7*86400000,next_order-1 if next_order else clock())
+                if before>after:
+                    try:
+                        closed=await self.request(session,'GET','/v5/position/closed-pnl',
+                                                dict(category='linear',symbol=SYMBOL,startTime=after,endTime=before,limit=100),clock())
+                    except (DemoError,ClientError,asyncio.TimeoutError):
+                        closed=None
+                    if closed and not closed.get('nextPageCursor'):
+                        closure=matched_closure(closed['list'],plan,filled,row['avgPrice'],fees['USDT'],after,before)
         output=dict(ref=ref,status=status,filled=text(filled),average=row.get('avgPrice') or None,
-                    protection=protected)
+                    protection=protected,fees=fees or historical.get('fees',{}),closed=closure)
         with db:
             db.execute('UPDATE orders SET status=?,observed=? WHERE ref=?',(status,json.dumps(output),ref))
-            if local['created']<self.started and filled>0:
-                db.execute('UPDATE verification SET recovered=1 WHERE ref=? AND protected_at<?',(ref,self.started))
             if protected is True:
+                if local['created']<self.started:
+                    db.execute('UPDATE verification SET recovered=1 WHERE ref=? AND protected_at<?',(ref,self.started))
                 db.execute('INSERT OR IGNORE INTO verification(ref,protected_at) VALUES(?,?)',(ref,clock()))
         return output
 

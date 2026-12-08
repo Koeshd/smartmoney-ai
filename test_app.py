@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import sqlite3
 import datetime
@@ -965,6 +966,31 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.queue_research('rf', '새 RF 후보')
         self.assertTrue(e.telegram_ready.is_set())
         self.assertTrue(app.pending_telegram(e, app.now())['msg'].startswith(app.RESEARCH_ALERT_PREFIX['rf']))
+
+    async def test_telegram_receipt_records_exchange_independent_server_ack(self):
+        e=self.engine
+        e.telegram=True
+        e.research_alerts['rf']=True
+        e.queue_research('rf','🟢 LONG (롱) · BTCUSDT · 1분\n신호 ID rf-180000-1-1')
+        queued=e.db.execute('SELECT id,at FROM outbox').fetchone()
+        responded=asyncio.Event()
+
+        async def mock_send(*args):
+            responded.set()
+            return 200,{'ok':True}
+
+        with patch.object(app,'telegram_send_copy',side_effect=mock_send):
+            task=asyncio.create_task(app.notify(e))
+            try:
+                await asyncio.wait_for(responded.wait(),1)
+                key=f'ops_tg:{queued["at"]}:{queued["id"]}'
+                receipt=json.loads(e.db.execute('SELECT v FROM meta922 WHERE k=?',(key,)).fetchone()[0])
+                self.assertLessEqual(queued['at'],receipt['started'])
+                self.assertEqual(receipt['finished'],receipt['ack'])
+                self.assertEqual(e.db.execute('SELECT status FROM outbox').fetchone()[0],'sent')
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
 
     def test_telegram_research_price_buttons_use_korean_labels_and_exact_values(self):
         message = '다중 SMC 연구\n📍 지정가  49,999.50\n🎯 목표가  50,200.00\n🛑 손절가  49,900.25'

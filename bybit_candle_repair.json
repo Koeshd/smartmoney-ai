@@ -286,5 +286,53 @@
       }
     },
     "interval": 5
+  },
+  {
+    "responses": {
+      "api.bybit.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796693580000",
+              "46845.3",
+              "46860",
+              "46800.2",
+              "46820.6",
+              "22.41",
+              "1049280.3292"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796709967801
+      },
+      "api.bytick.com": {
+        "retCode": 0,
+        "retMsg": "OK",
+        "result": {
+          "symbol": "BTCUSDT",
+          "category": "linear",
+          "list": [
+            [
+              "1796693580000",
+              "46845.3",
+              "46860",
+              "46800.2",
+              "46820.6",
+              "22.41",
+              "1049280.3292"
+            ]
+          ]
+        },
+        "retExtInfo": {},
+        "time": 1796709968092
+      }
+    },
+    "interval": 1,
+    "start": 1796693580000
   }
 ]

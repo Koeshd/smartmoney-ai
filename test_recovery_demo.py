@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import closing
 from decimal import Decimal
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -30,17 +31,44 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
             position=dict(size='0.001',side='Buy',takeProfit=fields['takeProfit'],stopLoss=fields['stopLoss'])
             ledger.request=AsyncMock(side_effect=[
                 {'list':[INSTRUMENT]},{'list':[]},{'list':[]},{'orderLinkId':ref},
-                {'list':[order]},{'list':[position]},
+                {'list':[dict(order,cumFeeDetail={'USDT':'0.0275'})]},{'list':[position]},
             ])
             with closing(ledger.connect()) as db:
                 result=await ledger.create(db,None,SIGNAL,'0.001',lambda:1000)
                 self.assertTrue(result['protection'])
+                self.assertEqual(result['fees'],{'USDT':'0.0275'})
             self.assertFalse(bybit_demo.verified_recovery(root))
             reopened=bybit_demo.DemoLedger(root,1500)
             reopened.request=AsyncMock(side_effect=[{'list':[order]},{'list':[position]}])
             with closing(reopened.connect()) as db:
                 await reopened.reconcile(db,None,ref,lambda:1600)
             self.assertTrue(bybit_demo.verified_recovery(root))
+
+    async def test_unprotected_readback_does_not_verify_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            ledger=bybit_demo.DemoLedger(root,1500)
+            fields=bybit_demo.order_fields(SIGNAL,'0.001',INSTRUMENT,Decimal('100'))
+            ref=fields['orderLinkId']
+            order=dict(symbol='BTCUSDT',orderLinkId=ref,side='Buy',qty='0.001',
+                       cumExecQty='0.001',avgPrice='50000',orderStatus='Filled')
+            ledger.request=AsyncMock(side_effect=[{'list':[order]},{'list':[]}])
+            with closing(ledger.connect()) as db:
+                with db:
+                    db.execute("INSERT INTO orders VALUES(?,?,?,?,?,NULL)",
+                               (ref,SIGNAL['id'],'Filled',900,json.dumps(fields)))
+                    db.execute("INSERT INTO verification VALUES(?,?,0)",(ref,1000))
+                await ledger.reconcile(db,None,ref,lambda:1600)
+            self.assertFalse(bybit_demo.verified_recovery(root))
+
+    def test_only_unique_full_closure_is_accounted(self):
+        row=dict(symbol='BTCUSDT',side='Sell',execType='Trade',closedSize='0.001',
+                 avgEntryPrice='50000',avgExitPrice='50150',openFee='0.0275',closeFee='0.0275825',
+                 closedPnl='0.0949175',createdTime='1200',updatedTime='1210')
+        def match(rows):
+            return bybit_demo.matched_closure(rows,{'side':'Buy'},Decimal('.001'),'50000','0.0275',1000,1500)
+        self.assertEqual(match([row])['net'],'0.0949175')
+        self.assertIsNone(match([row,dict(row)]))
+        self.assertIsNone(match([dict(row,closedSize='0.0005')]))
 
     def test_bracket_prices_align_to_ticks_without_widening_stop(self):
         fields=bybit_demo.order_fields(SIGNAL,'0.001',INSTRUMENT,Decimal('100'))

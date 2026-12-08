@@ -9,6 +9,7 @@ import re
 import sqlite3
 import subprocess
 
+import rf_cloud_eval
 from operations import signal_id
 
 
@@ -19,6 +20,7 @@ ANCHORS = ('RSI','MFI','스토캐스틱','표준점수')
 ANCHOR_LOOKBACK = 2400
 ANCHOR_REVIEW_SECONDS = 3600
 ANCHOR_MIN_PER_PERIOD = 15
+ANCHOR_MIN_WIN_GAIN = .03
 WS_CONFIRMED_SOURCES = frozenset(('ws', 'ws_price', 'ws_backup'))
 RECOVERY_GRACE_MS = 16_000
 MODEL_CONFIG = dict(anchor='RSI', anchorLen=14, trendLen=20, momLen=10, lookback=60,
@@ -77,27 +79,65 @@ def run_model(mode, payload, timeout):
     return json.loads(result.stdout)
 
 
-def calculate(frames, anchors=None):
-    return run_model('--survey',dict(config=MODEL_CONFIG,frames=frames,anchors=anchors or {}),12)
+def calculate(frames, anchors=None, *, cloud_trial=False):
+    payload=dict(config=MODEL_CONFIG,frames=frames,anchors=anchors or {})
+    if cloud_trial:
+        payload['cloud_bonus']=rf_cloud_eval.BONUS_POINTS
+    return run_model('--survey',payload,12)
 
 
 def compare_anchors(frames):
     return run_model('--anchors',dict(config=MODEL_CONFIG,frames=frames,anchors=ANCHORS,warmup=LIVE_BARS),25)
 
 
-def choose_anchor(results, current):
-    def qualified(blocks):
-        return len(blocks)==2 and all(block['n']>=ANCHOR_MIN_PER_PERIOD for block in blocks)
-    def win_rate(blocks):
-        return sum(block['wins'] for block in blocks)/sum(block['n'] for block in blocks)
-    baseline=results.get(current,[])
-    if not qualified(baseline):
-        return current
-    contenders=[anchor for anchor in ANCHORS if anchor!=current and qualified(results.get(anchor,[]))
-                and sum(block['pnl'] for block in results[anchor])>0
-                and win_rate(results[anchor])>=win_rate(baseline)+.03
-                and all(a['wins']*b['n']>=b['wins']*a['n'] for a,b in zip(results[anchor],baseline))]
-    return max(contenders,key=lambda anchor:win_rate(results[anchor]),default=current)
+def anchor_period(block=None):
+    block=block or {}
+    n,wins=block.get('n',0),block.get('wins',0)
+    enough=n>=ANCHOR_MIN_PER_PERIOD
+    return dict(n=n,wins=wins,win=wins/n if enough else None,
+                mean=block['pnl']/n/100 if enough else None)
+
+
+def anchor_review(window,current,at,validated_end):
+    candidates={}
+    for anchor in ANCHORS:
+        blocks=(window or {}).get('candidates',{}).get(anchor,[])
+        fit,holdout=blocks if len(blocks)==2 else (None,None)
+        candidates[anchor]=dict(fit=anchor_period(fit),holdout=anchor_period(holdout))
+    fit_pick=None
+    selected=current
+    baseline_fit=candidates[current]['fit']
+    if not window:
+        status='awaiting_bars'
+    elif baseline_fit['win'] is None or all(r['fit']['win'] is None for a,r in candidates.items() if a!=current):
+        status='insufficient_fit'
+    else:
+        fit_leaders=[(anchor,report['fit']) for anchor,report in candidates.items() if anchor!=current
+                     and report['fit']['win'] is not None and report['fit']['mean']>0
+                     and report['fit']['win']>=baseline_fit['win']+ANCHOR_MIN_WIN_GAIN]
+        if fit_leaders:
+            fit_pick=max(fit_leaders,key=lambda leader:(leader[1]['win'],leader[1]['mean']))[0]
+        status='fit_no_gain'
+    if fit_pick:
+        candidate=candidates[fit_pick]['holdout']
+        baseline=candidates[current]['holdout']
+        if candidate['win'] is None or baseline['win'] is None:
+            status='insufficient_holdout'
+        elif window['holdout_start']<validated_end:
+            status='holdout_reused'
+        else:
+            validated_end=window['end']
+            if (candidate['win']>=baseline['win']+ANCHOR_MIN_WIN_GAIN and candidate['mean']>0
+                    and candidate['mean']>=baseline['mean']):
+                selected=fit_pick
+                status='promoted'
+            else:
+                status='holdout_failed'
+    active=candidates[selected]['holdout']
+    return dict(at=at,n=active['n'],win=active['win'],fit_start=(window or {}).get('fit_start'),
+                holdout_start=(window or {}).get('holdout_start'),end=(window or {}).get('end'),
+                fit_pick=fit_pick,incumbent=current,selected=selected,status=status,
+                candidates=candidates,validated_end=validated_end)
 
 
 class Alerts:
@@ -115,7 +155,9 @@ class Alerts:
         self.anchor_revision = 0
         self.anchor_state = {}
         self.anchor_review = {}
+        self.anchor_validated_end = {}
         self.error = ''
+        self.cloud_error = ''
 
     def set_notification_frames(self, frames, at):
         for tf in frames:
@@ -124,7 +166,14 @@ class Alerts:
         self.notify_frames = frames
 
     def load_anchors(self, db):
-        saved=dict(db.execute("SELECT k,v FROM meta922 WHERE k IN ('rf_auto_anchor','rf_anchor_state')"))
+        saved=dict(db.execute("SELECT k,v FROM meta922 WHERE k IN ('rf_auto_anchor','rf_anchor_state','rf_anchor_validated_end')"))
+        try:
+            ends=json.loads(saved.get('rf_anchor_validated_end','{}'))
+            if isinstance(ends,dict):
+                self.anchor_validated_end={tf:ends[str(tf)] for tf in FRAMES
+                                           if type(ends.get(str(tf))) is int and ends[str(tf)]>0}
+        except (ValueError,TypeError):
+            self.anchor_validated_end={}
         self.auto_anchor=saved.get('rf_auto_anchor')=='1'
         if self.auto_anchor:
             try:
@@ -142,23 +191,23 @@ class Alerts:
             return choice['previous']
         return choice['anchor']
 
-    def change_anchor(self, e, tf, anchor, at, blocks=None):
+    def change_anchor(self,e,tf,anchor,at,holdout=None):
         previous=self.anchor_for(tf)
         if anchor==previous:
-            return
+            return False
         close=at//(tf*MINUTE)*tf*MINUTE
         self.anchor_state[tf]=dict(anchor=anchor,previous=self.anchor_for(tf,close),at=at)
         if tf in self.notify_frames and e.research_alerts['rf']:
             body=f'기준 지표 변경 · {self.symbol} · {tf}분\n{previous} → {anchor}'
-            if blocks:
-                n=sum(block['n'] for block in blocks)
-                wins=sum(block['wins'] for block in blocks)
-                body+=f'\n최근 모의 승률 {wins/n:.1%} · {n}건'
+            if holdout:
+                body+=f'\n독립 검증 모의 승률 {holdout["win"]:.1%} · {holdout["n"]}건'
             e.queue_research('rf',body+'\n다음 확정봉부터 적용')
+        return True
 
     def save_anchor_state(self, e):
-        e.db.execute("INSERT OR REPLACE INTO meta922(k,v) VALUES('rf_anchor_state',?)",
-                     (json.dumps(self.anchor_state),))
+        e.db.executemany("INSERT OR REPLACE INTO meta922(k,v) VALUES(?,?)",
+                         [('rf_anchor_state',json.dumps(self.anchor_state)),
+                          ('rf_anchor_validated_end',json.dumps(self.anchor_validated_end))])
 
     def set_auto_anchor(self, e, enabled, at):
         if self.auto_anchor==enabled:
@@ -184,22 +233,23 @@ class Alerts:
             rows=e.rows(tf,cutoff,ANCHOR_LOOKBACK)
             if len(rows)>=2*LIVE_BARS and cutoff-rows[-1]['s']<3*tf*MINUTE:
                 frames[tf]=[{k:r[k] for k in ('s','o','h','l','c','v')} for r in rows]
-        if not frames:
-            return
-        comparisons=await asyncio.to_thread(compare_anchors,frames)
+        comparisons=await asyncio.to_thread(compare_anchors,frames) if frames else {}
         if self.anchor_revision!=revision:
             return
         at=clock()
+        updated=False
         with e.db:
-            for key,results in comparisons.items():
-                tf=int(key)
-                choice=choose_anchor(results,self.anchor_for(tf))
-                blocks=results.get(choice,[])
-                self.change_anchor(e,tf,choice,at,blocks)
-                n=sum(b['n'] for b in blocks)
-                enough=len(blocks)==2 and all(b['n']>=ANCHOR_MIN_PER_PERIOD for b in blocks)
-                self.anchor_review[tf]=dict(n=n,win=(sum(b['wins'] for b in blocks)/n if enough else None),at=at)
-            self.save_anchor_state(e)
+            for tf in FRAMES:
+                validated_end=self.anchor_validated_end.get(tf,0)
+                review=anchor_review(comparisons.get(str(tf)),self.anchor_for(tf),at,validated_end)
+                choice=review['selected']
+                if self.change_anchor(e,tf,choice,at,review['candidates'][choice]['holdout']):
+                    updated=True
+                self.anchor_review[tf]=review
+                if review['validated_end']!=validated_end:
+                    self.anchor_validated_end[tf]=review['validated_end']
+                    updated=True
+            if updated:self.save_anchor_state(e)
 
     async def selector_loop(self,e,clock):
         while True:
@@ -236,7 +286,7 @@ class Alerts:
             return
         since = self.since
         anchors={tf:self.anchor_for(tf,rows[-1]['s']+tf*MINUTE) for tf,rows in frames.items()}
-        results = await asyncio.to_thread(calculate, frames, anchors)
+        results = await asyncio.to_thread(calculate, frames, anchors, cloud_trial=True)
         finished = clock()
         if (self.since != since or not e.connected or not e.ack
                 or not 0 <= finished-e.last < 30000):
@@ -248,9 +298,16 @@ class Alerts:
                 stamp = bar['s']
                 if finished-stamp-tf*MINUTE >= MINUTE:
                     continue
-                signal = results[str(tf)]
+                result = results[str(tf)]
+                signal = result['signal'] if result and 'signal' in result else result
                 if signal:
                     self._observe(e, tf, bar, signal, finished, alert_time, anchors[tf])
+                if result and 'trial' in result and result['trial']:
+                    try:
+                        rf_cloud_eval.capture(e.db,tf,rows,result['trial'],finished)
+                        self.cloud_error=''
+                    except (ValueError,TypeError,KeyError,sqlite3.Error):
+                        self.cloud_error='RF 구름 비교 기록 대기'
                 checked[tf] = stamp
         self.checked.update(checked)
         self.checked_after_ms.update({tf:finished-stamp-tf*MINUTE for tf,stamp in checked.items()})

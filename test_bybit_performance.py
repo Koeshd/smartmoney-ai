@@ -1,7 +1,9 @@
 from contextlib import closing
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import bybit_performance as trial
 import operations
@@ -25,6 +27,22 @@ def history(count,kind='win',engine='breakout_live'):
 
 
 class BybitScoreTests(unittest.TestCase):
+    def test_demo_candidates_require_passing_costs_and_valid_confirmed_reference(self):
+        records,prices=history(20)
+        t=430*M
+        candidate=dict(marker(t-5000),s=t-4*M)
+        too_new=dict(marker(t-4000),s=t-2*M)
+        with TemporaryDirectory() as root:
+            path=Path(root)/'market.sqlite3'
+            with closing(sqlite3.connect(path)) as db,db:
+                db.execute('CREATE TABLE candles(tf INTEGER,s INTEGER,c REAL)')
+                db.execute('INSERT INTO candles VALUES(3,?,100)',(candidate['s'],))
+            with patch.object(trial,'load_market',return_value=(records+[candidate,too_new],prices,425*M)):
+                plans=trial.demo_candidates(path,t,trial.TAKER)
+                self.assertEqual([r['id'] for r in plans],[candidate['id']])
+                self.assertAlmostEqual(plans[0]['tp'],100.3)
+                self.assertEqual(trial.demo_candidates(path,t,.005),[])
+
     def test_only_nonoverlapping_completed_positive_after_fees_performance_qualifies(self):
         records,prices=history(20)
         stable=trial.leaderboard(records,prices,425*M)[0]
