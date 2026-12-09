@@ -4061,7 +4061,7 @@ class ExternalConsensus:
                 engine.db.execute("INSERT OR REPLACE INTO meta922(k,v) VALUES('external_consensus_marks',?)",
                                   (json.dumps(marks),))
                 if engine.research_alerts['external'] and close > engine.external_alert_since:
-                    names = {'binance': 'Binance', 'coinbase': 'Coinbase', 'okx': 'OKX', 'kraken': 'Kraken'}
+                    names = {'binance': 'Binance 현물', 'coinbase': 'Coinbase', 'okx': 'OKX', 'kraken': 'Kraken'}
                     aligned = ', '.join(names[name] for name, vote in result['votes'].items() if vote == side)
                     direction = 'LONG' if side == 1 else 'SHORT'
                     engine.queue_research('external',
@@ -7196,7 +7196,7 @@ function chartStudyStatus(){
  const intake=read?.oi==null||read?.cvd==null?'OI·CVD 자료 대기':'OI '+pct(read.oi)+' · CVD '+num(read.cvd,1)+' '+marketCoin;
  const assessment=combined?trend+' · '+direction+' · '+(read?.vwap?'봉 기반 VWAP '+num(read.vwap,1)+' · ':'')+intake:'';
  const x=state?.tf===3?state.external_consensus:null;
- const names={coinbase:'Coinbase',binance:'Binance',okx:'OKX',kraken:'Kraken'};
+ const names={coinbase:'Coinbase',binance:'Binance 현물',okx:'OKX',kraken:'Kraken'};
  const status=Object.entries(x?.sources||{}).map(([name,value])=>{
   const vote=x.votes?.[name];
   return names[name]+' '+value+(vote===1?' LONG':vote===-1?' SHORT':vote===0?' 중립':'');

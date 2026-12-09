@@ -7,7 +7,9 @@ STEP = 180_000
 MINUTE = 60_000
 HOUR = 3_600_000
 SOURCES = {
-    'binance': 'https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=3m&limit=6',
+    # Binance futures (fapi) answers HTTP 451 from the US-hosted server; the public market-data
+    # mirror serves Binance spot klines in the same row format (close time, taker buy volume).
+    'binance': 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=3m&limit=6',
     'okx': 'https://www.okx.com/api/v5/market/candles?instId=BTC-USDT-SWAP&bar=3m&limit=6',
     'kraken': 'https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1',
 }

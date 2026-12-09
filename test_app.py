@@ -833,7 +833,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         messages = [row['msg'] for row in engine.db.execute('SELECT msg FROM outbox')]
         self.assertEqual(len(messages), 1)
         self.assertTrue(messages[0].startswith(app.RESEARCH_ALERT_PREFIX['external'] + 'LONG'))
-        self.assertIn('Binance, OKX, Kraken', messages[0])
+        self.assertIn('Binance 현물, OKX, Kraken', messages[0])
 
     def test_confluence_alert_requires_new_verified_candle_and_queues_once(self):
         e = self.engine
