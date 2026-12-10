@@ -869,7 +869,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.telegram = True
         headers = {'Authorization': 'Basic ' + base64.b64encode(b'admin:test-secret').decode()}
         settings = '/api/research-alerts'
-        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False, 'rf': True}
+        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False, 'rf': True, 'harmonic': False}
         async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
             state = await client.get('/api/state?tf=3')
             state = await state.json()
@@ -901,7 +901,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r['status'] for r in queued], ['expired', 'pending', 'expired'])
             self.assertIn('다중 후보', app.pending_telegram(e, app.now())['msg'])
             again = await client.post(settings, headers=headers, json={
-                'reversal': True, 'xgb': True, 'confluence': True, 'external': True})
+                'reversal': True, 'xgb': True, 'confluence': True, 'external': True, 'harmonic': True})
             self.assertEqual(await again.json(), dict.fromkeys(defaults, True))
             self.assertEqual([r[0] for r in e.db.execute('SELECT status FROM outbox ORDER BY id')],
                              ['expired', 'pending', 'expired'])

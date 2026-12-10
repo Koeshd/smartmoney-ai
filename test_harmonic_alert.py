@@ -1,0 +1,34 @@
+import unittest
+from types import SimpleNamespace
+import app
+
+
+def pat(i, s, side=1):
+    return dict(id=f'gartley-{side}-{i}', type='gartley', name='가틀리', side=side, confirmed_s=s, score=.634, samples=120,
+                fit=.81, outcome='pending', points=[dict(label=k, s=s - 60000 * (5 - j), price=1480 + j) for j, k in enumerate('XABCD')])
+
+
+class HarmonicAlertTest(unittest.TestCase):
+    def test_pick_skips_existing_and_stale(self):
+        exp = 1_800_000_000_000
+        fresh, seen = app.harmonic_alert_pick([pat(1, exp - 600000)], None, exp)
+        self.assertEqual(fresh, [])
+        pats = [pat(1, exp - 600000), pat(2, exp), pat(3, exp - 300000)]
+        fresh, seen = app.harmonic_alert_pick(pats, seen, exp)
+        self.assertEqual([x['id'] for x in fresh], ['gartley-1-2'])      # old replayed id 3 is not sent
+        fresh, seen = app.harmonic_alert_pick(pats, seen, exp)
+        self.assertEqual(fresh, [])
+
+    def test_text(self):
+        e = SimpleNamespace(symbol='ETHUSDT')
+        msg = app.harmonic_alert_text(e, pat(2, 1_800_000_000_000, -1), dict(horizon=12, validation=dict(model_brier=.231, baseline_brier=.244)))
+        self.assertIn('🔴 하락 반전 · 가틀리 패턴', msg)
+        self.assertIn('ETHUSDT · 1분', msg)
+        self.assertIn('학습 점수 63%', msg)
+        self.assertIn('D 1,484.00', msg)
+        self.assertIn('모델 0.231 / 기준 0.244', msg)
+        self.assertTrue((app.RESEARCH_ALERT_PREFIX['harmonic'] + msg).startswith('AI 하모닉 | 연구 후보 | '))
+
+
+if __name__ == '__main__':
+    unittest.main()
