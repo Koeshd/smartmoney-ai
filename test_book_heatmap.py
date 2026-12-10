@@ -91,6 +91,20 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(len(self.h.candles), 300)
 
 
+class WsTest(unittest.TestCase):
+    def test_snapshot_delta(self):
+        h = bh.Heatmap()
+        self.assertIsNone(h.ws_book())
+        self.assertFalse(h.apply_ws({'success': True, 'op': 'subscribe'}))
+        h.apply_ws({'topic': bh.BYBIT_TOPIC, 'type': 'snapshot', 'data': {'b': [['1999.9', '2'], ['1999', '5']], 'a': [['2000.1', '3']]}})
+        h.apply_ws({'topic': bh.BYBIT_TOPIC, 'type': 'delta', 'data': {'b': [['1999', '0'], ['1998', '1']], 'a': [['2000.2', '4']]}})
+        bids, asks = h.ws_book()
+        self.assertEqual(sorted(bids), [(1998.0, 1.0), (1999.9, 2.0)])
+        self.assertEqual(sorted(asks), [(2000.1, 3.0), (2000.2, 4.0)])
+        h.ws_at -= 60
+        self.assertIsNone(h.ws_book())
+
+
 class RouteTest(unittest.TestCase):
     def test_routes(self):
         import app as site

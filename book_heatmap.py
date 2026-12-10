@@ -20,6 +20,8 @@ SOURCES = {
     'okx': 'https://www.okx.com/api/v5/market/books-full?instId=ETH-USDT-SWAP&sz=5000',
     'spot': 'https://data-api.binance.vision/api/v3/depth?symbol=ETHUSDT&limit=5000',
 }
+BYBIT_WS = 'wss://stream.bybit.com/v5/public/linear'
+BYBIT_TOPIC = 'orderbook.1000.ETHUSDT'
 CANDLES = 'https://www.okx.com/api/v5/market/candles?instId=ETH-USDT-SWAP&bar=1m&limit={n}'
 NAMES = {'bybit': '바이비트 선물', 'okx': 'OKX 선물', 'spot': '바이낸스 현물'}
 
@@ -118,6 +120,7 @@ class Heatmap:
         self.errors = {k: None for k in SOURCES}
         self.started = int(clock() * 1000)
         self._cache = {}
+        self.ws_bids = {}; self.ws_asks = {}; self.ws_at = 0.0
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -199,7 +202,63 @@ class Heatmap:
                     cols=out, candles=[[k] + v for k, v in cs],
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 
+    def apply_ws(self, msg):
+        """Apply one Bybit public order-book message (snapshot or delta). Returns True when the book changed."""
+        if not isinstance(msg, dict) or msg.get('topic') != BYBIT_TOPIC:
+            return False
+        d = msg.get('data') or {}
+        if msg.get('type') == 'snapshot':
+            self.ws_bids = {}; self.ws_asks = {}
+        elif msg.get('type') != 'delta':
+            return False
+        for book, rows in ((self.ws_bids, d.get('b')), (self.ws_asks, d.get('a'))):
+            for row in rows or ():
+                try:
+                    p, q = float(row[0]), float(row[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if q > 0:
+                    book[p] = q
+                else:
+                    book.pop(p, None)
+        self.ws_at = self.clock()
+        return True
+
+    def ws_book(self, max_age=15.0):
+        if self.clock() - self.ws_at > max_age or not self.ws_bids or not self.ws_asks:
+            return None
+        bids, asks = list(self.ws_bids.items()), list(self.ws_asks.items())
+        if max(p for p, _ in bids) >= min(p for p, _ in asks):
+            return None
+        return bids, asks
+
+    async def bybit_ws(self, session):
+        """Bybit REST is geo-blocked from some regions; the public WebSocket feed is used instead."""
+        while True:
+            try:
+                async with session.ws_connect(BYBIT_WS, heartbeat=20) as ws:
+                    await ws.send_json({'op': 'subscribe', 'args': [BYBIT_TOPIC]})
+                    async for m in ws:
+                        if m.type.name != 'TEXT':
+                            break
+                        try:
+                            self.apply_ws(m.json())
+                        except ValueError:
+                            continue
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:
+                self.errors['bybit'] = 'WS ' + type(ex).__name__
+            self.ws_bids = {}; self.ws_asks = {}
+            await asyncio.sleep(5)
+
     async def fetch(self, session, venue, url):
+        if venue == 'bybit':
+            book = self.ws_book()
+            if book is not None:
+                self.errors[venue] = None
+                self.ok[venue] = int(self.clock() * 1000)
+                return venue, book
         try:
             async with session.get(url) as r:
                 if r.status != 200:
@@ -219,6 +278,14 @@ class Heatmap:
 
     async def loop(self, session_factory):
         async with session_factory() as session:
+            ws_task = asyncio.create_task(self.bybit_ws(session))
+            try:
+                await self._run(session)
+            finally:
+                ws_task.cancel()
+                await asyncio.gather(ws_task, return_exceptions=True)
+
+    async def _run(self, session):
             try:
                 async with session.get(CANDLES.format(n=300)) as r:
                     self.add_candles(await r.json(content_type=None))
