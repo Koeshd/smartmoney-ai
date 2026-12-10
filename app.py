@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-import book_heatmap, harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
+import book_heatmap, heat_ai, harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
 VERSION='V50.1.35-REAL-CVD'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
@@ -8756,9 +8756,28 @@ PAGE=PAGE.replace('__RF_MODEL_DEFAULTS__',json.dumps(rf_alerts.MODEL_CONFIG)).re
 
 HEATMAP_PAGE=Path(__file__).with_name('heatmap-page.html')
 
-def add_heatmap(app,run=True,heat=None):
-    """Public ETH order-book heatmap page. Columns live in memory only; no database writes."""
+async def heat_ai_loop(heat,brain,path):
+    """Once a minute: one feature row, a prediction and forward scoring; hourly LightGBM retraining."""
+    saved=time.time()
+    try:brain.base=await asyncio.to_thread(heat_ai.load_base)
+    except Exception as ex:brain.base_error=type(ex).__name__
+    while True:
+        await asyncio.sleep(10)
+        try:brain.tick(heat)
+        except Exception as ex:brain.train_error='tick '+type(ex).__name__
+        if brain.due():
+            try:brain.adopt(await asyncio.to_thread(heat_ai.train,brain.training_rows()))
+            except ImportError:brain.train_error='lightgbm 없음';brain.trained_at=time.time()
+            except Exception as ex:brain.train_error='train '+type(ex).__name__;brain.trained_at=time.time()
+        if time.time()-saved>=heat_ai.SAVE_EVERY:
+            saved=time.time()
+            try:await asyncio.to_thread(brain.save,path);brain.save_error=None
+            except OSError as ex:brain.save_error=type(ex).__name__
+
+def add_heatmap(app,run=True,heat=None,brain=None):
+    """Public ETH order-book heatmap page. State lives in its own snapshot files; no database writes."""
     heat=heat or book_heatmap.Heatmap()
+    brain=brain or heat_ai.Brain()
     async def page(req):
         return web.Response(text=HEATMAP_PAGE.read_text(encoding='utf-8'),content_type='text/html',headers={'Cache-Control':'no-store'})
     async def api(req):
@@ -8771,21 +8790,26 @@ def add_heatmap(app,run=True,heat=None):
         venues=[v for v in q.get('venues','').split(',') if v in book_heatmap.SOURCES] or list(book_heatmap.SOURCES)
         since=num('since',0,1e14);step=num('step',10,60,int)
         body=await asyncio.to_thread(heat.payload,minutes,venues,int(since) if since is not None else None,step)
+        body['ai']=brain.view()
         resp=web.json_response(body,headers={'Cache-Control':'no-store'});resp.enable_compression()
         return resp
     snap=str(Path(os.getenv('DATA_DIR','/data'))/'heatmap'/'heatmap-state.pkl.gz')
+    ai_snap=str(Path(os.getenv('DATA_DIR','/data'))/'heatmap'/'ai-state.pkl.gz')
     async def heat_life(app):
         tasks=[]
         if run:
             # Separate file on the data volume; the trading databases are not touched.
             heat.restored=await asyncio.to_thread(heat.load,snap)
+            brain.restored=await asyncio.to_thread(brain.load,ai_snap)
             tasks=[asyncio.create_task(heat.loop(lambda:ClientSession(timeout=ClientTimeout(total=6)))),
-                   asyncio.create_task(heat.saver(snap))]
+                   asyncio.create_task(heat.saver(snap)),asyncio.create_task(heat_ai_loop(heat,brain,ai_snap))]
         yield
         for task in tasks:task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
         if run:
             try:await asyncio.to_thread(heat.save,snap)
+            except OSError:pass
+            try:await asyncio.to_thread(brain.save,ai_snap)
             except OSError:pass
     app.router.add_get('/heatmap',page)
     app.router.add_get('/api/heatmap',api)

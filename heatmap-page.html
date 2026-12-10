@@ -26,7 +26,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 #sum{position:absolute;left:6px;top:6px;background:#14161ce6;border:1px solid #2b2f3a;border-radius:9px;padding:5px 8px;font-size:11px;line-height:1.4;color:#b9bdc9;pointer-events:none;max-width:70%}
 #sum .v{font-size:13px;font-weight:700;color:var(--ink)}#sum .v.up{color:#5fe0b4}#sum .v.dn{color:#ff7a85}#sum small{color:#7d8291;font-size:11px}#sum .warn{color:#f5c451}
 #tip{position:absolute;pointer-events:none;background:#1b1e26f0;border:1px solid #3a3f4e;border-radius:6px;padding:4px 8px;font:12px ui-monospace,Menlo,monospace;display:none;white-space:nowrap}
-#gaps{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px 10px calc(env(safe-area-inset-bottom) + 16px);display:none;background:var(--bg)}
+#gaps,#ai{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px 10px calc(env(safe-area-inset-bottom) + 16px);display:none;background:var(--bg)}
 .ghead{display:flex;justify-content:space-between;align-items:center;color:var(--sub);font-size:12px;letter-spacing:.04em;margin:2px 2px 10px}
 .ghead label{display:flex;gap:6px;align-items:center;letter-spacing:0}
 .card{background:#15171c;border:1px solid var(--line);border-left:4px solid #e5484d;border-radius:10px;padding:12px 12px 10px;margin-bottom:10px;cursor:pointer}
@@ -42,6 +42,11 @@ canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 .badge{display:inline-block;margin-top:10px;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:600}
 .badge.held{background:#12372c;color:#5fe0b4}.badge.fresh{background:#232838;color:#a9b4d6}.badge.broken{background:#3a1a1d;color:#ff8a96}
 .pos{color:#5fe0b4}.neg{color:#ff7a85}
+.card.ai{cursor:default;border-left-color:#5b6cff}.card.ai.long{border-left-color:#3fcfae}.card.ai.short{border-left-color:#e5484d}
+.card .big{font-size:19px;font-weight:700;margin-top:6px}.card .big.long{color:#5fe0b4}.card .big.short{color:#ff7a85}.card .big.wait{color:#a9b4d6}
+.card ul{margin:8px 0 0;padding-left:18px;font-size:14px;line-height:1.5;color:#c9ccd6}
+.card table{width:100%;border-collapse:collapse;margin-top:8px;font:12.5px ui-monospace,Menlo,monospace}
+.card td,.card th{padding:3px 4px;text-align:right;border-bottom:1px solid #22252e;color:#c9ccd6;font-weight:400}.card th{color:var(--sub)}.card td:first-child,.card th:first-child{text-align:left}
 .empty{color:var(--sub);padding:30px 6px;text-align:center}
 button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 </style>
@@ -49,7 +54,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 <body>
 <div class="top" id="top">
   <h1>ETH 호가 히트맵</h1>
-  <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button></div>
+  <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button><button data-t="ai">AI <span id="an"></span></button></div>
   <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
   <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>
   <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
@@ -63,13 +68,14 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 </div>
 <div id="wrap"><canvas id="cv"></canvas><div id="sum" hidden></div><div id="tip"></div>
   <div id="gaps"><div class="ghead"><span>FVG 갭 — 체결 흐름 읽기</span><label><input type="checkbox" id="showBroken"> 깨진 갭도</label></div><div id="glist"></div></div>
+  <div id="ai"><div class="ghead"><span>AI 롱·숏 판정 — 자동 채점 중</span></div><div id="alist"></div></div>
 </div>
 <script>
 {
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d'), tip=$('tip');
 const MIN={10:60,30:180,60:360}, AX=66, BX=34;
 let step=60, venues=['bybit','okx','spot'], meta=null, cols=[], candles=new Map(), gamma=1, pal='mono';
-let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0, gaps=[], showFvg=true, tab='chart', showFlow=true, bars=new Map();
+let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0, gaps=[], showFvg=true, tab='chart', showFlow=true, bars=new Map(), ai=null;
 // 색표: 값이 클수록 밝음. 기본 = 남색→파랑→청록→초록→노랑(가장 큰 벽은 연노랑), 매수 = 청록→파랑, 매도 = 빨강→주황
 const KEYS={bid:[[0,[14,17,20]],[.25,[16,46,43]],[.5,[24,88,78]],[.75,[44,152,130]],[.92,[90,212,188]],[1,[86,176,255]]],
   ask:[[0,[18,13,14]],[.25,[58,20,20]],[.5,[108,28,27]],[.75,[172,40,35]],[.92,[224,72,46]],[1,[247,170,40]]],
@@ -89,7 +95,7 @@ async function load(full){
   try{
     const r=await fetch('api/heatmap?'+q,{cache:'no-store'});if(!r.ok)throw new Error(r.status);
     const d=await r.json();if(my!==seq)return;
-    meta=d;gaps=d.gaps||[];renderGaps();
+    meta=d;gaps=d.gaps||[];renderGaps();if(d.ai){ai=d.ai;renderAi()}
     const add=d.cols.map(c=>({t:c.t,lo:c.lo,c:dec(c.q),ib:c.ib}));
     if(since==null)bars=new Map();for(const r of d.bars||[])bars.set(r[0],r);
     if(since==null){cols=add;candles=new Map()}else{cols=cols.filter(c=>c.t<since).concat(add)}
@@ -233,7 +239,35 @@ function summarize(){
   if(ks.length>16&&k15.length>=10){const dp=ks[ks.length-2][4]-ks[ks.length-17][4],dc=k15.reduce((s,r)=>s+r[1],0),v15=k15.reduce((s,r)=>s+r[2],0);
     if(dp>0&&dc<-.05*v15)warn='가격↑ 체결↓ · 오르는 힘이 약해요';else if(dp<0&&dc>.05*v15)warn='가격↓ 체결↑ · 내리는 힘이 약해요'}
   const pc=x=>x==null?'—':(x>0?'+':'')+Math.round(x*100)+'%';
-  box.innerHTML=`<small>판단 보조 · 검증 전</small><div class="v ${cls}">${lab}</div>체결 5분 ${pc(flow)} · 호가 ${pc(book)}${warn?`<div class="warn">${warn}</div>`:''}`;box.hidden=false;
+  box.innerHTML=`<small>판단 보조 · 검증 전</small><div class="v ${cls}">${lab}</div>체결 5분 ${pc(flow)} · 호가 ${pc(book)}${warn?`<div class="warn">${warn}</div>`:''}${aiLine()}`;box.hidden=false;
+}
+// AI 판정: 기본 모델(과거 학습)과 호가 모델(여기서 쌓이는 기록으로 학습), 각각 따로 채점
+const KN={base:'기본 모델',live:'호가 모델'},SIDE={long:'▲ 롱 후보',short:'▼ 숏 후보'};
+const pct=(x,d=3)=>x==null?'—':(x>0?'+':x<0?'−':'')+Math.abs(x).toFixed(d)+'%';
+const cl=x=>x>0?'pos':x<0?'neg':'';
+function aiLine(){const r=ai?.last?.reads;if(!r)return '';const fresh=Date.now()-ai.last.m<180000;if(!fresh)return '';
+  return Object.keys(KN).filter(k=>r[k]).map(k=>`<div>AI ${KN[k]}: <b class="${r[k].side==='long'?'pos':r[k].side==='short'?'neg':''}">${r[k].side?(r[k].side==='long'?'롱 후보':'숏 후보'):'관망'}</b> ${Math.round(r[k].p*100)}%</div>`).join('')}
+function scoreRows(sc){const row=(n,x)=>x&&x.n?`<tr><td>${n}</td><td>${x.n}</td><td>${Math.round(x.win*100)}%</td><td class="${cl(x.gross)}">${pct(x.gross)}</td><td class="${cl(x.net)}">${pct(x.net)}</td></tr>`:`<tr><td>${n}</td><td>0</td><td>—</td><td>—</td><td>—</td></tr>`;
+  return `<table><tr><th></th><th>횟수</th><th>승률</th><th>평균(총)</th><th>평균(순)</th></tr>${row('전체',sc.all)}${row('롱',sc.long)}${row('숏',sc.short)}${row('자리 근처',sc.level)}${row('최근 7일',sc.week)}</table>`}
+function renderAi(){
+  const a=ai,L=a.last,R=L?.reads||{},fresh=L&&Date.now()-L.m<180000;let h='';
+  const live=Object.values(R).filter(r=>r.side&&fresh).length;$('an').textContent=live?'●':'';
+  for(const k of Object.keys(KN)){const r=fresh?R[k]:null,sc=a.score[k];let body;
+    if(k==='base'&&!a.base)body=`<p class="dim">기본 모델을 불러오지 못했어요${a.base_error?' ('+a.base_error+')':''}.</p>`;
+    else if(k==='live'&&!a.ready)body=`<p class="dim">호가 기록을 모으는 중이에요: <b>${a.labeled}</b> / ${a.min_train}분${a.error?' · '+a.error:''}. 다 모이면 호가 벽·불균형·체결까지 넣어서 학습해요.</p>`;
+    else if(!r)body='<p class="dim">다음 1분봉이 끝나면 판정해요.</p>';
+    else body=`<div class="big ${r.side||'wait'}">${r.side?SIDE[r.side]:'■ 관망'} <span class="dim" style="font-size:13px;font-weight:400">오를 확률 ${Math.round(r.p*100)}%</span></div>
+      <p class="dim">롱은 ${Math.round(r.hi*100)}% 이상, 숏은 ${Math.round(r.lo*100)}% 이하일 때만 신호를 내요.${r.busy?' 지금은 앞 신호를 채점 중이라 새로 기록하지 않아요.':''}</p>
+      ${r.side?`<p>기준가 <b>${L.close.toFixed(2)}</b> · 손절 <b>${r.stop.toFixed(2)}</b> · 익절 <b>${r.take.toFixed(2)}</b> · 최대 ${a.h}분</p>`:''}`;
+    let val='';
+    if(k==='base'&&a.base?.valid){const v=a.base.valid;val=`<p class="dim">과거 검증 (${v.final}, 처음 보는 구간): ${v.n}번, 평균 총 <b>${pct(v.gross)}</b>, 수수료 빼면 <b class="${cl(v.net)}">${pct(v.net)}</b>. 과거에는 수수료를 넘지 못했어요.</p>`}
+    if(k==='live'&&a.model){const m=a.model;val=`<p class="dim">학습 ${m.n}분 · 내부 점검 AUC ${m.auc??'—'} (0.5면 동전 던지기) · 많이 본 것: ${m.imp.slice(0,3).map(x=>x[0]).join(', ')}</p>`}
+    h+=`<div class="card ai ${r?.side||''}"><div class="h">${KN[k]} <span class="dim" style="font-weight:400">${k==='base'?'1분봉 + 현물 체결 · 6개월 학습':'호가 벽 + 불균형 + 체결 · 실시간 학습'}</span>${fresh&&L.level?'<span class="sc">자리 근처</span>':''}</div>${body}${val}
+      <p class="dim">실시간 채점 (수수료 ${a.fee}% 포함${sc.open?`, 진행 중 ${sc.open}`:''})</p>${scoreRows(sc)}</div>`}
+  if(fresh&&L.reasons.length)h+=`<div class="card ai"><div class="h">지금 보이는 것</div><ul>${L.reasons.map(x=>'<li>'+x+'</li>').join('')}</ul></div>`;
+  if(a.recent.length)h+=`<div class="card ai"><div class="h">최근 신호</div><table><tr><th>시각</th><th>모델</th><th>방향</th><th>가격</th><th>결과(순)</th></tr>${a.recent.map(r=>`<tr><td>${new Date(r[0]+60000).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}</td><td>${r[6]==='base'?'기본':'호가'}</td><td class="${r[1]==='long'?'pos':'neg'}">${r[1]==='long'?'롱':'숏'}</td><td>${r[3].toFixed(2)}</td><td class="${r[4]==null?'':cl(r[4]-a.fee)}">${r[4]==null?'채점 중':pct(r[4]-a.fee)}</td></tr>`).join('')}</table></div>`;
+  h+=`<p class="dim" style="font-size:12.5px;line-height:1.5;margin:4px 2px">채점 방법: 신호가 난 1분봉 종가에 들어가서 ATR ${a.k}배에 익절·손절, 안 닿으면 ${a.h}분 뒤 종가에 나와요. 한 모델은 한 번에 한 신호만 기록해요. 실제 주문은 넣지 않아요.</p>`;
+  $('alist').innerHTML=h;
 }
 // 갭 카드
 const kdt=t=>new Date(t).toLocaleString('ko-KR',{month:'long',day:'numeric',hour:'numeric',minute:'2-digit'});
@@ -258,7 +292,7 @@ function renderGaps(){
   $('glist').querySelectorAll('.card').forEach(el=>el.onclick=()=>{const g=all[+el.dataset.i];setTab('chart');
     if(colW<20)colW=24;if(rowH<8)rowH=10;const v=view();endT=Math.min(v.rT,g.t+(v.x1*0.6)/colW*v.sm);if(cols.length&&endT>=cols[cols.length-1].t+v.sm)endT=null;centerP=g.mid;draw()});
 }
-function setTab(t){tab=t;setTimeout(summarize);document.querySelectorAll('#tabs button').forEach(z=>z.setAttribute('aria-pressed',z.dataset.t===t));$('gaps').style.display=t==='gaps'?'block':'none'}
+function setTab(t){tab=t;setTimeout(summarize);document.querySelectorAll('#tabs button').forEach(z=>z.setAttribute('aria-pressed',z.dataset.t===t));$('gaps').style.display=t==='gaps'?'block':'none';$('ai').style.display=t==='ai'?'block':'none'}
 document.querySelectorAll('#tabs button').forEach(bt=>bt.onclick=()=>setTab(bt.dataset.t));
 $('flowBtn').onclick=()=>{showFlow=!showFlow;$('flowBtn').setAttribute('aria-pressed',showFlow);summarize();draw()};
 $('fvg').onclick=()=>{showFvg=!showFvg;$('fvg').setAttribute('aria-pressed',showFvg);draw()};
