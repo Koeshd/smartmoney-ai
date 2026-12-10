@@ -26,6 +26,7 @@ TRADE_TOPIC = 'publicTrade.ETHUSDT'
 SPOT_KLINES = 'https://data-api.binance.vision/api/v3/klines?symbol=ETHUSDT&interval=1m&limit={n}'
 FP_BIN = 0.5         # footprint price row for the bar POC
 GAP_MIN_ATR = 0.3    # smallest gap kept, in ATR(14) of the displacement bar
+IMB_BAND = 0.005     # order-book imbalance counts resting size within +-0.5% of the mid price
 CANDLES = 'https://www.okx.com/api/v5/market/candles?instId=ETH-USDT-SWAP&bar=1m&limit={n}'
 NAMES = {'bybit': '바이비트 선물', 'okx': 'OKX 선물', 'spot': '바이낸스 현물'}
 
@@ -136,7 +137,12 @@ class Heatmap:
             return None
         mid = mids[0]
         c0 = int(round(mid / BIN))
-        col = dict(t=t, c0=c0, mid=mid, venues={k: bin_book(b, c0) for k, b in books.items() if b})
+        imb = {}
+        for k, b in books.items():
+            if b:
+                lo_p, hi_p = mid * (1 - IMB_BAND), mid * (1 + IMB_BAND)
+                imb[k] = (sum(q for p, q in b[0] if p >= lo_p), sum(q for p, q in b[1] if p <= hi_p))
+        col = dict(t=t, c0=c0, mid=mid, venues={k: bin_book(b, c0) for k, b in books.items() if b}, imb=imb)
         self.cols.append(col)
         return col
 
@@ -183,6 +189,25 @@ class Heatmap:
         if sd and sd[1] > 0:
             return (sd[1] + sd[0]) / 2, (sd[1] - sd[0]) / 2, None, 'spot'
         return None
+
+    def flow_bars(self, start):
+        """[minute, buy-sell, volume, source] per minute from start: 'b' Bybit trades (whole minute), 'p' Bybit
+        trades for the minute still forming, 's' Binance spot klines where no Bybit recording covers the minute."""
+        now = int(self.clock() * 1000)
+        cur = now // 60_000 * 60_000
+        keys = sorted(k for k in set(self.flow) | set(self.spot_delta) if start <= k <= cur)
+        live = bool(self.rec) and self.ws_at and self.clock() - self.ws_at < 15
+        out = []
+        for m in keys:
+            f = self.flow.get(m)
+            if f and self.recorded(m):
+                out.append([m, round(f[0] - f[1], 3), round(f[0] + f[1], 3), 'b'])
+            elif f and m == cur and live and self.rec[-1][0] <= m:
+                out.append([m, round(f[0] - f[1], 3), round(f[0] + f[1], 3), 'p'])
+            elif m in self.spot_delta:
+                d, v = self.spot_delta[m]
+                out.append([m, round(d, 3), round(v, 3), 's'])
+        return out
 
     def gaps(self, min_atr=GAP_MIN_ATR):
         """Fair-value gaps on confirmed 1-minute bars, newest first."""
@@ -268,7 +293,7 @@ class Heatmap:
         self.rec = [r for r in self.rec if r[1] >= cut]
 
     def _bucket(self, g, venues):
-        n = 2 * HALF + 1; c0 = g[-1]['c0']; B = [0.0] * n; A = [0.0] * n; cnt = 0; have = set()
+        n = 2 * HALF + 1; c0 = g[-1]['c0']; B = [0.0] * n; A = [0.0] * n; cnt = 0; have = set(); ibB = ibA = 0.0
         for c in g:
             used = False
             for v in venues:
@@ -277,10 +302,14 @@ class Heatmap:
                     continue
                 used = True; have.add(v)
                 _add_shifted(B, pair[0], c['c0'] - c0); _add_shifted(A, pair[1], c['c0'] - c0)
+                ib = c.get('imb', {}).get(v)
+                if ib:
+                    ibB += ib[0]; ibA += ib[1]
             cnt += used
         if not cnt:
             return None
-        return c0, [x / cnt for x in B], [x / cnt for x in A], sorted(have)
+        imb = round((ibB - ibA) / (ibB + ibA), 4) if ibB + ibA > 0 else None
+        return c0, [x / cnt for x in B], [x / cnt for x in A], sorted(have), imb
 
     def payload(self, minutes=60, venues=('bybit', 'okx', 'spot'), since=None, step=None):
         """Columns averaged per step-second bucket. `since` is a bucket start: buckets from it on are rebuilt."""
@@ -307,8 +336,8 @@ class Heatmap:
                 hit = (len(g), b)
                 if done:
                     self._cache[key] = hit
-            c0, B, A, have = hit[1]
-            out.append(dict(t=t, lo=c0 - HALF, q=encode(B, A), v=have))
+            c0, B, A, have, imb = hit[1]
+            out.append(dict(t=t, lo=c0 - HALF, q=encode(B, A), v=have, ib=imb))
             if since is None:
                 tot.extend(x + y for x, y in zip(B, A) if x + y > 0)
         if self.cols:
@@ -320,7 +349,7 @@ class Heatmap:
         cs = sorted(list(self.candles.items()))
         cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
         return dict(bin=BIN, rows=2 * HALF + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
-                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec)),
+                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec)),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 
     def apply_ws(self, msg):

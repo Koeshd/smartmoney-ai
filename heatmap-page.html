@@ -23,6 +23,8 @@ input[type=range]{width:80px}
 .stat b{font-weight:600}
 #wrap{position:relative;height:calc(100% - var(--th,110px))}
 canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#sum{position:absolute;left:6px;top:6px;background:#14161ce6;border:1px solid #2b2f3a;border-radius:9px;padding:5px 8px;font-size:11px;line-height:1.4;color:#b9bdc9;pointer-events:none;max-width:70%}
+#sum .v{font-size:13px;font-weight:700;color:var(--ink)}#sum .v.up{color:#5fe0b4}#sum .v.dn{color:#ff7a85}#sum small{color:#7d8291;font-size:11px}#sum .warn{color:#f5c451}
 #tip{position:absolute;pointer-events:none;background:#1b1e26f0;border:1px solid #3a3f4e;border-radius:6px;padding:4px 8px;font:12px ui-monospace,Menlo,monospace;display:none;white-space:nowrap}
 #gaps{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px 10px calc(env(safe-area-inset-bottom) + 16px);display:none;background:var(--bg)}
 .ghead{display:flex;justify-content:space-between;align-items:center;color:var(--sub);font-size:12px;letter-spacing:.04em;margin:2px 2px 10px}
@@ -49,6 +51,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <h1>ETH 호가 히트맵</h1>
   <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button></div>
   <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
+  <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>
   <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
   <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button></div>
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
@@ -58,7 +61,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label>
   <div class="stat" id="stat">자료 불러오는 중…</div>
 </div>
-<div id="wrap"><canvas id="cv"></canvas><div id="tip"></div>
+<div id="wrap"><canvas id="cv"></canvas><div id="sum" hidden></div><div id="tip"></div>
   <div id="gaps"><div class="ghead"><span>FVG 갭 — 체결 흐름 읽기</span><label><input type="checkbox" id="showBroken"> 깨진 갭도</label></div><div id="glist"></div></div>
 </div>
 <script>
@@ -66,7 +69,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d'), tip=$('tip');
 const MIN={10:60,30:180,60:360}, AX=66, BX=34;
 let step=60, venues=['bybit','okx','spot'], meta=null, cols=[], candles=new Map(), gamma=1, pal='mono';
-let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0, gaps=[], showFvg=true, tab='chart';
+let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0, gaps=[], showFvg=true, tab='chart', showFlow=true, bars=new Map();
 // 색표: 값이 클수록 밝음. 기본 = 남색→파랑→청록→초록→노랑(가장 큰 벽은 연노랑), 매수 = 청록→파랑, 매도 = 빨강→주황
 const KEYS={bid:[[0,[14,17,20]],[.25,[16,46,43]],[.5,[24,88,78]],[.75,[44,152,130]],[.92,[90,212,188]],[1,[86,176,255]]],
   ask:[[0,[18,13,14]],[.25,[58,20,20]],[.5,[108,28,27]],[.75,[172,40,35]],[.92,[224,72,46]],[1,[247,170,40]]],
@@ -87,10 +90,13 @@ async function load(full){
     const r=await fetch('api/heatmap?'+q,{cache:'no-store'});if(!r.ok)throw new Error(r.status);
     const d=await r.json();if(my!==seq)return;
     meta=d;gaps=d.gaps||[];renderGaps();
-    const add=d.cols.map(c=>({t:c.t,lo:c.lo,c:dec(c.q)}));
+    const add=d.cols.map(c=>({t:c.t,lo:c.lo,c:dec(c.q),ib:c.ib}));
+    if(since==null)bars=new Map();for(const r of d.bars||[])bars.set(r[0],r);
     if(since==null){cols=add;candles=new Map()}else{cols=cols.filter(c=>c.t<since).concat(add)}
     const cut=d.now-MIN[step]*60000;cols=cols.filter(c=>c.t>=cut);
     for(const k of d.candles)candles.set(k[0],k);for(const k of [...candles.keys()])if(k<cut-60000)candles.delete(k);
+    for(const k of [...bars.keys()])if(k<cut-60000)bars.delete(k);
+    summarize();
     const ok=v=>v.ok&&d.now-v.ok<60000;
     const span=cols.length?Math.round((cols[cols.length-1].t-cols[0].t)/60000):0;
     $('stat').innerHTML=Object.values(d.sources).map(v=>'<b style="color:'+(ok(v)?'#6fd6a8':'#ff8a96')+'">'+v.name+'</b> '+(ok(v)?'정상':(v.error||'대기'))).join(' · ')+' · 기록 '+span+'분 · 칸 숫자 = 걸린 잔량(ETH) · 서버가 다시 켜지면 처음부터 쌓여요';
@@ -99,11 +105,11 @@ async function load(full){
 }
 
 function view(){
-  const W=cv.clientWidth,H=cv.clientHeight,x1=W-AX,y1=H-BX,sm=step*1000,b=meta?meta.bin:.5;
+  const W=cv.clientWidth,H=cv.clientHeight,PH=showFlow?Math.round(Math.min(150,(H-BX)*.24)):0,x1=W-AX,y1=H-BX-PH,sm=step*1000,b=meta?meta.bin:.5;
   if(!colW)colW=Math.max(3,x1/60);
   const liveT=cols.length?cols[cols.length-1].t+sm:Date.now();
   const rT=endT??liveT, cP=centerP??(lastClose()??(cols.length?(cols[cols.length-1].lo+200)*b:0));
-  return {W,H,x1,y1,sm,b,rT,cP,x:t=>x1-(rT-t)/sm*colW,y:p=>y1/2-(p-cP)/b*rowH,tAt:X=>rT-(x1-X)/colW*sm,pAt:Y=>cP-(Y-y1/2)/rowH*b};
+  return {W,H,PH,x1,y1,sm,b,rT,cP,x:t=>x1-(rT-t)/sm*colW,y:p=>y1/2-(p-cP)/b*rowH,tAt:X=>rT-(x1-X)/colW*sm,pAt:Y=>cP-(Y-y1/2)/rowH*b};
 }
 function draw(){
   const dpr=Math.min(3,window.devicePixelRatio||1),W=cv.clientWidth,H=cv.clientHeight;
@@ -157,8 +163,21 @@ function draw(){
     if(big){ctx.fillStyle=up?'rgba(63,207,174,.22)':'rgba(229,72,77,.22)';ctx.fillRect(cx-bw/2,yt,bw,Math.max(1,yb-yt));ctx.strokeRect(cx-bw/2,yt,bw,Math.max(1,yb-yt))}
     else{ctx.fillStyle=col;ctx.fillRect(cx-bw/2,yt,bw,Math.max(1,yb-yt))}}
   ctx.restore();
+  // 아래 패널: 위 띠 = 호가 불균형(초록 매수 두꺼움 · 빨강 매도 두꺼움), 선 = 체결 CVD
+  if(v.PH){const p0=y1,p1=y1+v.PH,ST=9;ctx.fillStyle='#101115';ctx.fillRect(0,p0,x1,v.PH);ctx.fillStyle='#2a2d36';ctx.fillRect(0,p0,v.W,1);
+    for(const c of vis){if(c.ib==null)continue;const a=Math.min(1,Math.abs(c.ib)*2.2);ctx.fillStyle=c.ib>0?`rgba(63,207,174,${a})`:`rgba(229,72,77,${a})`;ctx.fillRect(x(c.t),p0+2,Math.max(1,colW),ST-2)}
+    const bs=[...bars.values()].filter(r=>x(r[0]+60000)>0&&x(r[0])<x1).sort((a,b)=>a[0]-b[0]);
+    if(bs.length){let cum=0;const pts=bs.map(r=>{cum+=r[1];return [x(r[0])+span/2,cum,r[3]]});
+      let lo=Math.min(0,...pts.map(q=>q[1])),hi=Math.max(0,...pts.map(q=>q[1]));if(hi-lo<1e-9){hi+=1;lo-=1}
+      const top=p0+ST+6,bot=p1-6,yy=val=>bot-(val-lo)/(hi-lo)*(bot-top);
+      ctx.strokeStyle='rgba(255,255,255,.12)';ctx.setLineDash([2,3]);ctx.beginPath();ctx.moveTo(0,yy(0));ctx.lineTo(x1,yy(0));ctx.stroke();ctx.setLineDash([]);
+      ctx.lineWidth=1.6;for(let i=1;i<pts.length;i++){const [xa,va]=pts[i-1],[xb,vb,src]=pts[i];ctx.strokeStyle=src==='s'?'rgba(150,156,175,.6)':'#7fc8ff';ctx.beginPath();ctx.moveTo(xa,yy(va));ctx.lineTo(xb,yy(vb));ctx.stroke()}
+      const lastv=pts[pts.length-1][1];ctx.font='11px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.textBaseline='top';
+      const lbl='체결 CVD '+fd(lastv)+' ETH'+(bs.some(r=>r[3]==='s')?' · 회색=바이낸스 현물':'');ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(2,p0+ST+1,ctx.measureText(lbl).width+8,15);ctx.fillStyle='#8f95a6';
+      ctx.fillText(lbl,6,p0+ST+3)}
+    else{ctx.font='11px sans-serif';ctx.textAlign='left';ctx.textBaseline='top';ctx.fillStyle='#8f95a6';ctx.fillText('체결 기록 모으는 중',6,p0+ST+3)}}
   // 오른쪽 가격축
-  ctx.fillStyle='#121317';ctx.fillRect(x1,0,AX,v.H);ctx.fillRect(0,y1,v.W,BX);
+  ctx.fillStyle='#121317';ctx.fillRect(x1,0,AX,v.H);ctx.fillRect(0,v.H-BX,v.W,BX);
   ctx.font='12px ui-monospace,Menlo,monospace';ctx.textAlign='right';ctx.textBaseline='middle';ctx.fillStyle='#868b98';
   const lc0=lastClose(),per=b/rowH,tick=[.5,1,2,2.5,5,10,20,25,50,100].find(s=>s/per>=36)||200;
   for(let p=Math.ceil(v.pAt(y1)/tick)*tick;p<=v.pAt(0);p+=tick){const yy=y(p);if(yy<8||yy>y1-6||(lc0!=null&&Math.abs(yy-y(lc0))<16))continue;ctx.fillText(p.toFixed(1),v.W-8,yy)}
@@ -168,8 +187,8 @@ function draw(){
   // 아래 시간축
   ctx.textAlign='center';ctx.fillStyle='#868b98';
   const mpp=sm/colW/60000,tt=[1,2,5,10,15,30,60,120].find(m=>m/mpp>=64)||240;
-  for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-(endT==null?62:30))continue;ctx.fillText(hm(t),xx,y1+BX/2)}
-  if(endT==null){ctx.textAlign='right';ctx.fillStyle='#dfe2ea';ctx.fillText('지금',x1-2,y1+BX/2)}
+  for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-(endT==null?62:30))continue;ctx.fillText(hm(t),xx,v.H-BX/2)}
+  if(endT==null){ctx.textAlign='right';ctx.fillStyle='#dfe2ea';ctx.fillText('지금',x1-2,v.H-BX/2)}
   draw.v=v;
 }
 
@@ -202,6 +221,20 @@ $('gam').oninput=e=>{gamma=+e.target.value;mkLut();draw()};
 $('zin').onclick=()=>{const v=draw.v;if(v)zoomAt(1.6,1.6,v.x1,v.y1/2)};
 $('zout').onclick=()=>{const v=draw.v;if(v)zoomAt(1/1.6,1/1.6,v.x1,v.y1/2)};
 $('live').onclick=()=>{endT=null;centerP=null;colW=0;rowH=5;tip.style.display='none';draw()};
+// 한 줄 요약: 최근 5분 체결 흐름 60% + 지금 호가 불균형 40% (판단 보조, 검증 전)
+function summarize(){
+  const box=$('sum');if(!showFlow||tab!=='chart'){box.hidden=true;return}
+  const done=[...bars.values()].filter(r=>r[3]!=='p').sort((a,b)=>a[0]-b[0]);
+  const last5=done.slice(-5),vol=last5.reduce((s,r)=>s+r[2],0),flow=vol?last5.reduce((s,r)=>s+r[1],0)/vol:null;
+  const ibs=cols.slice(-2).map(c=>c.ib).filter(x=>x!=null),book=ibs.length?ibs.reduce((s,x)=>s+x,0)/ibs.length:null;
+  if(flow==null&&book==null){box.hidden=true;return}
+  const sc=(flow??0)*.6+(book??0)*.4,cls=sc>.12?'up':sc<-.12?'dn':'',lab=sc>.12?'▲ 매수 우위':sc<-.12?'▼ 매도 우위':'■ 중립';
+  const ks=[...candles.values()].sort((a,b)=>a[0]-b[0]),k15=done.slice(-15);let warn='';
+  if(ks.length>16&&k15.length>=10){const dp=ks[ks.length-2][4]-ks[ks.length-17][4],dc=k15.reduce((s,r)=>s+r[1],0),v15=k15.reduce((s,r)=>s+r[2],0);
+    if(dp>0&&dc<-.05*v15)warn='가격↑ 체결↓ · 오르는 힘이 약해요';else if(dp<0&&dc>.05*v15)warn='가격↓ 체결↑ · 내리는 힘이 약해요'}
+  const pc=x=>x==null?'—':(x>0?'+':'')+Math.round(x*100)+'%';
+  box.innerHTML=`<small>판단 보조 · 검증 전</small><div class="v ${cls}">${lab}</div>체결 5분 ${pc(flow)} · 호가 ${pc(book)}${warn?`<div class="warn">${warn}</div>`:''}`;box.hidden=false;
+}
 // 갭 카드
 const kdt=t=>new Date(t).toLocaleString('ko-KR',{month:'long',day:'numeric',hour:'numeric',minute:'2-digit'});
 const fd=v=>{const a=Math.abs(v),s=v>0?'+':v<0?'−':'';return s+(a>=1000?(a/1000).toFixed(1)+'K':a>=100?a.toFixed(0):a.toFixed(1))};
@@ -225,8 +258,9 @@ function renderGaps(){
   $('glist').querySelectorAll('.card').forEach(el=>el.onclick=()=>{const g=all[+el.dataset.i];setTab('chart');
     if(colW<20)colW=24;if(rowH<8)rowH=10;const v=view();endT=Math.min(v.rT,g.t+(v.x1*0.6)/colW*v.sm);if(cols.length&&endT>=cols[cols.length-1].t+v.sm)endT=null;centerP=g.mid;draw()});
 }
-function setTab(t){tab=t;document.querySelectorAll('#tabs button').forEach(z=>z.setAttribute('aria-pressed',z.dataset.t===t));$('gaps').style.display=t==='gaps'?'block':'none'}
+function setTab(t){tab=t;setTimeout(summarize);document.querySelectorAll('#tabs button').forEach(z=>z.setAttribute('aria-pressed',z.dataset.t===t));$('gaps').style.display=t==='gaps'?'block':'none'}
 document.querySelectorAll('#tabs button').forEach(bt=>bt.onclick=()=>setTab(bt.dataset.t));
+$('flowBtn').onclick=()=>{showFlow=!showFlow;$('flowBtn').setAttribute('aria-pressed',showFlow);summarize();draw()};
 $('fvg').onclick=()=>{showFvg=!showFvg;$('fvg').setAttribute('aria-pressed',showFvg);draw()};
 $('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};

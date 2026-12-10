@@ -147,6 +147,33 @@ class GapTest(unittest.TestCase):
         self.assertFalse(h.recorded(tm + 60_000))   # no trade after that minute yet
 
 
+class FlowTest(unittest.TestCase):
+    def test_imbalance_column(self):
+        now = 1_800_000_000.0
+        h = bh.Heatmap(clock=lambda: now)
+        bids = [(1999.5, 30.0), (1990.0, 500.0)]          # 1990 is outside +-0.5% of 2000? no: 0.5% = 10 -> inside
+        asks = [(2000.5, 10.0), (2020.0, 999.0)]          # 2020 is outside the band
+        h.add_column(int(now * 1000), {'okx': (bids, asks)})
+        ib = h.payload(minutes=30, step=10)['cols'][-1]['ib']
+        self.assertAlmostEqual(ib, (530 - 10) / 540, places=3)
+
+    def test_flow_bar_sources(self):
+        now = 1_800_000_030_000
+        h = bh.Heatmap(clock=lambda: now / 1000)
+        m0 = now // 60_000 * 60_000 - 180_000
+        h.add_spot_klines([[m0, 0, 0, 0, 0, '10', 0, 0, 0, '7'], [m0 + 60_000, 0, 0, 0, 0, '10', 0, 0, 0, '2']])
+        msg = lambda ts, side, v: {'topic': bh.TRADE_TOPIC, 'data': [{'T': ts, 'S': side, 'v': str(v), 'p': '2000'}]}
+        h.apply_trades(msg(m0 + 59_000, 'Buy', 1), new_span=True)
+        h.apply_trades(msg(m0 + 61_000, 'Sell', 4))
+        h.apply_trades(msg(m0 + 125_000, 'Buy', 3))
+        h.apply_trades(msg(now - 1000, 'Buy', 2))
+        h.ws_at = now / 1000
+        bars = {b[0]: b for b in h.flow_bars(m0)}
+        self.assertEqual(bars[m0][3], 's'); self.assertAlmostEqual(bars[m0][1], 4.0)      # spot: 2*7-10
+        self.assertEqual(bars[m0 + 60_000][1:], [-4.0, 4.0, 'b'])                        # whole minute recorded
+        self.assertEqual(bars[now // 60_000 * 60_000][3], 'p')                           # forming minute
+
+
 class RouteTest(unittest.TestCase):
     def test_routes(self):
         import app as site
