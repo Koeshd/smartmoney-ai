@@ -300,20 +300,23 @@ class Alerts:
                     continue
                 result = results[str(tf)]
                 signal = result['signal'] if result and 'signal' in result else result
-                if signal:
-                    self._observe(e, tf, bar, signal, finished, alert_time, anchors[tf])
+                cloud = None
                 if result and 'trial' in result and result['trial']:
                     try:
-                        rf_cloud_eval.capture(e.db,tf,rows,result['trial'],finished)
+                        cloud = rf_cloud_eval.capture(e.db,tf,rows,result['trial'],finished)
                         self.cloud_error=''
                     except (ValueError,TypeError,KeyError,sqlite3.Error):
                         self.cloud_error='RF 구름 비교 기록 대기'
+                if signal:
+                    # 구름 필터: the leading cloud, confirmed on an earlier closed bar, points the same way.
+                    agree = bool(cloud and cloud['filter'] and cloud['s'] == bar['s'] and cloud['side'] == signal.get('side'))
+                    self._observe(e, tf, bar, signal, finished, alert_time, anchors[tf], cloud_filter=agree)
                 checked[tf] = stamp
         self.checked.update(checked)
         self.checked_after_ms.update({tf:finished-stamp-tf*MINUTE for tf,stamp in checked.items()})
         self.error = ''
 
-    def _observe(self, e, tf, bar, signal, at, alert_time, anchor=None):
+    def _observe(self, e, tf, bar, signal, at, alert_time, anchor=None, cloud_filter=False):
         stamp, side = bar['s'], signal['side']
         price, tp, sl, score = (signal[k] for k in ('entry','tp','sl','probability'))
         if (signal['s'] != stamp or side not in (1, -1) or price != bar['c']
@@ -332,7 +335,8 @@ class Alerts:
         if previous and int(previous[0]) >= stamp:
             return
         direction = '🟢 LONG (롱)' if side == 1 else '🔴 SHORT (숏)'
-        body = (f'{direction} · {self.symbol} · {tf}분\n'
+        special = ('⭐⭐⭐ 구름 필터 일치 ⭐⭐⭐\n☁️ 선행 구름도 같은 방향 · 특별 신호\n' if cloud_filter else '')
+        body = (f'{direction} · {self.symbol} · {tf}분\n{special}'
                 f'{alert_time(stamp,tf)} · 확정봉\n모델 점수 {score:.1%} · 기준 {anchor}\n\n'
                 f'📍 진입가 {price:,.2f}\n🎯 목표가 {tp:,.2f}\n🛑 손절가 {sl:,.2f}\n신호 ID {record["id"]}')
         if e.queue_research('rf', body):

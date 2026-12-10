@@ -29,6 +29,21 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
         observed=db.execute("SELECT count(*) FROM meta922 WHERE k LIKE 'ops_rf:%'").fetchone()[0]
         self.assertEqual(observed,3)
 
+    def test_cloud_filter_alert_is_marked(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE meta922(k TEXT PRIMARY KEY,v TEXT)')
+        e=SimpleNamespace(db=db,telegram=True,research_alerts={'rf':True},queue_research=Mock(return_value=1))
+        minute=rf_alerts.MINUTE
+        alert=rf_alerts.Alerts(0)
+        for stamp,agree in ((29*minute,True),(30*minute,False)):
+            alert._observe(e,1,dict(s=stamp,c=100),dict(s=stamp,side=-1,entry=100,tp=98,sl=102,probability=.7),
+                           stamp+minute+1000,lambda *_:'',cloud_filter=agree)
+        first,second=(call.args[1] for call in e.queue_research.call_args_list)
+        self.assertTrue(first.startswith('🔴 SHORT (숏) · BTCUSDT · 1분\n⭐⭐⭐ 구름 필터 일치 ⭐⭐⭐\n'))
+        self.assertNotIn('구름 필터',second)
+        self.assertIn('\n신호 ID ',first)
+
     async def test_direct_confirmation_skips_grace_but_recovery_does_not(self):
         close=200*rf_alerts.MINUTE
         stamp=close-rf_alerts.MINUTE

@@ -59,6 +59,7 @@ def capture(db,tf,rows,trial,at):
     record=observation(tf,trial,at,points[-1] if points else None)
     db.execute('INSERT OR IGNORE INTO meta922(k,v) VALUES(?,?)',
                (f'{KEY}{stamp:013d}:{tf}:{record["side"]}',json.dumps(record,separators=(',',':'))))
+    return record
 
 
 def _metrics(outcomes):
