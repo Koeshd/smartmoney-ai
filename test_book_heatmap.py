@@ -105,6 +105,48 @@ class WsTest(unittest.TestCase):
         self.assertIsNone(h.ws_book())
 
 
+class GapTest(unittest.TestCase):
+    def build(self, after):
+        now = 1_800_000_000_000
+        h = bh.Heatmap(clock=lambda: now / 1000)
+        t0 = now - 60_000 * (40 + len(after))
+        rows = [[2000, 2000.5, 1999.5, 2000, 10] for _ in range(30)]
+        rows += [[2000, 2000.4, 1999.5, 1999.8, 10],    # a: low 1999.5
+                 [1999.8, 1999.9, 1994.9, 1995, 40],     # displacement
+                 [1995, 1997, 1994, 1996, 12]]           # c: high 1997 -> bear gap 1997..1999.5
+        rows += after
+        data = [[str(t0 + i * 60_000), *map(str, r[:4]), '0', str(r[4])] for i, r in enumerate(rows)]
+        h.add_candles({'code': '0', 'data': data})
+        return h, t0 + 31 * 60_000
+
+    def test_bear_gap_fill_and_hold(self):
+        h, tm = self.build([[1996, 1998, 1995.5, 1997.5, 10], [1997.5, 1997.8, 1996, 1996.5, 10]] + [[1996.5, 1997, 1996, 1996.5, 10]] * 8)
+        h.add_spot_klines([[tm, '0', '0', '0', '0', '40', 0, 0, 0, '10']])   # taker buy 10 of 40 -> sell 30
+        g = [x for x in h.gaps() if x['t'] == tm][0]
+        self.assertEqual((g['kind'], g['lo'], g['hi']), ('bear', 1997.0, 1999.5))
+        self.assertAlmostEqual(g['fill'], 0.4)
+        self.assertEqual(g['status'], 'held')
+        self.assertAlmostEqual(g['net'], 0.5); self.assertAlmostEqual(g['delta'], -20); self.assertEqual(g['src'], 'spot')
+        self.assertIsNone(g['poc'])
+        self.assertTrue(0 <= g['score'] <= 100)
+
+    def test_broken(self):
+        h, tm = self.build([[1996, 2000, 1995.5, 1999.9, 10]] + [[1999.9, 2000, 1999.5, 1999.8, 10]] * 8)
+        g = [x for x in h.gaps() if x['t'] == tm][0]
+        self.assertEqual(g['status'], 'broken'); self.assertEqual(g['fill'], 1.0)
+
+    def test_bybit_footprint(self):
+        h, tm = self.build([[1996.5, 1997, 1996, 1996.5, 10]] * 10)
+        msg = lambda ts, side, v, p: {'topic': bh.TRADE_TOPIC, 'data': [{'T': ts, 'S': side, 'v': str(v), 'p': str(p)}]}
+        h.apply_trades(msg(tm - 1000, 'Buy', 1, 2000), new_span=True)
+        h.apply_trades(msg(tm + 5000, 'Sell', 30, 1996.4))
+        h.apply_trades(msg(tm + 9000, 'Buy', 5, 1998))
+        h.apply_trades(msg(tm + 61_000, 'Buy', 1, 1995))
+        g = [x for x in h.gaps() if x['t'] == tm][0]
+        self.assertEqual(g['src'], 'bybit'); self.assertAlmostEqual(g['delta'], -25); self.assertEqual(g['poc'], 1996.5)
+        self.assertFalse(h.recorded(tm + 60_000))   # no trade after that minute yet
+
+
 class RouteTest(unittest.TestCase):
     def test_routes(self):
         import app as site

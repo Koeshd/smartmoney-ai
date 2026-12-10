@@ -24,12 +24,31 @@ input[type=range]{width:80px}
 #wrap{position:relative;height:calc(100% - var(--th,110px))}
 canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 #tip{position:absolute;pointer-events:none;background:#1b1e26f0;border:1px solid #3a3f4e;border-radius:6px;padding:4px 8px;font:12px ui-monospace,Menlo,monospace;display:none;white-space:nowrap}
+#gaps{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px 10px calc(env(safe-area-inset-bottom) + 16px);display:none;background:var(--bg)}
+.ghead{display:flex;justify-content:space-between;align-items:center;color:var(--sub);font-size:12px;letter-spacing:.04em;margin:2px 2px 10px}
+.ghead label{display:flex;gap:6px;align-items:center;letter-spacing:0}
+.card{background:#15171c;border:1px solid var(--line);border-left:4px solid #e5484d;border-radius:10px;padding:12px 12px 10px;margin-bottom:10px;cursor:pointer}
+.card.bull{border-left-color:#3fcfae}
+.card .h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font:600 14px ui-monospace,Menlo,monospace}
+.card .sc{background:#3a3214;color:#f5d14a;border-radius:6px;padding:1px 7px;font-size:13px}
+.card .tm{margin-left:auto;color:var(--sub);font:12px ui-monospace,Menlo,monospace}
+.card p{margin:8px 0 0;font-size:14px;line-height:1.45;color:#c9ccd6}
+.card p b{color:var(--ink)}
+.card .dim{color:var(--sub)}
+.card .g{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 8px;margin-top:10px;font:12.5px ui-monospace,Menlo,monospace;color:var(--sub)}
+.card .g span b{color:var(--ink);font-weight:500}
+.badge{display:inline-block;margin-top:10px;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:600}
+.badge.held{background:#12372c;color:#5fe0b4}.badge.fresh{background:#232838;color:#a9b4d6}.badge.broken{background:#3a1a1d;color:#ff8a96}
+.pos{color:#5fe0b4}.neg{color:#ff7a85}
+.empty{color:var(--sub);padding:30px 6px;text-align:center}
 button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 </style>
 </head>
 <body>
 <div class="top" id="top">
   <h1>ETH 호가 히트맵</h1>
+  <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button></div>
+  <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
   <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
   <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button></div>
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
@@ -39,13 +58,15 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label>
   <div class="stat" id="stat">자료 불러오는 중…</div>
 </div>
-<div id="wrap"><canvas id="cv"></canvas><div id="tip"></div></div>
+<div id="wrap"><canvas id="cv"></canvas><div id="tip"></div>
+  <div id="gaps"><div class="ghead"><span>FVG 갭 — 체결 흐름 읽기</span><label><input type="checkbox" id="showBroken"> 깨진 갭도</label></div><div id="glist"></div></div>
+</div>
 <script>
 {
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d'), tip=$('tip');
 const MIN={10:60,30:180,60:360}, AX=66, BX=34;
 let step=60, venues=['bybit','okx','spot'], meta=null, cols=[], candles=new Map(), gamma=1, pal='mono';
-let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0;
+let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0, gaps=[], showFvg=true, tab='chart';
 // 색표: 값이 클수록 밝음. 기본 = 남색→파랑→청록→초록→노랑(가장 큰 벽은 연노랑), 매수 = 청록→파랑, 매도 = 빨강→주황
 const KEYS={bid:[[0,[14,17,20]],[.25,[16,46,43]],[.5,[24,88,78]],[.75,[44,152,130]],[.92,[90,212,188]],[1,[86,176,255]]],
   ask:[[0,[18,13,14]],[.25,[58,20,20]],[.5,[108,28,27]],[.75,[172,40,35]],[.92,[224,72,46]],[1,[247,170,40]]],
@@ -65,7 +86,7 @@ async function load(full){
   try{
     const r=await fetch('api/heatmap?'+q,{cache:'no-store'});if(!r.ok)throw new Error(r.status);
     const d=await r.json();if(my!==seq)return;
-    meta=d;
+    meta=d;gaps=d.gaps||[];renderGaps();
     const add=d.cols.map(c=>({t:c.t,lo:c.lo,c:dec(c.q)}));
     if(since==null){cols=add;candles=new Map()}else{cols=cols.filter(c=>c.t<since).concat(add)}
     const cut=d.now-MIN[step]*60000;cols=cols.filter(c=>c.t>=cut);
@@ -116,6 +137,14 @@ function draw(){
       ctx.font=Math.min(14,Math.floor(rowH*.62))+'px ui-monospace,Menlo,monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='rgba(235,238,245,.85)';
       for(const c of vis){const cx=x(c.t)+colW/2;if(cx<-colW||cx>x1+colW)continue;for(let r=rBot;r<=rTop;r++){const k=r-c.lo;const code=k>=0&&k<c.c.length?c.c[k]:0;if(!code)continue;const f=((code&32767)-lo)/(hi-lo);ctx.fillStyle=pal==='mono'&&f>.8?'rgba(10,12,20,.9)':'rgba(235,238,245,.85)';ctx.fillText(fq(qty(code)),cx,y(r*b))}}}
   }
+  // FVG 상자: 생긴 봉부터 깨진 봉(없으면 지금)까지, 가운데 점선 = 50%
+  if(showFvg)for(const g of gaps){if(g.status==='broken'&&!$('showBroken').checked)continue;
+    const xa=Math.max(-5,x(g.t)),xb=Math.min(x1,g.broken?x(g.broken+60000):x1);if(xb<0||xa>x1)continue;
+    const ya=y(g.hi),yb=y(g.lo);if(yb<0||ya>y1)continue;const bear=g.kind==='bear',faint=g.status==='broken';
+    ctx.fillStyle=bear?`rgba(229,72,77,${faint?.06:.16})`:`rgba(63,207,174,${faint?.06:.16})`;ctx.fillRect(xa,ya,xb-xa,yb-ya);
+    ctx.strokeStyle=bear?`rgba(255,110,120,${faint?.3:.8})`:`rgba(90,230,190,${faint?.3:.8})`;ctx.lineWidth=1;ctx.strokeRect(xa+.5,ya+.5,xb-xa-1,yb-ya-1);
+    ctx.setLineDash([4,3]);ctx.beginPath();ctx.moveTo(xa,y(g.mid));ctx.lineTo(xb,y(g.mid));ctx.stroke();ctx.setLineDash([]);
+    if(yb-ya>=11&&xb-xa>=34){ctx.font='10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.textBaseline='top';ctx.fillStyle=ctx.strokeStyle;ctx.fillText((bear?'매도 ':'매수 ')+g.score,Math.max(2,xa)+3,Math.max(2,ya+2))}}
   // 1분봉과 거래량
   const ks=[...candles.values()].filter(k=>x(k[0]+60000)>0&&x(k[0])<x1).sort((a,b)=>a[0]-b[0]);
   const span=60000/sm*colW,big=span>=22,bw=Math.max(1,span*(big?.62:.7));
@@ -173,6 +202,33 @@ $('gam').oninput=e=>{gamma=+e.target.value;mkLut();draw()};
 $('zin').onclick=()=>{const v=draw.v;if(v)zoomAt(1.6,1.6,v.x1,v.y1/2)};
 $('zout').onclick=()=>{const v=draw.v;if(v)zoomAt(1/1.6,1/1.6,v.x1,v.y1/2)};
 $('live').onclick=()=>{endT=null;centerP=null;colW=0;rowH=5;tip.style.display='none';draw()};
+// 갭 카드
+const kdt=t=>new Date(t).toLocaleString('ko-KR',{month:'long',day:'numeric',hour:'numeric',minute:'2-digit'});
+const fd=v=>{const a=Math.abs(v),s=v>0?'+':v<0?'−':'';return s+(a>=1000?(a/1000).toFixed(1)+'K':a>=100?a.toFixed(0):a.toFixed(1))};
+const sgn=v=>`<b class="${v>0?'pos':v<0?'neg':''}">${fd(v)}</b>`;
+const SNAME={held:'유지',fresh:'아직 안 닿음',broken:'깨짐'};
+function renderGaps(){
+  const all=gaps.filter(g=>g.status!=='broken'||$('showBroken').checked);
+  $('gn').textContent='('+gaps.filter(g=>g.status!=='broken').length+')';
+  if(!all.length){$('glist').innerHTML='<div class="empty">지금 보이는 FVG가 없어요. 1분봉이 쌓이면 생겨요.</div>';return}
+  $('glist').innerHTML=all.slice(0,40).map((g,i)=>{const bear=g.kind==='bear',who=bear?'매도세':'매수세',dir=bear?'아래로':'위로';
+    const sell=g.net==null?null:(bear?g.net>=0:g.net<0);const flow=g.net==null?'<span class="dim">체결 기록 없음</span>':`순${sell?'매도':'매수'} <b class="${g.net>=0?'pos':'neg'}">${Math.abs(Math.round(g.net*100))}%</b> (Δ ${fd(g.delta)})`;
+    const src=g.src==='spot'?' <span class="dim">· 바이낸스 현물 기준</span>':g.src==='bybit'?' <span class="dim">· 바이비트 체결</span>':'';
+    const fp=g.poc!=null?`체결 지도: 봉 POC <b>${g.poc.toFixed(1)}</b> (체결이 가장 많았던 가격).`:'체결 지도: 이 봉은 기록이 없어요 (서버가 체결을 모으기 전 봉).';
+    const rt=g.retest?(g.retest.delta==null?'재시험: 닿은 봉 Δ 기록 없음.':`재시험: 닿은 봉 Δ ${sgn(g.retest.delta)}.`):'재시험: 아직 다시 닿지 않았어요.';
+    return `<div class="card ${g.kind}" data-i="${i}"><div class="h">${bear?'매도':'매수'} FVG ${g.lo.toFixed(2)}–${g.hi.toFixed(2)} <span class="sc" title="몸통 30 + 거래량 20 + 체결 흐름 25 + 크기 15 + 덜 채워짐 10">${g.score}</span><span class="tm">${kdt(g.t)}</span></div>
+      <p>${who}가 가격을 ${dir} 밀어냄: 몸통 <b>${g.body_atr.toFixed(1)}× ATR</b>, 평균 거래량 <b>${g.vol_x!=null?g.vol_x.toFixed(1)+'×':'—'}</b>, ${flow}${src}.</p>
+      <p class="dim">${fp}</p><p class="dim">${rt}</p>
+      <div class="g"><span>크기 <b>${g.size_atr.toFixed(2)} ATR</b></span><span>채움 <b>${Math.round(g.fill*100)}%</b></span><span>50% <b>${g.mid.toFixed(2)}</b></span>
+      <span>거리 <b>${g.dist.toFixed(2)}</b></span><span>봉 POC <b>${g.poc!=null?g.poc.toFixed(1):'—'}</b></span><span></span></div>
+      <span class="badge ${g.status}">${SNAME[g.status]}</span></div>`}).join('');
+  $('glist').querySelectorAll('.card').forEach(el=>el.onclick=()=>{const g=all[+el.dataset.i];setTab('chart');
+    if(colW<20)colW=24;if(rowH<8)rowH=10;const v=view();endT=Math.min(v.rT,g.t+(v.x1*0.6)/colW*v.sm);if(cols.length&&endT>=cols[cols.length-1].t+v.sm)endT=null;centerP=g.mid;draw()});
+}
+function setTab(t){tab=t;document.querySelectorAll('#tabs button').forEach(z=>z.setAttribute('aria-pressed',z.dataset.t===t));$('gaps').style.display=t==='gaps'?'block':'none'}
+document.querySelectorAll('#tabs button').forEach(bt=>bt.onclick=()=>setTab(bt.dataset.t));
+$('fvg').onclick=()=>{showFvg=!showFvg;$('fvg').setAttribute('aria-pressed',showFvg);draw()};
+$('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};
 new ResizeObserver(fit).observe(document.body);
 load(true).then(fit);setInterval(()=>load(false),10000);

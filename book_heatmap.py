@@ -22,6 +22,10 @@ SOURCES = {
 }
 BYBIT_WS = 'wss://stream.bybit.com/v5/public/linear'
 BYBIT_TOPIC = 'orderbook.1000.ETHUSDT'
+TRADE_TOPIC = 'publicTrade.ETHUSDT'
+SPOT_KLINES = 'https://data-api.binance.vision/api/v3/klines?symbol=ETHUSDT&interval=1m&limit={n}'
+FP_BIN = 0.5         # footprint price row for the bar POC
+GAP_MIN_ATR = 0.3    # smallest gap kept, in ATR(14) of the displacement bar
 CANDLES = 'https://www.okx.com/api/v5/market/candles?instId=ETH-USDT-SWAP&bar=1m&limit={n}'
 NAMES = {'bybit': '바이비트 선물', 'okx': 'OKX 선물', 'spot': '바이낸스 현물'}
 
@@ -121,6 +125,9 @@ class Heatmap:
         self.started = int(clock() * 1000)
         self._cache = {}
         self.ws_bids = {}; self.ws_asks = {}; self.ws_at = 0.0
+        self.flow = {}       # minute ms -> [buy ETH, sell ETH, {footprint row: ETH}] from Bybit trades
+        self.rec = []        # [start ms, last ms] spans during which every Bybit trade was received
+        self.spot_delta = {} # minute ms -> (taker buy - taker sell, volume) in ETH from Binance spot klines
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -131,6 +138,117 @@ class Heatmap:
         col = dict(t=t, c0=c0, mid=mid, venues={k: bin_book(b, c0) for k, b in books.items() if b})
         self.cols.append(col)
         return col
+
+    def apply_trades(self, msg, new_span=False):
+        if not isinstance(msg, dict) or msg.get('topic') != TRADE_TOPIC:
+            return False
+        last = None
+        for t in msg.get('data') or ():
+            try:
+                ts, v, p, side = int(t['T']), float(t['v']), float(t['p']), t['S']
+            except (KeyError, TypeError, ValueError):
+                continue
+            m = ts // 60_000 * 60_000
+            f = self.flow.setdefault(m, [0.0, 0.0, {}])
+            f[0 if side == 'Buy' else 1] += v
+            row = int(round(p / FP_BIN)); f[2][row] = f[2].get(row, 0.0) + v
+            last = ts if last is None else max(last, ts)
+        if last is not None:
+            if new_span or not self.rec:
+                self.rec.append([last, last])
+            else:
+                self.rec[-1][1] = max(self.rec[-1][1], last)
+        return last is not None
+
+    def recorded(self, m):
+        """True when the whole minute starting at m lies inside one uninterrupted trade recording."""
+        return any(a <= m and b >= m + 60_000 for a, b in self.rec)
+
+    def add_spot_klines(self, payload):
+        for r in payload if isinstance(payload, list) else ():
+            try:
+                m, vol, tb = int(r[0]), float(r[5]), float(r[9])
+            except (TypeError, ValueError, IndexError):
+                continue
+            self.spot_delta[m] = (2 * tb - vol, vol)
+
+    def bar_flow(self, m):
+        """(buy, sell, poc, source) for the minute m, or None."""
+        f = self.flow.get(m)
+        if f and self.recorded(m) and f[0] + f[1] > 0:
+            poc = max(f[2].items(), key=lambda kv: kv[1])[0] * FP_BIN if f[2] else None
+            return f[0], f[1], poc, 'bybit'
+        sd = self.spot_delta.get(m)
+        if sd and sd[1] > 0:
+            return (sd[1] + sd[0]) / 2, (sd[1] - sd[0]) / 2, None, 'spot'
+        return None
+
+    def gaps(self, min_atr=GAP_MIN_ATR):
+        """Fair-value gaps on confirmed 1-minute bars, newest first."""
+        now = int(self.clock() * 1000)
+        ks = sorted(list(self.candles.items()))
+        if not ks:
+            return []
+        price = ks[-1][1][3]
+        done = [(t, k) for t, k in ks if t + 60_000 <= now]
+        n = len(done); out = []
+        if n < 20:
+            return out
+        tr = [done[0][1][1] - done[0][1][2]] + [
+            max(done[i][1][1] - done[i][1][2], abs(done[i][1][1] - done[i - 1][1][3]), abs(done[i][1][2] - done[i - 1][1][3]))
+            for i in range(1, n)]
+        atr = [None] * n
+        atr[13] = sum(tr[:14]) / 14
+        for i in range(14, n):
+            atr[i] = (atr[i - 1] * 13 + tr[i]) / 14
+        for i in range(16, n):
+            (ta, a), (tm, mb), (tc, cb) = done[i - 2], done[i - 1], done[i]
+            if cb[1] < a[2]:
+                kind, lo, hi = 'bear', cb[1], a[2]
+            elif cb[2] > a[1]:
+                kind, lo, hi = 'bull', a[1], cb[2]
+            else:
+                continue
+            A = atr[i - 1]
+            if not A or hi - lo < min_atr * A:
+                continue
+            size = hi - lo
+            vols = [done[j][1][4] for j in range(max(0, i - 21), i - 1)]
+            avgv = sum(vols) / len(vols) if vols else 0
+            fl = self.bar_flow(tm)
+            if fl:
+                buy, sell, poc, src = fl
+                tot = buy + sell
+                net = ((sell - buy) if kind == 'bear' else (buy - sell)) / tot if tot else 0.0
+                delta = buy - sell
+            else:
+                net = delta = poc = src = None
+            fill = 0.0; broken = None; retest = None; touched = False
+            for j in range(i + 1, n):
+                tj, (o, h, l, c, v) = done[j]
+                pen = (h - lo) / size if kind == 'bear' else (hi - l) / size
+                if pen > 0 and not touched:
+                    touched = True
+                    rf = self.bar_flow(tj)
+                    retest = dict(t=tj, delta=(rf[0] - rf[1]) if rf else None)
+                fill = max(fill, min(1.0, max(0.0, pen)))
+                if (kind == 'bear' and c > hi) or (kind == 'bull' and c < lo):
+                    broken = tj
+                    break
+            if broken is None and price is not None:   # forming bar counts for fill, not for breaks
+                pen = ((ks[-1][1][1] - lo) if kind == 'bear' else (hi - ks[-1][1][2])) / size
+                fill = max(fill, min(1.0, max(0.0, pen)))
+            dist = (lo - price if price < lo else price - hi if price > hi else 0.0)
+            body = abs(mb[3] - mb[0]) / A
+            volx = mb[4] / avgv if avgv else None
+            score = (30 * min(1, body / 2.5) + 20 * min(1, (volx or 0) / 2) + 25 * min(1, max(0, net or 0) / 0.6)
+                     + 15 * min(1, size / A / 1.5) + 10 * (1 - fill))
+            out.append(dict(kind=kind, t=tm, formed=tc + 60_000, lo=lo, hi=hi, mid=(lo + hi) / 2, size_atr=size / A,
+                            body_atr=body, vol_x=volx, net=net, delta=delta, src=src, poc=poc, fill=fill,
+                            status='broken' if broken else 'held' if touched else 'fresh', broken=broken,
+                            retest=retest, dist=abs(dist), score=round(score)))
+        out.reverse()
+        return out
 
     def add_candles(self, payload):
         try:
@@ -143,8 +261,10 @@ class Heatmap:
             except (TypeError, ValueError, IndexError):
                 continue
         cut = int(self.clock() * 1000) - KEEP * STEP_MS - 60_000
-        for ts in [k for k in self.candles if k < cut]:
-            del self.candles[ts]
+        for store in (self.candles, self.flow, self.spot_delta):
+            for ts in [k for k in store if k < cut]:
+                del store[ts]
+        self.rec = [r for r in self.rec if r[1] >= cut]
 
     def _bucket(self, g, venues):
         n = 2 * HALF + 1; c0 = g[-1]['c0']; B = [0.0] * n; A = [0.0] * n; cnt = 0; have = set()
@@ -199,7 +319,7 @@ class Heatmap:
         cs = sorted(list(self.candles.items()))
         cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
         return dict(bin=BIN, rows=2 * HALF + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
-                    cols=out, candles=[[k] + v for k, v in cs],
+                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 
     def apply_ws(self, msg):
@@ -237,12 +357,17 @@ class Heatmap:
         while True:
             try:
                 async with session.ws_connect(BYBIT_WS, heartbeat=20) as ws:
-                    await ws.send_json({'op': 'subscribe', 'args': [BYBIT_TOPIC]})
+                    await ws.send_json({'op': 'subscribe', 'args': [BYBIT_TOPIC, TRADE_TOPIC]})
+                    first = True
                     async for m in ws:
                         if m.type.name != 'TEXT':
                             break
                         try:
-                            self.apply_ws(m.json())
+                            msg = m.json()
+                            if self.apply_trades(msg, new_span=first):
+                                first = False
+                            else:
+                                self.apply_ws(msg)
                         except ValueError:
                             continue
             except asyncio.CancelledError:
@@ -289,6 +414,8 @@ class Heatmap:
             try:
                 async with session.get(CANDLES.format(n=300)) as r:
                     self.add_candles(await r.json(content_type=None))
+                async with session.get(SPOT_KLINES.format(n=400)) as r:
+                    self.add_spot_klines(await r.json(content_type=None))
             except Exception:
                 pass
             while True:
@@ -300,5 +427,8 @@ class Heatmap:
                 try:
                     async with session.get(CANDLES.format(n=3)) as r:
                         self.add_candles(await r.json(content_type=None))
+                    if t % 30_000 == 0:
+                        async with session.get(SPOT_KLINES.format(n=3)) as r:
+                            self.add_spot_klines(await r.json(content_type=None))
                 except Exception:
                     pass
