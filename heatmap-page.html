@@ -131,15 +131,15 @@ function draw(){
   // 오른쪽 가격축
   ctx.fillStyle='#121317';ctx.fillRect(x1,0,AX,v.H);ctx.fillRect(0,y1,v.W,BX);
   ctx.font='12px ui-monospace,Menlo,monospace';ctx.textAlign='right';ctx.textBaseline='middle';ctx.fillStyle='#868b98';
-  const per=b/rowH,tick=[.5,1,2,2.5,5,10,20,25,50,100].find(s=>s/per>=36)||200;
-  for(let p=Math.ceil(v.pAt(y1)/tick)*tick;p<=v.pAt(0);p+=tick){const yy=y(p);if(yy<8||yy>y1-6)continue;ctx.fillText(p.toFixed(1),v.W-8,yy)}
+  const lc0=lastClose(),per=b/rowH,tick=[.5,1,2,2.5,5,10,20,25,50,100].find(s=>s/per>=36)||200;
+  for(let p=Math.ceil(v.pAt(y1)/tick)*tick;p<=v.pAt(0);p+=tick){const yy=y(p);if(yy<8||yy>y1-6||(lc0!=null&&Math.abs(yy-y(lc0))<16))continue;ctx.fillText(p.toFixed(1),v.W-8,yy)}
   const lc=lastClose();
   if(lc!=null){const yy=y(lc);if(yy>0&&yy<y1){const last=ks[ks.length-1],upc=last?last[4]>=last[1]:true;ctx.strokeStyle='rgba(255,255,255,.35)';ctx.lineWidth=1;ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
     ctx.fillStyle=upc?'#1f8f75':'#c93a3f';ctx.beginPath();ctx.roundRect?ctx.roundRect(x1+2,yy-10,AX-4,20,10):ctx.rect(x1+2,yy-10,AX-4,20);ctx.fill();ctx.fillStyle='#fff';ctx.textAlign='center';ctx.fillText(lc.toFixed(2),x1+AX/2,yy)}}
   // 아래 시간축
   ctx.textAlign='center';ctx.fillStyle='#868b98';
   const mpp=sm/colW/60000,tt=[1,2,5,10,15,30,60,120].find(m=>m/mpp>=64)||240;
-  for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-30)continue;ctx.fillText(hm(t),xx,y1+BX/2)}
+  for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-(endT==null?62:30))continue;ctx.fillText(hm(t),xx,y1+BX/2)}
   if(endT==null){ctx.textAlign='right';ctx.fillStyle='#dfe2ea';ctx.fillText('지금',x1-2,y1+BX/2)}
   draw.v=v;
 }
