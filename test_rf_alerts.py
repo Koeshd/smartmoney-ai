@@ -43,6 +43,13 @@ class RandomForestAlertTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(first.startswith('🔴 SHORT (숏) · BTCUSDT · 1분\n⭐⭐⭐ 구름 필터 일치 ⭐⭐⭐\n'))
         self.assertNotIn('구름 필터',second)
         self.assertIn('\n신호 ID ',first)
+        shown=app.telegram_payload('fixture',app.RESEARCH_ALERT_PREFIX['rf']+first)['text']
+        self.assertTrue(shown.startswith('<b>⭐ 구름 필터 · 🔴 SHORT (숏) · BTCUSDT · 1분</b>\n⚡ 랜덤 포레스트 · 모의 연구\n\n☁️ 선행 구름도 같은 방향'))
+        self.assertNotIn('⭐⭐⭐',shown)
+        self.assertIn('손절가  <code>102.00</code>',shown)
+        plain=app.telegram_payload('fixture',app.RESEARCH_ALERT_PREFIX['rf']+second)['text']
+        self.assertTrue(plain.startswith('<b>🔴 SHORT (숏) · BTCUSDT · 1분</b>\n⚡ 랜덤 포레스트 · 모의 연구'))
+        self.assertIsNotNone(rf_alerts.ALERT_HEADING.fullmatch(first.splitlines()[0]))
 
     async def test_direct_confirmation_skips_grace_but_recovery_does_not(self):
         close=200*rf_alerts.MINUTE

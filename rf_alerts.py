@@ -30,6 +30,7 @@ MODEL_CONFIG = dict(anchor='RSI', anchorLen=14, trendLen=20, momLen=10, lookback
                     adxLen=14, adxThreshold=25)
 
 OBSERVATION_KEY = 'ops_rf:'
+CLOUD_MARK = '⭐⭐⭐ 구름 필터 일치 ⭐⭐⭐'   # second body line of an RF alert the leading cloud agrees with
 ALERT_HEADING = re.compile(r'(🟢 LONG \(롱\)|🔴 SHORT \(숏\)) · (?:BTC|ETH)USDT · ([135])분')
 
 
@@ -335,7 +336,7 @@ class Alerts:
         if previous and int(previous[0]) >= stamp:
             return
         direction = '🟢 LONG (롱)' if side == 1 else '🔴 SHORT (숏)'
-        special = ('⭐⭐⭐ 구름 필터 일치 ⭐⭐⭐\n☁️ 선행 구름도 같은 방향 · 특별 신호\n' if cloud_filter else '')
+        special = (f'{CLOUD_MARK}\n☁️ 선행 구름도 같은 방향 · 특별 신호\n' if cloud_filter else '')
         body = (f'{direction} · {self.symbol} · {tf}분\n{special}'
                 f'{alert_time(stamp,tf)} · 확정봉\n모델 점수 {score:.1%} · 기준 {anchor}\n\n'
                 f'📍 진입가 {price:,.2f}\n🎯 목표가 {tp:,.2f}\n🛑 손절가 {sl:,.2f}\n신호 ID {record["id"]}')

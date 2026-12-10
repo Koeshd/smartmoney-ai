@@ -6281,8 +6281,10 @@ def telegram_payload(chat,msg):
     rf_prefix=RESEARCH_ALERT_PREFIX['rf']
     rf_heading=source[0].removeprefix(rf_prefix)
     if source[0].startswith(rf_prefix) and rf_heading.startswith(('🟢 LONG (롱) · ','🔴 SHORT (숏) · ')):
-        lines.extend((f'<b>{html.escape(rf_heading)}</b>','⚡ 랜덤 포레스트 · 모의 연구',''))
-        source=source[1:]
+        # The stored first line stays as it is (other code parses it); the cloud-filter mark moves into the title.
+        cloud=len(source)>1 and source[1]==rf_alerts.CLOUD_MARK
+        lines.extend((f'<b>{"⭐ 구름 필터 · " if cloud else ""}{html.escape(rf_heading)}</b>','⚡ 랜덤 포레스트 · 모의 연구',''))
+        source=source[2 if cloud else 1:]
     matches=[_COPY_PRICE.fullmatch(line) for line in source]
     entry_labels=('지정가','기준가','진입가','체결가')
     entry=next((float(m['price'].replace(',','')) for m in matches
