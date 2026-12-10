@@ -174,6 +174,36 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(bars[now // 60_000 * 60_000][3], 'p')                           # forming minute
 
 
+class PersistTest(unittest.TestCase):
+    def test_save_load_roundtrip_and_window(self):
+        import tempfile, os
+        now = 1_800_000_000.0
+        h = bh.Heatmap(clock=lambda: now)
+        t0 = int(now * 1000)
+        h.add_column(t0 - 7 * 3600_000, {'okx': book()})      # older than six hours: dropped on load
+        h.add_column(t0 - 60_000, {'okx': book(), 'spot': book(2001)})
+        h.add_candles({'code': '0', 'data': [[str(t0 - 120_000), '1', '2', '0.5', '1.5', '0', '7']]})
+        h.apply_trades({'topic': bh.TRADE_TOPIC, 'data': [{'T': t0 - 90_000, 'S': 'Buy', 'v': '2', 'p': '2000'}]}, new_span=True)
+        h.add_spot_klines([[t0 - 180_000, 0, 0, 0, 0, '10', 0, 0, 0, '7']])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'hm', 'state.pkl.gz')
+            self.assertTrue(h.save(path))
+            g = bh.Heatmap(clock=lambda: now)
+            self.assertEqual(g.load(path), 1)
+            self.assertEqual(g.payload(minutes=30, step=10)['cols'], h.payload(minutes=30, step=10)['cols'])
+            self.assertEqual(g.candles, h.candles); self.assertEqual(g.flow, h.flow)
+            self.assertEqual(g.spot_delta, h.spot_delta); self.assertEqual(g.rec, h.rec)
+            self.assertEqual(bh.Heatmap().load(os.path.join(d, 'missing.gz')), 0)
+
+    def test_refuses_objects(self):
+        import gzip, pickle, tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'bad.gz')
+            with open(path, 'wb') as fh:
+                fh.write(gzip.compress(pickle.dumps({'v': 1, 'cols': [os.getcwd]})))
+            self.assertEqual(bh.Heatmap().load(path), 0)
+
+
 class RouteTest(unittest.TestCase):
     def test_routes(self):
         import app as site

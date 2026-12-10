@@ -8773,12 +8773,20 @@ def add_heatmap(app,run=True,heat=None):
         body=await asyncio.to_thread(heat.payload,minutes,venues,int(since) if since is not None else None,step)
         resp=web.json_response(body,headers={'Cache-Control':'no-store'});resp.enable_compression()
         return resp
+    snap=str(Path(os.getenv('DATA_DIR','/data'))/'heatmap'/'heatmap-state.pkl.gz')
     async def heat_life(app):
-        task=None
-        if run:task=asyncio.create_task(heat.loop(lambda:ClientSession(timeout=ClientTimeout(total=6))))
+        tasks=[]
+        if run:
+            # Separate file on the data volume; the trading databases are not touched.
+            heat.restored=await asyncio.to_thread(heat.load,snap)
+            tasks=[asyncio.create_task(heat.loop(lambda:ClientSession(timeout=ClientTimeout(total=6)))),
+                   asyncio.create_task(heat.saver(snap))]
         yield
-        if task:
-            task.cancel();await asyncio.gather(task,return_exceptions=True)
+        for task in tasks:task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+        if run:
+            try:await asyncio.to_thread(heat.save,snap)
+            except OSError:pass
     app.router.add_get('/heatmap',page)
     app.router.add_get('/api/heatmap',api)
     app.cleanup_ctx.append(heat_life)

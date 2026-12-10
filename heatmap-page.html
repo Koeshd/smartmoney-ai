@@ -99,7 +99,7 @@ async function load(full){
     summarize();
     const ok=v=>v.ok&&d.now-v.ok<60000;
     const span=cols.length?Math.round((cols[cols.length-1].t-cols[0].t)/60000):0;
-    $('stat').innerHTML=Object.values(d.sources).map(v=>'<b style="color:'+(ok(v)?'#6fd6a8':'#ff8a96')+'">'+v.name+'</b> '+(ok(v)?'정상':(v.error||'대기'))).join(' · ')+' · 기록 '+span+'분 · 칸 숫자 = 걸린 잔량(ETH) · 서버가 다시 켜지면 처음부터 쌓여요';
+    $('stat').innerHTML=Object.values(d.sources).map(v=>'<b style="color:'+(ok(v)?'#6fd6a8':'#ff8a96')+'">'+v.name+'</b> '+(ok(v)?'정상':(v.error||'대기'))).join(' · ')+' · 기록 '+span+'분 · 칸 숫자 = 걸린 잔량(ETH) · 배포·재시작해도 최근 6시간 유지';
     draw();
   }catch(e){if(my===seq)$('stat').textContent='자료를 못 받았어요 · 10초 뒤 다시 시도'}finally{if(my===seq)busy=false}
 }

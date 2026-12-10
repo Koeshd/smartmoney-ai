@@ -5,7 +5,7 @@ market-data mirror) every ten seconds, bins resting liquidity in USD by price an
 the columns in memory only. Nothing is written to the database, so history restarts
 with the process.
 """
-import asyncio, base64, math, sys, time
+import asyncio, base64, gzip, io, math, os, pickle, shutil, sys, time
 from array import array
 from collections import deque
 
@@ -116,6 +116,17 @@ def _add_shifted(acc, arr, shift):
         acc[:n + shift] = [x + y for x, y in zip(acc[:n + shift], arr[-shift:])]
 
 
+SNAP_VERSION = 1
+SAVE_EVERY = 300     # seconds between snapshots on disk (one more is written at shutdown)
+MIN_FREE = 200 * 1024 * 1024
+
+
+class _PlainUnpickler(pickle.Unpickler):
+    """Snapshots hold only dicts, lists, tuples, bytes, numbers and strings: refuse any class or function."""
+    def find_class(self, module, name):
+        raise pickle.UnpicklingError(f'{module}.{name} is not allowed in a heatmap snapshot')
+
+
 class Heatmap:
     def __init__(self, clock=time.time):
         self.clock = clock
@@ -130,6 +141,8 @@ class Heatmap:
         self.rec = []        # [start ms, last ms] spans during which every Bybit trade was received
         self.spot_delta = {} # minute ms -> (taker buy - taker sell, volume) in ETH from Binance spot klines
         self.spot_error = None
+        self.save_error = None
+        self.restored = 0
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -145,6 +158,83 @@ class Heatmap:
         col = dict(t=t, c0=c0, mid=mid, venues={k: bin_book(b, c0) for k, b in books.items() if b}, imb=imb)
         self.cols.append(col)
         return col
+
+    def snapshot(self):
+        """Everything needed to resume after a restart, as plain built-in types."""
+        return dict(
+            v=SNAP_VERSION, saved=int(self.clock() * 1000), started=self.started,
+            cols=[dict(t=c['t'], c0=c['c0'], mid=c['mid'], imb=dict(c.get('imb', {})),
+                       venues={k: (b.tobytes(), a.tobytes()) for k, (b, a) in c['venues'].items()})
+                  for c in list(self.cols)],
+            candles=dict(self.candles), spot=dict(self.spot_delta), rec=[list(r) for r in self.rec],
+            flow={m: [f[0], f[1], dict(f[2])] for m, f in list(self.flow.items())})
+
+    def restore(self, snap):
+        """Load a snapshot, keeping only what is still inside the six-hour window. Returns the columns restored."""
+        if not isinstance(snap, dict) or snap.get('v') != SNAP_VERSION:
+            return 0
+        cut = int(self.clock() * 1000) - KEEP * STEP_MS - 60_000
+        n = 2 * HALF + 1
+        cols = []
+        for c in snap.get('cols', ()):
+            if c['t'] < cut:
+                continue
+            venues = {}
+            for k, (b, a) in c['venues'].items():
+                if k in SOURCES and len(b) == len(a) == 4 * n:
+                    bb, aa = array('f'), array('f'); bb.frombytes(b); aa.frombytes(a)
+                    venues[k] = (bb, aa)
+            if venues:
+                cols.append(dict(t=int(c['t']), c0=int(c['c0']), mid=float(c['mid']), venues=venues,
+                                 imb={k: tuple(v) for k, v in c.get('imb', {}).items() if k in SOURCES}))
+        cols.sort(key=lambda c: c['t'])
+        have = {c['t'] for c in self.cols}
+        merged = sorted([c for c in cols if c['t'] not in have] + list(self.cols), key=lambda c: c['t'])
+        self.cols = deque(merged[-KEEP:], maxlen=KEEP)
+        for ts, k in snap.get('candles', {}).items():
+            if ts >= cut and ts not in self.candles:
+                self.candles[int(ts)] = [float(x) for x in k]
+        for ts, d in snap.get('spot', {}).items():
+            if ts >= cut and ts not in self.spot_delta:
+                self.spot_delta[int(ts)] = (float(d[0]), float(d[1]))
+        for ts, f in snap.get('flow', {}).items():
+            if ts >= cut and ts not in self.flow:
+                self.flow[int(ts)] = [float(f[0]), float(f[1]), {int(r): float(q) for r, q in f[2].items()}]
+        self.rec = sorted([list(map(int, r)) for r in snap.get('rec', ()) if r[1] >= cut] + self.rec)
+        self._cache.clear()
+        return len(cols)
+
+    def save(self, path):
+        """Write a gzip snapshot atomically. Skipped when the disk is nearly full."""
+        folder = os.path.dirname(path)
+        os.makedirs(folder, exist_ok=True)
+        if shutil.disk_usage(folder).free < MIN_FREE:
+            return False
+        data = gzip.compress(pickle.dumps(self.snapshot(), protocol=pickle.HIGHEST_PROTOCOL), compresslevel=1)
+        tmp = path + '.tmp'
+        with open(tmp, 'wb') as fh:
+            fh.write(data); fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        return True
+
+    def load(self, path):
+        try:
+            with open(path, 'rb') as fh:
+                raw = gzip.decompress(fh.read())
+            return self.restore(_PlainUnpickler(io.BytesIO(raw)).load())
+        except FileNotFoundError:
+            return 0
+        except (OSError, EOFError, ValueError, KeyError, TypeError, IndexError, pickle.UnpicklingError):
+            return 0
+
+    async def saver(self, path):
+        while True:
+            await asyncio.sleep(SAVE_EVERY)
+            try:
+                await asyncio.to_thread(self.save, path)
+                self.save_error = None
+            except OSError as ex:
+                self.save_error = type(ex).__name__
 
     def apply_trades(self, msg, new_span=False):
         if not isinstance(msg, dict) or msg.get('topic') != TRADE_TOPIC:
@@ -349,7 +439,7 @@ class Heatmap:
         cs = sorted(list(self.candles.items()))
         cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
         return dict(bin=BIN, rows=2 * HALF + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
-                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec)),
+                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, save_error=self.save_error),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 
     def apply_ws(self, msg):
