@@ -869,17 +869,17 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.telegram = True
         headers = {'Authorization': 'Basic ' + base64.b64encode(b'admin:test-secret').decode()}
         settings = '/api/research-alerts'
-        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False, 'rf': True, 'harmonic': False, 'heat_ai': False, 'turn': False}
+        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False, 'rf': False, 'harmonic': False, 'heat_ai': False, 'turn': False}
         async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
             state = await client.get('/api/state?tf=3')
             state = await state.json()
             self.assertEqual(state['research_alerts'], defaults)
-            self.assertEqual(state['rf_alert_status']['frames'], [1,3,5])
+            self.assertNotIn('rf_alert_status', state)
+            self.assertIsNone(state['rf_plus'])
             denied = await client.post(settings, json={'xgb': True})
             self.assertEqual(denied.status, 401)
             for body in ({}, [], {'unknown': True}, {'multi': 1}, {'reversal': True, 'multi': 'off'}, {'xgb': 1},
-                         {'rf_frames': [2]}, {'rf_frames': [True]}, {'rf_frames': [1,1]}, {'rf_frames': '1'},
-                         {'rf_auto_anchor': 'on'}):
+                         {'rf_frames': [1,5]}, {'rf_auto_anchor': True}, {'rf': True}):
                 with self.subTest(body=body):
                     invalid = await client.post(settings, headers=headers, json=body)
                     self.assertEqual(invalid.status, 400)
@@ -902,30 +902,14 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('다중 후보', app.pending_telegram(e, app.now())['msg'])
             again = await client.post(settings, headers=headers, json={
                 'reversal': True, 'xgb': True, 'confluence': True, 'external': True, 'harmonic': True, 'heat_ai': True, 'turn': True})
-            self.assertEqual(await again.json(), dict.fromkeys(defaults, True))
+            self.assertEqual(await again.json(), dict(dict.fromkeys(defaults, True), rf=False))
             self.assertEqual([r[0] for r in e.db.execute('SELECT status FROM outbox ORDER BY id')],
                              ['expired', 'pending', 'expired'])
-            for tf in (1,3,5):
-                e.queue_research('rf',f'🟢 LONG (롱) · BTCUSDT · {tf}분\n확정봉')
-            scoped = await client.post(settings, headers=headers, json={'rf_frames': [5,1]})
-            self.assertEqual(await scoped.json(), dict(dict.fromkeys(defaults,True),rf_frames=[1,5]))
-            state = await client.get('/api/state?tf=3')
-            self.assertEqual((await state.json())['rf_alert_status']['frames'],[1,5])
-            self.assertEqual([r[0] for r in e.db.execute("SELECT status FROM outbox WHERE msg LIKE ? ORDER BY id",
-                             (app.RESEARCH_ALERT_PREFIX['rf']+'%',))],['pending','expired','pending'])
-            e.queue_research('rf', '랜덤 포레스트 후보')
-            disabled_rf = await client.post(settings, headers=headers, json={'rf': False})
-            self.assertFalse((await disabled_rf.json())['rf'])
-            self.assertEqual(e.db.execute('SELECT status FROM outbox ORDER BY id DESC LIMIT 1').fetchone()[0], 'expired')
-            auto = await client.post(settings, headers=headers, json={'rf_auto_anchor': True})
-            self.assertEqual(auto.status,200)
-            self.assertTrue((await auto.json())['rf_auto_anchor'])
+            self.assertEqual(e.queue_research('rf', 'RF 후보'), 0)
 
         reopened = app.Engine(self.db_path)
         try:
             self.assertEqual(reopened.research_alerts, dict(dict.fromkeys(defaults, True), rf=False))
-            self.assertEqual(reopened.rf_alerts.notify_frames,(1,5))
-            self.assertTrue(reopened.rf_alerts.auto_anchor)
         finally:
             for db in (reopened.terminal20.reversal_db, reopened.auto40.db, reopened.bonus_trial.db,reopened.toobit_paper.db,reopened.bybit_score.db,reopened.bybit_live.db,
                        reopened.macro131.db, reopened.db):
@@ -1000,6 +984,53 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         buttons = payload['reply_markup']['inline_keyboard'][0]
         self.assertEqual([(b['text'], b['copy_text']['text']) for b in buttons],
                          [('지정가 복사', '49999.50'), ('목표가 복사', '50200.00'), ('손절가 복사', '49900.25')])
+
+    def test_telegram_long_shows_signed_roe_and_leverage_note(self):
+        message = (app.RESEARCH_ALERT_PREFIX['xgb'] + '🟢 LONG (롱) · BTCUSDT · 3분\n'
+                   '📍 진입가 100.00\n🎯 목표가 104.00\n🛑 손절가 96.00')
+        payload = app.telegram_payload('fixture', message)
+        self.assertEqual(payload['parse_mode'], 'HTML')
+        self.assertIn('목표가  <code>104.00</code> · +200.00%', payload['text'])
+        self.assertIn('손절가  <code>96.00</code> · -200.00%', payload['text'])
+        self.assertIn('50배 예상 ROE · 수수료·펀딩 제외', payload['text'])
+        self.assertEqual([b['copy_text']['text'] for b in payload['reply_markup']['inline_keyboard'][0]],
+                         ['100.00', '104.00', '96.00'])
+
+    def test_telegram_short_shows_signed_roe_on_each_target(self):
+        message = (app.RESEARCH_ALERT_PREFIX['xgb'] + '▼ 고점 반전(숏)\n📍 진입가 2,000.00\n'
+                   '🛑 손절가 2,010.00\n1차 목표가 1,990.00\n2차 목표가 1,980.00\n'
+                   '3차 목표\n🎯 목표가 1,970.00')
+        payload = app.telegram_payload('fixture', message)
+        for line in ('손절가  <code>2010.00</code> · -25.00%', '1차 목표가 1,990.00 · +25.00%',
+                     '2차 목표가 1,980.00 · +50.00%', '목표가  <code>1970.00</code> · +75.00%'):
+            self.assertIn(line, payload['text'])
+        self.assertEqual([b['copy_text']['text'] for b in payload['reply_markup']['inline_keyboard'][0]],
+                         ['2000.00', '1970.00', '2010.00'])
+
+    def test_telegram_rf_plus_title_keeps_copy_buttons_and_roe(self):
+        self.assertEqual(app.RESEARCH_ALERT_PREFIX['rf'], 'RF 강화 | 신호 | ')
+        tail = ['12/10 09:31 KST · 확정봉', '모델 점수 +0.412 · 기준 0.300', '', '📍 진입가 2,000.00',
+                '🎯 목표가 2,040.00', '🛑 손절가 1,960.00', '최대 40분 보유', '신호 ID rfp-1']
+        head = app.RESEARCH_ALERT_PREFIX['rf'] + '🟢 LONG (롱) · ETHUSDT · 1분'
+        plain = app.telegram_payload('fixture', '\n'.join([head, *tail]))
+        self.assertEqual(plain['text'].split('\n')[:3],
+                         ['<b>🟢 LONG (롱) · ETHUSDT · 1분</b>', '⚡ RF 강화', '12/10 09:31 KST · 확정봉'])
+        cloud = app.telegram_payload('fixture', '\n'.join(
+            [head, app.rf_plus.CLOUD_MARK, '☁️ 선행 구름도 같은 방향 · 특별 신호', *tail]))
+        self.assertEqual(cloud['text'].split('\n')[:3],
+                         ['<b>⭐ 구름 필터 · 🟢 LONG (롱) · ETHUSDT · 1분</b>', '⚡ RF 강화', '☁️ 선행 구름도 같은 방향 · 특별 신호'])
+        self.assertNotIn(app.rf_plus.CLOUD_MARK, cloud['text'])
+        for payload in (plain, cloud):
+            self.assertEqual(payload['parse_mode'], 'HTML')
+            self.assertIn('진입가  <code>2000.00</code>', payload['text'])
+            self.assertIn('목표가  <code>2040.00</code> · +100.00%', payload['text'])
+            self.assertIn('손절가  <code>1960.00</code> · -100.00%', payload['text'])
+            self.assertEqual([(b['text'], b['copy_text']['text']) for b in payload['reply_markup']['inline_keyboard'][0]],
+                             [('진입가 복사', '2000.00'), ('목표가 복사', '2040.00'), ('손절가 복사', '1960.00')])
+        short = app.telegram_payload('fixture', app.RESEARCH_ALERT_PREFIX['rf'] + '🔴 SHORT (숏) · ETHUSDT · 1분\n'
+                                     '📍 진입가 2,000.00\n🎯 목표가 1,960.00\n🛑 손절가 2,040.00')
+        self.assertTrue(short['text'].startswith('<b>🔴 SHORT (숏) · ETHUSDT · 1분</b>\n⚡ RF 강화\n'))
+        self.assertIn('목표가  <code>1960.00</code> · +100.00%', short['text'])
 
     async def test_home_exposes_final_direction_and_waits_with_no_ready_model(self):
         async with TestClient(TestServer(app.make_app(self.engine, run=False))) as client:
@@ -1433,3 +1464,94 @@ class AccuracyComparisonTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FakeRfPlusLive:
+    def __init__(self, since, symbol):
+        self.since, self.symbol, self.wake = since, symbol, asyncio.Event()
+        self.error, self.checked, self.checked_after_ms = '', None, None
+
+    async def loop(self, e, clock, alert_time):
+        await asyncio.Event().wait()
+
+    def status(self):
+        return dict(ready=False, checked=None, checked_after_ms=None, error='', bars=0, trained_through='', reason='데이터 준비 중')
+
+    def chart(self, db, first, end):
+        return [dict(s=first, side=1, entry=2000.0, tp=2040.0, sl=1960.0, agree=True, status='open', exit_s=None, pnl=None)]
+
+
+class RfPlusWiringTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        folder = Path(self.directory.name)
+        eth_folder = folder / 'markets' / app.ETH_SYMBOL
+        eth_folder.mkdir(parents=True)
+        self.eth_path = eth_folder / 'smc900.sqlite3'
+        patcher = patch.object(app.rf_plus, 'Live', FakeRfPlusLive, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.btc = app.Engine(folder / 'smc900.sqlite3')
+        self.eth = app.Engine(self.eth_path, symbol=app.ETH_SYMBOL)
+
+    def test_only_the_eth_engine_runs_the_model_and_defaults_its_alert_on(self):
+        self.assertIsNone(self.btc.rf_plus)
+        self.assertFalse(self.btc.research_alerts['rf'])
+        self.assertEqual(self.eth.rf_plus.symbol, app.ETH_SYMBOL)
+        self.assertTrue(self.eth.research_alerts['rf'])
+        self.eth.db.execute("INSERT OR REPLACE INTO meta922 VALUES('research_alert_rf','0')")
+        self.eth.db.commit()
+        self.assertFalse(app.Engine(self.eth_path, symbol=app.ETH_SYMBOL).research_alerts['rf'])
+        self.btc.db.execute("INSERT OR REPLACE INTO meta922 VALUES('research_alert_rf','1')")
+        self.btc.db.commit()
+        self.assertFalse(app.Engine(Path(self.directory.name) / 'smc900.sqlite3').research_alerts['rf'])
+
+    def test_confirmed_websocket_minute_wakes_the_model(self):
+        stamp = app.bucket(app.now(), 1) - 120000
+        self.eth.price922(3, app.bucket(stamp, 3) - 180000, (1800, 1810, 1795, 1805, 30), 'ws_price')
+        self.assertFalse(self.eth.rf_plus.wake.is_set())
+        self.eth.price922(1, stamp, (1800, 1810, 1795, 1805, 30), 'rest')
+        self.assertFalse(self.eth.rf_plus.wake.is_set())
+        self.eth.price922(1, stamp + 60000, (1800, 1810, 1795, 1805, 30), 'ws_price')
+        self.assertTrue(self.eth.rf_plus.wake.is_set())
+        self.btc.price922(1, stamp, (44000, 44100, 43900, 44050, 12), 'ws_price')
+
+    async def test_payloads_page_and_alert_toggle_are_eth_only(self):
+        report = dict(fee=0.064, exits=[3, 3, 40], past=None, periods={})
+        admin = {'Authorization': 'Basic ' + base64.b64encode(b'admin:pw').decode()}
+        self.eth.telegram = True
+        with patch.object(app.rf_plus, 'report', return_value=report, create=True) as reporter:
+            async with TestClient(TestServer(app.make_app(self.btc, 'pw', False, eth=self.eth))) as client:
+                btc_state = await (await client.get('/api/state?tf=1')).json()
+                self.assertIsNone(btc_state['rf_plus'])
+                eth_state = await (await client.get('/eth/api/state?tf=1')).json()
+                self.assertEqual(eth_state['rf_plus']['status'], self.eth.rf_plus.status())
+                self.assertEqual([(m['side'], m['agree']) for m in eth_state['rf_plus']['signals']], [(1, True)])
+                other = await (await client.get('/eth/api/state?tf=3')).json()
+                self.assertEqual(other['rf_plus']['signals'], [])
+                self.assertIsNone((await (await client.get('/api/operations')).json()).get('rf_plus'))
+                reporter.assert_not_called()
+                self.assertEqual((await (await client.get('/eth/api/operations')).json())['rf_plus'], report)
+                self.assertIs(reporter.call_args.args[0], self.eth.db)
+
+                btc_page = await (await client.get('/')).text()
+                eth_page = await (await client.get('/eth/')).text()
+                for page in (btc_page, eth_page):
+                    self.assertNotIn('__RF_PLUS_PANEL__', page)
+                    self.assertIn('data-eth-only><span>RF 강화 (ETH 1분)</span><input id="researchAlertRf"', page)
+                self.assertNotIn('rfPlusPanel', btc_page)
+                self.assertIn('<h2>RF 강화 · 통계 (ETH 1분)</h2>', eth_page)
+                for text in ('id="rfPlusPeriod"', '24시간', '7일', 'id="rfPlusSide"', '신호 수집 중'):
+                    self.assertIn(text, eth_page)
+
+                self.assertEqual((await client.post('/api/research-alerts', headers=admin, json={'rf': True})).status, 400)
+                off = await client.post('/eth/api/research-alerts', headers=admin, json={'rf': False})
+                self.assertFalse((await off.json())['rf'])
+                self.assertEqual(self.eth.queue_research('rf', '꺼짐'), 0)
+                on = await client.post('/eth/api/research-alerts', headers=admin, json={'rf': True})
+                self.assertTrue((await on.json())['rf'])
+                self.assertEqual(self.eth.queue_research('rf', '🟢 LONG (롱) · ETHUSDT · 1분'), 1)
+                queued = app.pending_telegram(self.eth, app.now())['msg']
+                self.assertEqual(queued, 'RF 강화 | 신호 | 🟢 LONG (롱) · ETHUSDT · 1분')
+                self.assertEqual(self.eth.db.execute("SELECT v FROM meta922 WHERE k='research_alert_rf'").fetchone()[0], '1')

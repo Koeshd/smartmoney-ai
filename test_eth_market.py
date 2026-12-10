@@ -91,8 +91,8 @@ class EthMarketTests(unittest.IsolatedAsyncioTestCase):
                     state = await response.json()
                     self.assertEqual(state['symbol'],symbol)
                     self.assertEqual(next(r['c'] for r in state['candles'] if r['s']==stamp),price)
-                self.assertFalse(eth.research_alerts['rf'])
-                self.assertTrue(btc.research_alerts['rf'])
+                self.assertTrue(eth.research_alerts['rf'])
+                self.assertFalse(btc.research_alerts['rf'])
                 for path in ('bybit-live','bybit-executor','demo47','auto40'):
                     self.assertEqual((await client.post('/eth/api/'+path,json={})).status,404)
 

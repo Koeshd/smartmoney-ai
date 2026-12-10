@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, patch
 
 import app
 import recovery_audit
-import rf_alerts
 
 
 MINUTE = 60_000
@@ -104,7 +103,7 @@ class CandleRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 read.assert_awaited_once_with(engine,session,1,END,END+MINUTE)
                 self.assertEqual(engine.gap_state922(current)['price_recovery']['1']['last_repair']['start'],END)
 
-    async def test_confirmed_repair_is_persistent_and_rf_resumes_after_restart(self):
+    async def test_confirmed_repair_is_persistent_and_series_resumes_after_restart(self):
         gap = END-40*MINUTE
         observed = END+21_000
         with tempfile.TemporaryDirectory() as root:
@@ -133,13 +132,8 @@ class CandleRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 status = recovery_audit.candle_status(restarted.db,frames,{},{},observed)['1']
                 self.assertEqual((frames['1']['continuous'],status['state'],status['last_repair']),
                                  (100,'ready',dict(at=observed,count=1,start=gap,end=gap)))
-                restart_check = END+MINUTE+21_000
-                restarted.begin(restart_check-1000)
-                restarted.ack = True
                 restarted.price922(1,END,VALUES,'ws')
-                with patch.object(rf_alerts,'calculate',return_value={'1':None}) as evaluate:
-                    await restarted.rf_alerts.tick(restarted,lambda:restart_check,app.alert_time)
-                self.assertEqual((len(evaluate.call_args.args[0][1]),restarted.rf_alerts.checked), (101,{1:END}))
+                self.assertEqual(len(restarted.contiguous(1,END+MINUTE,350)),101)
 
     def test_in_progress_candle_is_rejected_before_any_repair(self):
         with tempfile.TemporaryDirectory() as root:
