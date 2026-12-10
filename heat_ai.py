@@ -268,7 +268,7 @@ def predict(bundle, x):
 
 BASE_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'heat_ai_base.txt')
 BASE_META = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'heat_ai_base.json')
-KINDS = ('base', 'live')   # base: trained offline on 6 months of candles + spot flow; live: learns the order book here
+KINDS = ('base', 'live', 'turn')   # base: trained offline on 6 months of candles + spot flow; live: learns the order book here
 
 
 def load_base():
@@ -280,6 +280,37 @@ def load_base():
     if meta.get('features') != FEATURES:
         raise ValueError('feature list changed')
     return dict(model=Booster(model_file=BASE_MODEL), hi=float(meta['hi']), lo=float(meta['lo']), valid=meta.get('valid'))
+
+
+TURN_N, TURN_W, TURN_X = 5, 2, 12.0
+# Offline check (research/heat/turn_eval.py): tuned Dec-May, checked Jun-Aug; the final period was not opened.
+TURN_VALID = dict(select='2026-06~08', n=105, per_day=1.14, gross=0.0124, net=-0.0516, se=0.0276)
+
+
+def turn(candles, m):
+    """Turning point after a spike or crash, on the completed minute m.
+
+    The last N+W bars span at least X times the ATR from before them, the extreme sits in the last W+1 bars with
+    the opposite extreme earlier, and this bar closes back through the previous bar (above its high after a
+    crash, below its low after a spike). Returns dict(side, extreme, move_atr) or None."""
+    size = TURN_N + TURN_W
+    bars = [candles.get(m - 60_000 * j) for j in range(size - 1, -1, -1)]
+    if any(b is None for b in bars):
+        return None
+    a0 = atr_at(candles, m - size * 60_000)
+    if not a0:
+        return None
+    hs = [b[1] for b in bars]; ls = [b[2] for b in bars]
+    hi, lo = max(hs), min(ls)
+    if hi - lo < TURN_X * a0:
+        return None
+    imax, imin = hs.index(hi), ls.index(lo)
+    o, h, l, c, v = bars[-1]; prev = bars[-2]
+    if imax < imin and imin >= size - 1 - TURN_W and c > o and c > prev[1]:
+        return dict(side='long', extreme=lo, move_atr=round((hi - lo) / a0, 1))
+    if imin < imax and imax >= size - 1 - TURN_W and c < o and c < prev[2]:
+        return dict(side='short', extreme=hi, move_atr=round((hi - lo) / a0, 1))
+    return None
 
 
 class Brain:
@@ -325,10 +356,21 @@ class Brain:
             busy = any(s['kind'] == kind and 0 <= m - s['m'] < H * 60_000 for s in self.signals)
             if side and not busy:
                 self.signals.append(dict(m=m, kind=kind, side=side, p=round(p, 4), close=c, atr=atr,
-                                         ver=self.ver if kind == 'live' else 0, level=lvl, gross=None))
+                                         ver=self.ver if kind == 'live' else 0, level=lvl, gross=None,
+                                         extreme=None, move=None))
             reads[kind] = dict(p=round(p, 4), side=side, busy=busy and bool(side), hi=b['hi'], lo=b['lo'],
                                stop=round(c - d, 2) if side == 'long' else round(c + d, 2) if side == 'short' else None,
                                take=round(c + d, 2) if side == 'long' else round(c - d, 2) if side == 'short' else None)
+        tp = turn(heat.candles, m)
+        if tp:
+            busy = any(s['kind'] == 'turn' and 0 <= m - s['m'] < H * 60_000 for s in self.signals)
+            long = tp['side'] == 'long'
+            if not busy:
+                self.signals.append(dict(m=m, kind='turn', side=tp['side'], p=None, close=c, atr=atr, ver=0, level=lvl,
+                                         gross=None, extreme=tp['extreme'], move=tp['move_atr']))
+            reads['turn'] = dict(p=None, side=tp['side'], busy=busy, extreme=tp['extreme'], move=tp['move_atr'],
+                                 stop=round(c - d, 2) if long else round(c + d, 2),
+                                 take=round(c + d, 2) if long else round(c - d, 2))
         self.rows[m] = [x, c, atr, None, None, reads.get('live', {}).get('p'), lvl]
         self.last = dict(m=m, level=lvl, close=c, atr=round(atr, 3), reasons=reasons(f, c, atr), reads=reads)
         cut = now - KEEP_DAYS * 86_400_000
@@ -395,7 +437,9 @@ class Brain:
             model=None if not b else dict(auc=b['auc'], hi=b['hi'], lo=b['lo'], n=b['n'], up=b['up'],
                                           imp=[[LABELS.get(k, k), w] for k, w in b['imp']], base=b['base'],
                                           at=int(self.trained_at * 1000)),
-            last=self.last, score=score,
+            last=self.last, score=score, turn_valid=dict(TURN_VALID, n_bars=TURN_N, x=TURN_X),
+            marks=[[s['m'], s['side'], s['kind'], s['close'], s.get('extreme')] for s in self.signals
+                   if now - s['m'] <= 6 * 3600_000],
             recent=[[s['m'], s['side'], s['p'], s['close'], s['gross'] if isinstance(s['gross'], (int, float)) else None,
                      s['level'], s['kind']] for s in self.signals[-10:]][::-1])
 
@@ -416,7 +460,7 @@ class Brain:
                                      None if r[5] is None else float(r[5]), bool(r[6])]
                 n += 1
         have = {(s['m'], s['kind']) for s in self.signals}
-        keep = ('m', 'kind', 'side', 'p', 'close', 'atr', 'ver', 'level', 'gross')
+        keep = ('m', 'kind', 'side', 'p', 'close', 'atr', 'ver', 'level', 'gross', 'extreme', 'move')
         old = [{k: s.get(k) for k in keep} for s in snap.get('signals', ())
                if s.get('kind') in KINDS and (s.get('m'), s.get('kind')) not in have]
         self.signals = sorted(old + self.signals, key=lambda s: s['m'])
@@ -443,3 +487,22 @@ class Brain:
             return 0
         except (OSError, EOFError, ValueError, KeyError, TypeError, IndexError, pickle.UnpicklingError):
             return 0
+
+
+KIND_NAME = {'base': 'AI 기본 모델', 'live': 'AI 호가 모델', 'turn': '급등락 변곡점'}
+
+
+def alert_text(sig, last=None):
+    """Telegram body for one new signal."""
+    long = sig['side'] == 'long'
+    d = K * sig['atr']; c = sig['close']
+    head = f"ETH 1분 · {KIND_NAME[sig['kind']]} · {'롱' if long else '숏'} 후보"
+    if sig['kind'] == 'turn':
+        why = f"{'급락' if long else '급등'} {sig['move']} ATR 뒤 되돌림 봉 · {'저점' if long else '고점'} {sig['extreme']:.2f}"
+    else:
+        why = f"오를 확률 {sig['p'] * 100:.0f}%"
+    lines = [head, why, f"기준가 {c:.2f} · 손절 {c - d if long else c + d:.2f} · 익절 {c + d if long else c - d:.2f} · 최대 {H}분"]
+    if last and last.get('m') == sig['m'] and last.get('reasons'):
+        lines.append(' / '.join(last['reasons'][:3]))
+    lines.append('검증 중 · 과거 검증에서는 수수료를 넘지 못했어요')
+    return '\n'.join(lines)

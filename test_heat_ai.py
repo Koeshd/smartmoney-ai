@@ -123,3 +123,29 @@ class BaseTest(unittest.TestCase):
         self.assertEqual(b3.signals[-1]['kind'], 'base')
         self.assertEqual(b3.view()['score']['base']['open'], 1)
         self.assertEqual(b3.view()['base']['valid']['final'], '2026-09~11')
+
+
+class TurnTest(unittest.TestCase):
+    def bars(self):
+        c = {}
+        for i in range(90):
+            c[i * 60_000] = [100, 100.5, 99.5, 100, 1]          # ATR about 1
+        return c
+
+    def test_crash_then_reversal_bar(self):
+        c = self.bars(); m = 90 * 60_000
+        for j, (o, h, l, cl) in enumerate([(100, 100.2, 96, 96.5), (96.5, 97, 90, 90.5), (90.5, 91, 86, 87), (87, 92, 86.8, 91.5)]):
+            c[m + j * 60_000] = [o, h, l, cl, 5]
+        self.assertIsNone(ai.turn(c, m + 2 * 60_000))            # still falling
+        t = ai.turn(c, m + 3 * 60_000)
+        self.assertEqual(t['side'], 'long'); self.assertEqual(t['extreme'], 86); self.assertGreater(t['move_atr'], 12)
+        up = {k: [200 - v[0], 200 - v[2], 200 - v[1], 200 - v[3], v[4]] for k, v in c.items()}
+        self.assertEqual(ai.turn(up, m + 3 * 60_000)['side'], 'short')
+
+    def test_quiet_market_and_alert_text(self):
+        c = self.bars()
+        self.assertIsNone(ai.turn(c, 89 * 60_000))
+        txt = ai.alert_text(dict(m=1, kind='turn', side='long', p=None, close=89.2, atr=2.0, extreme=86.0, move=14.5))
+        self.assertIn('급락 14.5 ATR', txt); self.assertIn('손절 85.20', txt); self.assertIn('익절 93.20', txt)
+        txt = ai.alert_text(dict(m=1, kind='base', side='short', p=0.41, close=100.0, atr=1.0, extreme=None, move=None))
+        self.assertIn('숏 후보', txt); self.assertIn('41%', txt); self.assertIn('손절 102.00', txt)

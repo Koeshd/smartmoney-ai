@@ -157,6 +157,12 @@ function draw(){
     ctx.strokeStyle=bear?`rgba(255,110,120,${faint?.3:.8})`:`rgba(90,230,190,${faint?.3:.8})`;ctx.lineWidth=1;ctx.strokeRect(xa+.5,ya+.5,xb-xa-1,yb-ya-1);
     ctx.setLineDash([4,3]);ctx.beginPath();ctx.moveTo(xa,y(g.mid));ctx.lineTo(xb,y(g.mid));ctx.stroke();ctx.setLineDash([]);
     if(yb-ya>=11&&xb-xa>=34){ctx.font='10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.textBaseline='top';ctx.fillStyle=ctx.strokeStyle;ctx.fillText((bear?'매도 ':'매수 ')+g.score,Math.max(2,xa)+3,Math.max(2,ya+2))}}
+  // AI·변곡점 신호 표시: 변곡점은 큰 삼각형, AI는 작은 삼각형
+  for(const m of ai?.marks||[]){const k=candles.get(m[0]);const X=x(m[0])+colW*60000/sm/2;if(X<0||X>x1)continue;const up=m[1]==='long',tn=m[2]==='turn',r=tn?7:4.5;
+    const Y=up?y(k?k[3]:m[3])+r+5:y(k?k[2]:m[3])-r-5;if(Y<0||Y>y1)continue;
+    ctx.beginPath();ctx.moveTo(X,up?Y-r:Y+r);ctx.lineTo(X-r,up?Y+r:Y-r);ctx.lineTo(X+r,up?Y+r:Y-r);ctx.closePath();
+    ctx.fillStyle=tn?(up?'#ffd84a':'#ff9f43'):(up?'#5fe0b4':'#ff7a85');ctx.fill();ctx.strokeStyle='#0e0f12';ctx.lineWidth=1;ctx.stroke();
+    if(tn){ctx.font='600 10px sans-serif';ctx.textAlign='center';ctx.textBaseline=up?'top':'bottom';ctx.fillStyle=ctx.fillStyle;ctx.fillText(up?'변곡 ▲':'변곡 ▼',X,up?Y+r+2:Y-r-2)}}
   // 1분봉과 거래량
   const ks=[...candles.values()].filter(k=>x(k[0]+60000)>0&&x(k[0])<x1).sort((a,b)=>a[0]-b[0]);
   const span=60000/sm*colW,big=span>=22,bw=Math.max(1,span*(big?.62:.7));
@@ -242,11 +248,11 @@ function summarize(){
   box.innerHTML=`<small>판단 보조 · 검증 전</small><div class="v ${cls}">${lab}</div>체결 5분 ${pc(flow)} · 호가 ${pc(book)}${warn?`<div class="warn">${warn}</div>`:''}${aiLine()}`;box.hidden=false;
 }
 // AI 판정: 기본 모델(과거 학습)과 호가 모델(여기서 쌓이는 기록으로 학습), 각각 따로 채점
-const KN={base:'기본 모델',live:'호가 모델'},SIDE={long:'▲ 롱 후보',short:'▼ 숏 후보'};
+const KN={base:'기본 모델',live:'호가 모델'},KT={base:'기본',live:'호가',turn:'변곡'},SIDE={long:'▲ 롱 후보',short:'▼ 숏 후보'};
 const pct=(x,d=3)=>x==null?'—':(x>0?'+':x<0?'−':'')+Math.abs(x).toFixed(d)+'%';
 const cl=x=>x>0?'pos':x<0?'neg':'';
 function aiLine(){const r=ai?.last?.reads;if(!r)return '';const fresh=Date.now()-ai.last.m<180000;if(!fresh)return '';
-  return Object.keys(KN).filter(k=>r[k]).map(k=>`<div>AI ${KN[k]}: <b class="${r[k].side==='long'?'pos':r[k].side==='short'?'neg':''}">${r[k].side?(r[k].side==='long'?'롱 후보':'숏 후보'):'관망'}</b> ${Math.round(r[k].p*100)}%</div>`).join('')}
+  return (r.turn?`<div class="warn">${r.turn.side==='long'?'▲ 급락 변곡점 후보':'▼ 급등 변곡점 후보'}</div>`:'')+Object.keys(KN).filter(k=>r[k]).map(k=>`<div>AI ${KN[k]}: <b class="${r[k].side==='long'?'pos':r[k].side==='short'?'neg':''}">${r[k].side?(r[k].side==='long'?'롱 후보':'숏 후보'):'관망'}</b> ${Math.round(r[k].p*100)}%</div>`).join('')}
 function scoreRows(sc){const row=(n,x)=>x&&x.n?`<tr><td>${n}</td><td>${x.n}</td><td>${Math.round(x.win*100)}%</td><td class="${cl(x.gross)}">${pct(x.gross)}</td><td class="${cl(x.net)}">${pct(x.net)}</td></tr>`:`<tr><td>${n}</td><td>0</td><td>—</td><td>—</td><td>—</td></tr>`;
   return `<table><tr><th></th><th>횟수</th><th>승률</th><th>평균(총)</th><th>평균(순)</th></tr>${row('전체',sc.all)}${row('롱',sc.long)}${row('숏',sc.short)}${row('자리 근처',sc.level)}${row('최근 7일',sc.week)}</table>`}
 function renderAi(){
@@ -264,8 +270,13 @@ function renderAi(){
     if(k==='live'&&a.model){const m=a.model;val=`<p class="dim">학습 ${m.n}분 · 내부 점검 AUC ${m.auc??'—'} (0.5면 동전 던지기) · 많이 본 것: ${m.imp.slice(0,3).map(x=>x[0]).join(', ')}</p>`}
     h+=`<div class="card ai ${r?.side||''}"><div class="h">${KN[k]} <span class="dim" style="font-weight:400">${k==='base'?'1분봉 + 현물 체결 · 6개월 학습':'호가 벽 + 불균형 + 체결 · 실시간 학습'}</span>${fresh&&L.level?'<span class="sc">자리 근처</span>':''}</div>${body}${val}
       <p class="dim">실시간 채점 (수수료 ${a.fee}% 포함${sc.open?`, 진행 중 ${sc.open}`:''})</p>${scoreRows(sc)}</div>`}
+  {const r=fresh?R.turn:null,sc=a.score.turn,v=a.turn_valid;
+    h+=`<div class="card ai ${r?.side||''}"><div class="h">급등락 변곡점 <span class="dim" style="font-weight:400">큰 움직임 뒤 되돌림 봉</span></div>
+      ${r?`<div class="big ${r.side}">${r.side==='long'?'▲ 급락 뒤 반등 후보':'▼ 급등 뒤 하락 후보'}</div><p>${r.side==='long'?'저점':'고점'} <b>${r.extreme.toFixed(2)}</b> · 움직임 <b>${r.move} ATR</b> · 손절 <b>${r.stop.toFixed(2)}</b> · 익절 <b>${r.take.toFixed(2)}</b></p>`:`<p class="dim">지금은 없어요. ${v.n_bars+2}분 안에 평소 변동(ATR)의 ${v.x}배 넘게 움직인 뒤, 봉이 반대로 닫히면 차트에 노란 삼각형으로 찍어요.</p>`}
+      <p class="dim">과거 검증 (${v.select}): ${v.n}번 (하루 약 ${v.per_day}번), 평균 총 <b>${pct(v.gross)}</b>, 수수료 빼면 <b class="${cl(v.net)}">${pct(v.net)}</b>. 과거에는 수수료를 넘지 못했어요.</p>
+      <p class="dim">실시간 채점 (수수료 ${a.fee}% 포함${sc.open?`, 진행 중 ${sc.open}`:''})</p>${scoreRows(sc)}</div>`}
   if(fresh&&L.reasons.length)h+=`<div class="card ai"><div class="h">지금 보이는 것</div><ul>${L.reasons.map(x=>'<li>'+x+'</li>').join('')}</ul></div>`;
-  if(a.recent.length)h+=`<div class="card ai"><div class="h">최근 신호</div><table><tr><th>시각</th><th>모델</th><th>방향</th><th>가격</th><th>결과(순)</th></tr>${a.recent.map(r=>`<tr><td>${new Date(r[0]+60000).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}</td><td>${r[6]==='base'?'기본':'호가'}</td><td class="${r[1]==='long'?'pos':'neg'}">${r[1]==='long'?'롱':'숏'}</td><td>${r[3].toFixed(2)}</td><td class="${r[4]==null?'':cl(r[4]-a.fee)}">${r[4]==null?'채점 중':pct(r[4]-a.fee)}</td></tr>`).join('')}</table></div>`;
+  if(a.recent.length)h+=`<div class="card ai"><div class="h">최근 신호</div><table><tr><th>시각</th><th>모델</th><th>방향</th><th>가격</th><th>결과(순)</th></tr>${a.recent.map(r=>`<tr><td>${new Date(r[0]+60000).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}</td><td>${KT[r[6]]}</td><td class="${r[1]==='long'?'pos':'neg'}">${r[1]==='long'?'롱':'숏'}</td><td>${r[3].toFixed(2)}</td><td class="${r[4]==null?'':cl(r[4]-a.fee)}">${r[4]==null?'채점 중':pct(r[4]-a.fee)}</td></tr>`).join('')}</table></div>`;
   h+=`<p class="dim" style="font-size:12.5px;line-height:1.5;margin:4px 2px">채점 방법: 신호가 난 1분봉 종가에 들어가서 ATR ${a.k}배에 익절·손절, 안 닿으면 ${a.h}분 뒤 종가에 나와요. 한 모델은 한 번에 한 신호만 기록해요. 실제 주문은 넣지 않아요.</p>`;
   $('alist').innerHTML=h;
 }
