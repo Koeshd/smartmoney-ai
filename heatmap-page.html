@@ -6,7 +6,7 @@
 <title>ETH 호가 히트맵</title>
 <style>
 /* VOICE: 트레이딩 화면, 조용하고 어두움. IDEA: 시간×가격 칸마다 실제 걸린 호가 잔량. PICTURE: 매수 초록·매도 빨강 히트맵 위 1분봉.
-   COLOUR: 거의 검정 바탕, 매수 청록, 매도 빨강, 가장 큰 벽은 파랑·주황. TYPE: 시스템 글꼴, 숫자 고정폭. LAYOUT: 위 두 줄 조작, 아래 전부 차트. */
+   COLOUR: 거의 검정 바탕, 잔량이 클수록 남색→청록→노랑. 매수·매도 색 보기도 있음. TYPE: 시스템 글꼴, 숫자 고정폭. LAYOUT: 위 두 줄 조작, 아래 전부 차트. */
 :root{color-scheme:dark;--bg:#0e0f12;--ink:#dfe2ea;--sub:#868b98;--line:#23252c}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden;overscroll-behavior:none}
@@ -35,7 +35,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
   <button class="chip" data-v="spot" aria-pressed="true">바이낸스 현물</button>
-  <div class="seg" id="pal"><button data-p="side" aria-pressed="true">매수·매도 색</button><button data-p="mono">한 가지 색</button></div>
+  <div class="seg" id="pal"><button data-p="mono" aria-pressed="true">진할수록 노랑</button><button data-p="side">매수·매도 색</button></div>
   <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label>
   <div class="stat" id="stat">자료 불러오는 중…</div>
 </div>
@@ -44,12 +44,12 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 {
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d'), tip=$('tip');
 const MIN={10:60,30:180,60:360}, AX=66, BX=34;
-let step=60, venues=['bybit','okx','spot'], meta=null, cols=[], candles=new Map(), gamma=1, pal='side';
+let step=60, venues=['bybit','okx','spot'], meta=null, cols=[], candles=new Map(), gamma=1, pal='mono';
 let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0;
-// 색표: 값이 클수록 밝음. 매수 = 청록→파랑, 매도 = 빨강→주황, 한 가지 = 보라→청록→노랑
+// 색표: 값이 클수록 밝음. 기본 = 남색→파랑→청록→초록→노랑(가장 큰 벽은 연노랑), 매수 = 청록→파랑, 매도 = 빨강→주황
 const KEYS={bid:[[0,[14,17,20]],[.25,[16,46,43]],[.5,[24,88,78]],[.75,[44,152,130]],[.92,[90,212,188]],[1,[86,176,255]]],
   ask:[[0,[18,13,14]],[.25,[58,20,20]],[.5,[108,28,27]],[.75,[172,40,35]],[.92,[224,72,46]],[1,[247,170,40]]],
-  mono:[[0,[10,10,28]],[.15,[40,16,82]],[.35,[72,40,140]],[.55,[33,145,140]],[.75,[94,201,98]],[.9,[200,224,40]],[1,[253,231,37]]]};
+  mono:[[0,[8,9,18]],[.18,[14,26,70]],[.38,[22,80,150]],[.56,[28,160,170]],[.74,[120,210,80]],[.9,[250,225,40]],[1,[255,250,190]]]};
 function lut(keys){const t=new Uint8ClampedArray(256*3);for(let i=0;i<256;i++){const x=Math.pow(i/255,gamma);let k=0;while(k<keys.length-2&&x>keys[k+1][0])k++;const [a,ca]=keys[k],[b,cb]=keys[k+1],f=Math.min(1,Math.max(0,(x-a)/(b-a)));for(let j=0;j<3;j++)t[i*3+j]=ca[j]+(cb[j]-ca[j])*f}return t}
 let LB,LA,LM;const mkLut=()=>{LB=lut(KEYS.bid);LA=lut(KEYS.ask);LM=lut(KEYS.mono)};mkLut();
 function dec(b64){const s=atob(b64),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return new Uint16Array(u.buffer)}
@@ -114,7 +114,7 @@ function draw(){
       for(let j=0;j<=nR;j++)ctx.fillRect(0,Math.round(ya+j*rowH)-.5,x1,1)}
     if(colW>=34&&rowH>=14&&vis.length*nR<8000){
       ctx.font=Math.min(14,Math.floor(rowH*.62))+'px ui-monospace,Menlo,monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='rgba(235,238,245,.85)';
-      for(const c of vis){const cx=x(c.t)+colW/2;if(cx<-colW||cx>x1+colW)continue;for(let r=rBot;r<=rTop;r++){const k=r-c.lo;const code=k>=0&&k<c.c.length?c.c[k]:0;if(code)ctx.fillText(fq(qty(code)),cx,y(r*b))}}}
+      for(const c of vis){const cx=x(c.t)+colW/2;if(cx<-colW||cx>x1+colW)continue;for(let r=rBot;r<=rTop;r++){const k=r-c.lo;const code=k>=0&&k<c.c.length?c.c[k]:0;if(!code)continue;const f=((code&32767)-lo)/(hi-lo);ctx.fillStyle=pal==='mono'&&f>.8?'rgba(10,12,20,.9)':'rgba(235,238,245,.85)';ctx.fillText(fq(qty(code)),cx,y(r*b))}}}
   }
   // 1분봉과 거래량
   const ks=[...candles.values()].filter(k=>x(k[0]+60000)>0&&x(k[0])<x1).sort((a,b)=>a[0]-b[0]);
