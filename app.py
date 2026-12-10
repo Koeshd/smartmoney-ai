@@ -8727,9 +8727,10 @@ def add_heatmap(app,run=True,heat=None):
             return v if lo<=v<=hi and math.isfinite(v) else None
         minutes=int(num('minutes',5,360) or 60)
         venues=[v for v in q.get('venues','').split(',') if v in book_heatmap.SOURCES] or list(book_heatmap.SOURCES)
-        since=num('since',0,1e14);vmax=num('vmax',1,1e12)
-        body=await asyncio.to_thread(heat.payload,minutes,venues,int(since) if since is not None else None,vmax if since is not None else None)
-        return web.json_response(body,headers={'Cache-Control':'no-store'})
+        since=num('since',0,1e14);step=num('step',10,60,int)
+        body=await asyncio.to_thread(heat.payload,minutes,venues,int(since) if since is not None else None,step)
+        resp=web.json_response(body,headers={'Cache-Control':'no-store'});resp.enable_compression()
+        return resp
     async def heat_life(app):
         task=None
         if run:task=asyncio.create_task(heat.loop(lambda:ClientSession(timeout=ClientTimeout(total=6))))

@@ -27,12 +27,20 @@ class ParseTest(unittest.TestCase):
 
 
 class BinTest(unittest.TestCase):
-    def test_bins_usd(self):
+    def test_bins_sides(self):
         c0 = round(2000 / bh.BIN)
-        v = bh.bin_book(book(), c0)
-        self.assertAlmostEqual(v[bh.HALF - 10], 1995 * 100, places=0)
-        self.assertAlmostEqual(v[bh.HALF + 10], 2005 * 50, places=0)
-        self.assertEqual(len(v), 2 * bh.HALF + 1)
+        bids, asks = bh.bin_book(book(), c0)
+        self.assertAlmostEqual(bids[bh.HALF - 10], 100.0)
+        self.assertAlmostEqual(asks[bh.HALF + 10], 50.0)
+        self.assertEqual(asks[bh.HALF - 10], 0.0)
+        self.assertEqual(len(bids), 2 * bh.HALF + 1)
+
+    def test_encode_roundtrip(self):
+        out = bh.decode(bh.encode([0.0, 7.65, 0.0, 1.0], [0.0, 0.0, 860.0, 3.0]))
+        self.assertEqual(out[0], (0.0, False))
+        self.assertAlmostEqual(out[1][0], 7.65, delta=7.65 * 0.001); self.assertFalse(out[1][1])
+        self.assertAlmostEqual(out[2][0], 860, delta=0.5); self.assertTrue(out[2][1])
+        self.assertAlmostEqual(out[3][0], 4.0, delta=0.01); self.assertTrue(out[3][1])
 
 
 class PayloadTest(unittest.TestCase):
@@ -44,28 +52,32 @@ class PayloadTest(unittest.TestCase):
             self.h.add_column(t0 + i * 10_000, {'okx': book(2000 + i * 0.5), 'spot': book(2000 + i * 0.5)})
 
     def test_roundtrip_and_shift(self):
-        p = self.h.payload(minutes=30)
+        p = self.h.payload(minutes=30, step=10)
         self.assertEqual(len(p['cols']), 60)
         last = p['cols'][-1]
-        q = base64.b64decode(last['q'])
-        self.assertEqual(len(q), p['rows'])
-        row = round((2029.5 - 5) / bh.BIN) - last['lo']   # biggest bid wall of the last column
-        self.assertEqual(max(q), q[row])
+        rows = bh.decode(last['q'])
+        self.assertEqual(len(rows), p['rows'])
+        bid = round((2029.5 - 5) / bh.BIN) - last['lo']
+        ask = round((2029.5 + 5) / bh.BIN) - last['lo']
+        self.assertAlmostEqual(rows[bid][0], 200.0, delta=0.2)   # 100 ETH on each of two venues, summed
+        self.assertFalse(rows[bid][1]); self.assertTrue(rows[ask][1])
         self.assertEqual(last['v'], ['okx', 'spot'])
 
-    def test_since_and_venue_filter(self):
-        p = self.h.payload(minutes=30)
-        t = p['cols'][-5]['t']
-        inc = self.h.payload(minutes=30, since=t, vmax=p['vmax'])
-        self.assertEqual(len(inc['cols']), 4)
-        self.assertEqual(inc['vmax'], p['vmax'])
-        only = self.h.payload(minutes=30, venues=['bybit'])
-        self.assertEqual(only['cols'], [])   # no bybit columns collected
+    def test_bucket_average_and_cache(self):
+        p = self.h.payload(minutes=30, step=60)
+        self.assertEqual(p['step'], 60)
+        self.assertLessEqual(len(p['cols']), 11)
+        first = p['cols'][1]
+        again = self.h.payload(minutes=30, step=60)['cols'][1]
+        self.assertEqual(first, again)
+        self.assertTrue(self.h._cache)
 
-    def test_bucket_merge(self):
-        p = self.h.payload(minutes=120)  # 30 s buckets
-        self.assertEqual(p['step'], 30)
-        self.assertEqual(len(p['cols']), 20)
+    def test_since_and_venue_filter(self):
+        p = self.h.payload(minutes=30, step=10)
+        t = p['cols'][-5]['t']
+        inc = self.h.payload(minutes=30, since=t, step=10)
+        self.assertEqual([c['t'] for c in inc['cols']], [c['t'] for c in p['cols'][-5:]])
+        self.assertEqual(self.h.payload(minutes=30, venues=['bybit'])['cols'], [])
 
     def test_candles(self):
         self.h.add_candles({'code': '0', 'data': [[str(int(self.now * 1000) - 60_000), '1', '2', '0.5', '1.5', '10', '7', '0', '1']]})

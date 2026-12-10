@@ -5,7 +5,7 @@ market-data mirror) every ten seconds, bins resting liquidity in USD by price an
 the columns in memory only. Nothing is written to the database, so history restarts
 with the process.
 """
-import asyncio, base64, math, time
+import asyncio, base64, math, sys, time
 from array import array
 from collections import deque
 
@@ -66,25 +66,58 @@ def mid_of(book):
 
 
 def bin_book(book, center):
-    """USD notional per price row, rows center-HALF .. center+HALF (row = round(price / BIN))."""
-    vals = array('f', bytes(4 * (2 * HALF + 1)))
+    """ETH resting per price row for bids and asks, rows center-HALF .. center+HALF (row = round(price / BIN))."""
+    out = []
     lo = center - HALF
     for side in book:
+        vals = array('f', bytes(4 * (2 * HALF + 1)))
         for p, q in side:
             k = int(round(p / BIN)) - lo
             if 0 <= k <= 2 * HALF:
-                vals[k] += p * q
-    return vals
+                vals[k] += q
+        out.append(vals)
+    return tuple(out)
+
+
+QK = 2000.0          # code = round(log1p(ETH) * QK): about 0.05% resolution, up to ~13M ETH
+
+
+def encode(bids, asks):
+    """One little-endian uint16 per row: low 15 bits = log-scaled ETH, top bit set when asks dominate."""
+    codes = array('H', bytes(2 * len(bids)))
+    for k, (b, a) in enumerate(zip(bids, asks)):
+        x = b + a
+        if x > 0:
+            codes[k] = min(32767, max(1, int(round(math.log1p(x) * QK)))) | (0x8000 if a > b else 0)
+    if sys.byteorder != 'little':
+        codes.byteswap()
+    return base64.b64encode(codes.tobytes()).decode()
+
+
+def decode(b64):
+    codes = array('H'); codes.frombytes(base64.b64decode(b64))
+    if sys.byteorder != 'little':
+        codes.byteswap()
+    return [(math.expm1((c & 0x7FFF) / QK) if c else 0.0, bool(c & 0x8000)) for c in codes]
+
+
+def _add_shifted(acc, arr, shift):
+    n = len(acc)
+    if shift >= 0:
+        acc[shift:] = [x + y for x, y in zip(acc[shift:], arr[:n - shift])]
+    else:
+        acc[:n + shift] = [x + y for x, y in zip(acc[:n + shift], arr[-shift:])]
 
 
 class Heatmap:
     def __init__(self, clock=time.time):
         self.clock = clock
-        self.cols = deque(maxlen=KEEP)   # dict(t, c0, mid, venues={name: array})
+        self.cols = deque(maxlen=KEEP)   # dict(t, c0, mid, venues={name: (bid array, ask array)})
         self.candles = {}                # minute ms -> [o, h, l, c, vol ETH]
         self.ok = {k: None for k in SOURCES}
         self.errors = {k: None for k in SOURCES}
         self.started = int(clock() * 1000)
+        self._cache = {}
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -110,48 +143,59 @@ class Heatmap:
         for ts in [k for k in self.candles if k < cut]:
             del self.candles[ts]
 
-    def payload(self, minutes=60, venues=('bybit', 'okx', 'spot'), since=None, vmax=None, step=None):
+    def _bucket(self, g, venues):
+        n = 2 * HALF + 1; c0 = g[-1]['c0']; B = [0.0] * n; A = [0.0] * n; cnt = 0; have = set()
+        for c in g:
+            used = False
+            for v in venues:
+                pair = c['venues'].get(v)
+                if pair is None:
+                    continue
+                used = True; have.add(v)
+                _add_shifted(B, pair[0], c['c0'] - c0); _add_shifted(A, pair[1], c['c0'] - c0)
+            cnt += used
+        if not cnt:
+            return None
+        return c0, [x / cnt for x in B], [x / cnt for x in A], sorted(have)
+
+    def payload(self, minutes=60, venues=('bybit', 'okx', 'spot'), since=None, step=None):
+        """Columns averaged per step-second bucket. `since` is a bucket start: buckets from it on are rebuilt."""
         now = int(self.clock() * 1000)
-        venues = [v for v in venues if v in SOURCES] or list(SOURCES)
+        venues = tuple(v for v in SOURCES if v in venues) or tuple(SOURCES)
+        step = step if step in (10, 30, 60) else (10 if minutes <= 60 else 30 if minutes <= 180 else 60)
+        sm = step * 1000
         start = now - int(minutes) * 60_000
-        cols = [c for c in list(self.cols) if c['t'] >= start and (since is None or c['t'] > since)]
-        step = step or (10 if minutes <= 60 else 30 if minutes <= 180 else 60)
+        lo_t = start // sm * sm if since is None else max(start // sm * sm, int(since) // sm * sm)
         groups = {}
-        for c in cols:
-            groups.setdefault(c['t'] // (step * 1000) * step * 1000, []).append(c)
-        merged = []
+        for c in list(self.cols):
+            if c['t'] >= lo_t:
+                groups.setdefault(c['t'] // sm * sm, []).append(c)
+        cur = now // sm * sm
+        out = []; tot = []
         for t, g in sorted(groups.items()):
-            c0 = g[-1]['c0']; n = 2 * HALF + 1; acc = [0.0] * n; cnt = 0; have = set()
-            for c in g:
-                shift = c['c0'] - c0
-                used = False
-                for v in venues:
-                    arr = c['venues'].get(v)
-                    if arr is None:
-                        continue
-                    used = True; have.add(v)
-                    for k in range(n):
-                        j = k + shift
-                        if 0 <= j < n and arr[k]:
-                            acc[j] += arr[k]
-                cnt += used
-            if cnt:
-                merged.append((t, c0, [x / cnt for x in acc], sorted(have)))
-        if vmax is None:
-            nz = sorted(x for _, _, a, _ in merged for x in a if x > 0)
-            vmax = nz[int(len(nz) * 0.995)] if nz else 1.0
-        vmax = max(float(vmax), 1.0)
-        top = math.log1p(vmax / 1000.0)
-        out = []
-        for t, c0, a, have in merged:
-            q = bytes(min(255, int(255 * math.log1p(x / 1000.0) / top)) if x > 0 else 0 for x in a)
-            out.append(dict(t=t, lo=c0 - HALF, q=base64.b64encode(q).decode(), v=have))
+            key = (step, venues, t)
+            done = t + sm <= (self.cols[-1]['t'] if self.cols else 0)
+            hit = self._cache.get(key) if done else None
+            if hit is None or hit[0] != len(g):
+                b = self._bucket(g, venues)
+                if b is None:
+                    continue
+                hit = (len(g), b)
+                if done:
+                    self._cache[key] = hit
+            c0, B, A, have = hit[1]
+            out.append(dict(t=t, lo=c0 - HALF, q=encode(B, A), v=have))
+            if since is None:
+                tot.extend(x + y for x, y in zip(B, A) if x + y > 0)
+        if self.cols:
+            old = self.cols[0]['t']
+            for k in [k for k in self._cache if k[2] < old]:
+                del self._cache[k]
+        tot.sort()
+        vmax = tot[int(len(tot) * 0.995)] if tot else None
         cs = sorted(list(self.candles.items()))
-        if since is not None:
-            cs = [x for x in cs if x[0] >= since - 120_000]
-        else:
-            cs = [x for x in cs if x[0] >= start - 60_000]
-        return dict(bin=BIN, rows=2 * HALF + 1, step=step, vmax=vmax, now=now, started=self.started,
+        cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
+        return dict(bin=BIN, rows=2 * HALF + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
                     cols=out, candles=[[k] + v for k, v in cs],
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 

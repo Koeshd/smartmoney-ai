@@ -2,126 +2,180 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>ETH 호가 히트맵</title>
 <style>
-/* VOICE: 트레이딩 화면, 조용하고 어두움. IDEA: 시간×가격 호가 잔량 지도. PICTURE: 화면 전체 히트맵 + 1분봉.
-   COLOUR: 거의 검은 남색 바탕, 잔량은 보라→청록→노랑. TYPE: 시스템 글꼴, 숫자 고정폭. LAYOUT: 위 한 줄 조작, 아래 전부 차트. */
-:root{color-scheme:dark;--bg:#07071a;--ink:#d9dcef;--sub:#8a8fb0;--line:#1b1d3a;--acc:#fde725}
+/* VOICE: 트레이딩 화면, 조용하고 어두움. IDEA: 시간×가격 칸마다 실제 걸린 호가 잔량. PICTURE: 매수 초록·매도 빨강 히트맵 위 1분봉.
+   COLOUR: 거의 검정 바탕, 매수 청록, 매도 빨강, 가장 큰 벽은 파랑·주황. TYPE: 시스템 글꼴, 숫자 고정폭. LAYOUT: 위 두 줄 조작, 아래 전부 차트. */
+:root{color-scheme:dark;--bg:#0e0f12;--ink:#dfe2ea;--sub:#868b98;--line:#23252c}
 *{box-sizing:border-box;min-width:0}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden}
-.top{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:calc(env(safe-area-inset-top) + 8px) 12px 8px;border-bottom:1px solid var(--line)}
-h1{font-size:16px;margin:0 6px 0 0;font-weight:700}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.4 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden;overscroll-behavior:none}
+.top{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding:calc(env(safe-area-inset-top) + 6px) 10px 6px;border-bottom:1px solid var(--line)}
+h1{font-size:15px;margin:0 4px 0 0;font-weight:700}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.seg button,.chip{background:transparent;color:var(--sub);border:0;padding:8px 10px;font:inherit;min-height:36px;cursor:pointer}
-.seg button[aria-pressed=true]{background:#1d2050;color:var(--ink)}
+.seg button,.chip{background:transparent;color:var(--sub);border:0;padding:6px 9px;font:inherit;font-size:13px;min-height:34px;cursor:pointer}
+.seg button[aria-pressed=true]{background:#262a35;color:var(--ink)}
 .chip{border:1px solid var(--line);border-radius:8px}
-.chip[aria-pressed=true]{color:var(--ink);border-color:#3b3f86}
-label.ct{display:flex;align-items:center;gap:6px;color:var(--sub)}
-input[type=range]{width:90px}
-.stat{width:100%;color:var(--sub);font-size:12px}
+.chip[aria-pressed=true]{color:var(--ink);border-color:#4a5063}
+label.ct{display:flex;align-items:center;gap:4px;color:var(--sub);font-size:13px}
+input[type=range]{width:80px}
+.stat{width:100%;color:var(--sub);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stat b{font-weight:600}
 #wrap{position:relative;height:calc(100% - var(--th,110px))}
 canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
-#tip{position:absolute;pointer-events:none;background:#11143aee;border:1px solid #2c3070;border-radius:6px;padding:4px 8px;font:12px ui-monospace,Menlo,monospace;display:none;white-space:nowrap}
-button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+#tip{position:absolute;pointer-events:none;background:#1b1e26f0;border:1px solid #3a3f4e;border-radius:6px;padding:4px 8px;font:12px ui-monospace,Menlo,monospace;display:none;white-space:nowrap}
+button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 </style>
 </head>
 <body>
 <div class="top" id="top">
   <h1>ETH 호가 히트맵</h1>
-  <div class="seg" id="range">
-    <button data-m="30">30분</button><button data-m="60" aria-pressed="true">1시간</button><button data-m="180">3시간</button><button data-m="360">6시간</button>
-  </div>
+  <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
+  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button></div>
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
   <button class="chip" data-v="spot" aria-pressed="true">바이낸스 현물</button>
-  <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1.2"></label>
-  <div class="seg"><button id="zin">＋</button><button id="zout">－</button><button id="zauto">자동</button></div>
+  <div class="seg" id="pal"><button data-p="side" aria-pressed="true">매수·매도 색</button><button data-p="mono">한 가지 색</button></div>
+  <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label>
   <div class="stat" id="stat">자료 불러오는 중…</div>
 </div>
 <div id="wrap"><canvas id="cv"></canvas><div id="tip"></div></div>
 <script>
 {
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d'), tip=$('tip');
-let minutes=60, venues=['bybit','okx','spot'], data=null, cols=[], candles=new Map(), zoom=1, gamma=1.2, timer=null, hover=null;
-// 색: 보라 → 청록 → 노랑 (값이 클수록 밝음)
-const KEYS=[[0,[7,7,26]],[.12,[40,16,82]],[.3,[72,40,140]],[.5,[33,145,140]],[.7,[94,201,98]],[.88,[200,224,40]],[1,[253,231,37]]];
-function lut(g){const t=new Uint8ClampedArray(256*4);for(let i=0;i<256;i++){const x=Math.pow(i/255,g);let k=0;while(k<KEYS.length-2&&x>KEYS[k+1][0])k++;const [a,ca]=KEYS[k],[b,cb]=KEYS[k+1],f=Math.min(1,Math.max(0,(x-a)/(b-a)));for(let j=0;j<3;j++)t[i*4+j]=ca[j]+(cb[j]-ca[j])*f;t[i*4+3]=255}return t}
-let LUT=lut(gamma);
-function dec(b64){const s=atob(b64),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u}
-function fmt(t){const d=new Date(t);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
-function usd(v){return v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?(v/1e3).toFixed(0)+'K':v.toFixed(0)}
+const MIN={10:60,30:180,60:360}, AX=66, BX=34;
+let step=60, venues=['bybit','okx','spot'], meta=null, cols=[], candles=new Map(), gamma=1, pal='side';
+let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0;
+// 색표: 값이 클수록 밝음. 매수 = 청록→파랑, 매도 = 빨강→주황, 한 가지 = 보라→청록→노랑
+const KEYS={bid:[[0,[14,17,20]],[.25,[16,46,43]],[.5,[24,88,78]],[.75,[44,152,130]],[.92,[90,212,188]],[1,[86,176,255]]],
+  ask:[[0,[18,13,14]],[.25,[58,20,20]],[.5,[108,28,27]],[.75,[172,40,35]],[.92,[224,72,46]],[1,[247,170,40]]],
+  mono:[[0,[10,10,28]],[.15,[40,16,82]],[.35,[72,40,140]],[.55,[33,145,140]],[.75,[94,201,98]],[.9,[200,224,40]],[1,[253,231,37]]]};
+function lut(keys){const t=new Uint8ClampedArray(256*3);for(let i=0;i<256;i++){const x=Math.pow(i/255,gamma);let k=0;while(k<keys.length-2&&x>keys[k+1][0])k++;const [a,ca]=keys[k],[b,cb]=keys[k+1],f=Math.min(1,Math.max(0,(x-a)/(b-a)));for(let j=0;j<3;j++)t[i*3+j]=ca[j]+(cb[j]-ca[j])*f}return t}
+let LB,LA,LM;const mkLut=()=>{LB=lut(KEYS.bid);LA=lut(KEYS.ask);LM=lut(KEYS.mono)};mkLut();
+function dec(b64){const s=atob(b64),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return new Uint16Array(u.buffer)}
+const qty=c=>c?Math.expm1((c&32767)/(meta?meta.qk:2000)):0;
+const two=n=>String(n).padStart(2,'0'), hm=t=>{const d=new Date(t);return two(d.getHours())+':'+two(d.getMinutes())};
+function fq(v){return v>=1e4?(v/1e3).toFixed(0)+'K':v>=100?v.toFixed(0):v>=10?v.toFixed(1):v.toFixed(2)}
+function lastClose(){let k=null;for(const v of candles.values())if(!k||v[0]>k[0])k=v;return k?k[4]:null}
+
 async function load(full){
-  const q=new URLSearchParams({minutes,venues:venues.join(',')});
-  if(!full&&data&&cols.length){q.set('since',cols[cols.length-1].t);q.set('vmax',data.vmax)}
-  let r;try{r=await fetch('api/heatmap?'+q,{cache:'no-store'});if(!r.ok)throw new Error(r.status)}catch(e){$('stat').textContent='자료를 못 받았어요 · 잠시 뒤 다시 시도';return}
-  const d=await r.json();
-  if(full||!data){data=d;cols=[];candles=new Map()}else{data.now=d.now;data.sources=d.sources}
-  for(const c of d.cols){c.u=dec(c.q);cols.push(c)}
-  const cut=d.now-minutes*60000;cols=cols.filter(c=>c.t>=cut);
-  for(const k of d.candles)candles.set(k[0],k);for(const k of [...candles.keys()])if(k<cut-60000)candles.delete(k);
-  const s=Object.entries(d.sources).map(([k,v])=>'<b style="color:'+(v.ok&&d.now-v.ok<60000?'#7fe0a0':'#ff8fa3')+'">'+v.name+'</b> '+(v.ok&&d.now-v.ok<60000?'정상':(v.error||'대기'))).join(' · ');
-  const span=cols.length?Math.round((cols[cols.length-1].t-cols[0].t)/60000):0;
-  $('stat').innerHTML=s+' · 기록 '+span+'분 · 실제 관측한 호가 잔량(USD), 서버가 다시 켜지면 처음부터 쌓여요';
-  draw();
+  if(busy&&!full)return;busy=true;const my=++seq;
+  const q=new URLSearchParams({minutes:MIN[step],step,venues:venues.join(',')});
+  const since=!full&&cols.length?cols[cols.length-1].t:null;if(since!=null)q.set('since',since);
+  try{
+    const r=await fetch('api/heatmap?'+q,{cache:'no-store'});if(!r.ok)throw new Error(r.status);
+    const d=await r.json();if(my!==seq)return;
+    meta=d;
+    const add=d.cols.map(c=>({t:c.t,lo:c.lo,c:dec(c.q)}));
+    if(since==null){cols=add;candles=new Map()}else{cols=cols.filter(c=>c.t<since).concat(add)}
+    const cut=d.now-MIN[step]*60000;cols=cols.filter(c=>c.t>=cut);
+    for(const k of d.candles)candles.set(k[0],k);for(const k of [...candles.keys()])if(k<cut-60000)candles.delete(k);
+    const ok=v=>v.ok&&d.now-v.ok<60000;
+    const span=cols.length?Math.round((cols[cols.length-1].t-cols[0].t)/60000):0;
+    $('stat').innerHTML=Object.values(d.sources).map(v=>'<b style="color:'+(ok(v)?'#6fd6a8':'#ff8a96')+'">'+v.name+'</b> '+(ok(v)?'정상':(v.error||'대기'))).join(' · ')+' · 기록 '+span+'분 · 칸 숫자 = 걸린 잔량(ETH) · 서버가 다시 켜지면 처음부터 쌓여요';
+    draw();
+  }catch(e){if(my===seq)$('stat').textContent='자료를 못 받았어요 · 10초 뒤 다시 시도'}finally{if(my===seq)busy=false}
+}
+
+function view(){
+  const W=cv.clientWidth,H=cv.clientHeight,x1=W-AX,y1=H-BX,sm=step*1000,b=meta?meta.bin:.5;
+  if(!colW)colW=Math.max(3,x1/60);
+  const liveT=cols.length?cols[cols.length-1].t+sm:Date.now();
+  const rT=endT??liveT, cP=centerP??(lastClose()??(cols.length?(cols[cols.length-1].lo+200)*b:0));
+  return {W,H,x1,y1,sm,b,rT,cP,x:t=>x1-(rT-t)/sm*colW,y:p=>y1/2-(p-cP)/b*rowH,tAt:X=>rT-(x1-X)/colW*sm,pAt:Y=>cP-(Y-y1/2)/rowH*b};
 }
 function draw(){
-  const W=cv.clientWidth,H=cv.clientHeight,dpr=Math.min(2,window.devicePixelRatio||1);
-  cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#07071a';ctx.fillRect(0,0,W,H);
-  if(!data||!cols.length){ctx.fillStyle='#8a8fb0';ctx.fillText('호가 기록을 모으는 중이에요 (10초마다 한 칸)',16,24);return}
-  const AX=58,BX=16,PR=Math.min(70,W*.16),plotW=W-AX-PR,plotH=H-BX-4,b=data.bin;
-  const now=data.now,t0=now-minutes*60000,step=data.step*1000;
-  // 세로 범위: 보이는 1분봉 고저(없으면 중간 가격) 기준
-  let lo=Infinity,hi=-Infinity;for(const k of candles.values()){if(k[0]>=t0){lo=Math.min(lo,k[3]);hi=Math.max(hi,k[2])}}
-  if(!isFinite(lo)){for(const c of cols){const m=(c.lo+data.rows/2)*b;lo=Math.min(lo,m);hi=Math.max(hi,m)}}
-  const mid=(lo+hi)/2,half=Math.max((hi-lo)/2*1.6,mid*.004)/zoom,pLo=mid-half,pHi=mid+half;
-  const y=p=>4+(pHi-p)/(pHi-pLo)*plotH, x=t=>AX+(t-t0)/(now-t0)*plotW;
-  // 히트맵: 화면 해상도 그리드에 칸을 칠함
-  const rowsPx=Math.ceil((pHi-pLo)/b), img=ctx.createImageData(Math.max(1,cols.length),Math.max(1,rowsPx)), px=img.data, top=Math.floor(pHi/b);
-  // 보이는 칸만으로 대비를 늘림: 하위 35% → 바탕, 상위 0.5% → 노랑
-  const hist=new Uint32Array(256);let nz=0;
-  for(const c of cols)for(let r=0;r<rowsPx;r++){const k=top-r-c.lo;const v=k>=0&&k<c.u.length?c.u[k]:0;if(v){hist[v]++;nz++}}
-  const pct=q=>{let s=0,t=q*nz;for(let i=1;i<256;i++){s+=hist[i];if(s>=t)return i}return 255};
-  const vlo=pct(.35),vhi=Math.max(vlo+1,pct(.995)),map=new Uint8Array(256);
-  for(let i=1;i<256;i++)map[i]=Math.round(255*Math.min(1,Math.max(0,(i-vlo)/(vhi-vlo))));
-  cols.forEach((c,i)=>{for(let r=0;r<rowsPx;r++){const k=top-r-c.lo;const v=map[k>=0&&k<c.u.length?c.u[k]:0];const o=(r*cols.length+i)*4;px[o]=LUT[v*4];px[o+1]=LUT[v*4+1];px[o+2]=LUT[v*4+2];px[o+3]=255}});
-  const off=document.createElement('canvas');off.width=img.width;off.height=img.height;off.getContext('2d').putImageData(img,0,0);
-  ctx.imageSmoothingEnabled=false;
-  const xa=x(cols[0].t),xb=x(cols[cols.length-1].t+step);
-  ctx.drawImage(off,0,0,img.width,img.height,xa,y(top*b+b/2),xb-xa,y((top-rowsPx)*b+b/2)-y(top*b+b/2));
-  // 1분봉
-  const cw=Math.max(1,plotW/(minutes)*.6);
-  for(const k of candles.values()){if(k[0]<t0)continue;const cx=x(k[0]+30000),up=k[4]>=k[1];ctx.strokeStyle=ctx.fillStyle=up?'#e6fff5':'#ff6b8a';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(cx,y(k[2]));ctx.lineTo(cx,y(k[3]));ctx.stroke();const yo=y(k[1]),yc=y(k[4]);ctx.fillRect(cx-cw/2,Math.min(yo,yc),cw,Math.max(1,Math.abs(yc-yo)))}
-  // 오른쪽: 지금 호가 (가장 최근 칸)
-  const last=cols[cols.length-1],L=Math.log1p(data.vmax/1000);let mx=1;for(let r=0;r<rowsPx;r++){const k=top-r-last.lo;if(k>=0&&k<last.u.length)mx=Math.max(mx,last.u[k])}
-  for(let r=0;r<rowsPx;r++){const k=top-r-last.lo;const v=k>=0&&k<last.u.length?last.u[k]:0;if(!v)continue;const p=(top-r)*b,w=Math.expm1(v/255*L)/Math.expm1(mx/255*L)*(PR-6);const lc=candles.size?[...candles.values()].pop()[4]:p;ctx.fillStyle=p<lc?'rgba(94,201,140,.85)':'rgba(255,120,150,.85)';ctx.fillRect(W-PR+2,y(p+b/2),w,Math.max(1,y(p-b/2)-y(p+b/2)-.5))}
-  // 축
-  ctx.fillStyle='#07071a';ctx.fillRect(0,0,AX,H);ctx.fillRect(0,H-BX,W,BX);
-  ctx.font='11px ui-monospace,Menlo,monospace';ctx.fillStyle='#8a8fb0';ctx.textAlign='right';
-  const tick=[0.5,1,2,5,10,20,50].find(s=>(pHi-pLo)/s<plotH/28)||100;
-  for(let p=Math.ceil(pLo/tick)*tick;p<=pHi;p+=tick){const yy=y(p);ctx.fillText(p.toFixed(tick<1?1:0),AX-6,yy+4);ctx.fillStyle='rgba(138,143,176,.12)';ctx.fillRect(AX,yy,plotW,1);ctx.fillStyle='#8a8fb0'}
-  ctx.textAlign='center';const tt=minutes<=60?10:minutes<=180?30:60;
-  for(let t=Math.ceil(t0/(tt*60000))*tt*60000;t<=now;t+=tt*60000)ctx.fillText(fmt(t),x(t),H-3);
-  if(candles.size){const lc=[...candles.values()].pop()[4],yy=y(lc);ctx.fillStyle='#fde725';ctx.fillRect(AX,yy,plotW,1);ctx.textAlign='right';ctx.fillStyle='#07071a';ctx.fillRect(0,yy-8,AX-2,16);ctx.fillStyle='#fde725';ctx.fillText(lc.toFixed(2),AX-6,yy+4)}
-  draw.map={x,y,pLo,pHi,AX,plotW,t0,now,step,top,b};
+  const dpr=Math.min(3,window.devicePixelRatio||1),W=cv.clientWidth,H=cv.clientHeight;
+  if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#0e0f12';ctx.fillRect(0,0,W,H);
+  if(!meta)return;
+  const v=view(),{x1,y1,sm,b,x,y}=v;
+  if(!cols.length){ctx.fillStyle='#868b98';ctx.font='13px sans-serif';ctx.textAlign='left';ctx.fillText('호가 기록을 모으는 중이에요 (10초마다 한 칸)',14,24)}
+  const tL=v.tAt(0)-sm,tR=v.rT;const vis=cols.filter(c=>c.t>=tL&&c.t<=tR);
+  const rTop=Math.ceil(v.pAt(0)/b)+1,rBot=Math.floor(v.pAt(y1)/b)-1,nR=Math.max(1,rTop-rBot+1);
+  ctx.save();ctx.beginPath();ctx.rect(0,0,x1,y1);ctx.clip();
+  if(vis.length){
+    const t0=vis[0].t,nC=Math.round((vis[vis.length-1].t-t0)/sm)+1;
+    // 대비: 보이는 칸 중 하위 35%는 바탕, 상위 0.5%는 가장 밝게
+    const hist=new Uint32Array(256);let nz=0;
+    for(const c of vis)for(let r=rBot;r<=rTop;r++){const k=r-c.lo;if(k>=0&&k<c.c.length){const z=c.c[k]&32767;if(z){hist[z>>7]++;nz++}}}
+    const pct=q=>{let s=0;const t=q*nz;for(let i=0;i<256;i++){s+=hist[i];if(s>=t)return i<<7}return 32767};
+    const lo=pct(.35),hi=Math.max(lo+128,pct(.995)+127);
+    const img=ctx.createImageData(nC,nR),px=img.data;
+    for(let o=0;o<px.length;o+=4){px[o]=14;px[o+1]=15;px[o+2]=18;px[o+3]=255}
+    for(const c of vis){const i=Math.round((c.t-t0)/sm);for(let j=0;j<nR;j++){const k=rTop-j-c.lo;const code=k>=0&&k<c.c.length?c.c[k]:0;if(!code)continue;const o=(j*nC+i)*4;
+      const f=Math.min(255,Math.max(0,Math.round(((code&32767)-lo)/(hi-lo)*255))),L=pal==='mono'?LM:(code&32768?LA:LB);px[o]=L[f*3];px[o+1]=L[f*3+1];px[o+2]=L[f*3+2]}}
+    const off=document.createElement('canvas');off.width=nC;off.height=nR;off.getContext('2d').putImageData(img,0,0);
+    ctx.imageSmoothingEnabled=false;const ya=y(rTop*b+b/2);
+    ctx.drawImage(off,x(t0),ya,nC*colW,nR*rowH);
+    // 확대하면 칸 경계와 숫자
+    if(colW>=18&&rowH>=10){ctx.fillStyle='rgba(14,15,18,.55)';
+      for(let i=0;i<=nC;i++)ctx.fillRect(Math.round(x(t0+i*sm))-.5,0,1,y1);
+      for(let j=0;j<=nR;j++)ctx.fillRect(0,Math.round(ya+j*rowH)-.5,x1,1)}
+    if(colW>=34&&rowH>=14&&vis.length*nR<8000){
+      ctx.font=Math.min(14,Math.floor(rowH*.62))+'px ui-monospace,Menlo,monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='rgba(235,238,245,.85)';
+      for(const c of vis){const cx=x(c.t)+colW/2;if(cx<-colW||cx>x1+colW)continue;for(let r=rBot;r<=rTop;r++){const k=r-c.lo;const code=k>=0&&k<c.c.length?c.c[k]:0;if(code)ctx.fillText(fq(qty(code)),cx,y(r*b))}}}
+  }
+  // 1분봉과 거래량
+  const ks=[...candles.values()].filter(k=>x(k[0]+60000)>0&&x(k[0])<x1).sort((a,b)=>a[0]-b[0]);
+  const span=60000/sm*colW,big=span>=22,bw=Math.max(1,span*(big?.62:.7));
+  const VH=Math.min(90,y1*.14);let vmx=0;for(const k of ks)vmx=Math.max(vmx,k[5]);
+  for(const k of ks){const cx=x(k[0])+span/2,up=k[4]>=k[1],col=up?'#3fcfae':'#e5484d';
+    if(vmx){const h=k[5]/vmx*VH;ctx.fillStyle=up?'rgba(63,207,174,.7)':'rgba(229,72,77,.7)';ctx.fillRect(cx-bw/2,y1-h,bw,h)}
+    ctx.strokeStyle=col;ctx.lineWidth=big?1.5:1;
+    const yo=y(k[1]),yc=y(k[4]),yt=Math.min(yo,yc),yb=Math.max(yo,yc);
+    ctx.beginPath();ctx.moveTo(cx,y(k[2]));ctx.lineTo(cx,yt);ctx.moveTo(cx,yb);ctx.lineTo(cx,y(k[3]));ctx.stroke();
+    if(big){ctx.fillStyle=up?'rgba(63,207,174,.22)':'rgba(229,72,77,.22)';ctx.fillRect(cx-bw/2,yt,bw,Math.max(1,yb-yt));ctx.strokeRect(cx-bw/2,yt,bw,Math.max(1,yb-yt))}
+    else{ctx.fillStyle=col;ctx.fillRect(cx-bw/2,yt,bw,Math.max(1,yb-yt))}}
+  ctx.restore();
+  // 오른쪽 가격축
+  ctx.fillStyle='#121317';ctx.fillRect(x1,0,AX,v.H);ctx.fillRect(0,y1,v.W,BX);
+  ctx.font='12px ui-monospace,Menlo,monospace';ctx.textAlign='right';ctx.textBaseline='middle';ctx.fillStyle='#868b98';
+  const per=b/rowH,tick=[.5,1,2,2.5,5,10,20,25,50,100].find(s=>s/per>=36)||200;
+  for(let p=Math.ceil(v.pAt(y1)/tick)*tick;p<=v.pAt(0);p+=tick){const yy=y(p);if(yy<8||yy>y1-6)continue;ctx.fillText(p.toFixed(1),v.W-8,yy)}
+  const lc=lastClose();
+  if(lc!=null){const yy=y(lc);if(yy>0&&yy<y1){const last=ks[ks.length-1],upc=last?last[4]>=last[1]:true;ctx.strokeStyle='rgba(255,255,255,.35)';ctx.lineWidth=1;ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle=upc?'#1f8f75':'#c93a3f';ctx.beginPath();ctx.roundRect?ctx.roundRect(x1+2,yy-10,AX-4,20,10):ctx.rect(x1+2,yy-10,AX-4,20);ctx.fill();ctx.fillStyle='#fff';ctx.textAlign='center';ctx.fillText(lc.toFixed(2),x1+AX/2,yy)}}
+  // 아래 시간축
+  ctx.textAlign='center';ctx.fillStyle='#868b98';
+  const mpp=sm/colW/60000,tt=[1,2,5,10,15,30,60,120].find(m=>m/mpp>=64)||240;
+  for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-30)continue;ctx.fillText(hm(t),xx,y1+BX/2)}
+  if(endT==null){ctx.textAlign='right';ctx.fillStyle='#dfe2ea';ctx.fillText('지금',x1-2,y1+BX/2)}
+  draw.v=v;
 }
-function showTip(ev){
-  const m=draw.map;if(!m||!cols.length)return;const r=cv.getBoundingClientRect(),X=ev.clientX-r.left,Y=ev.clientY-r.top;
-  if(X<m.AX||X>m.AX+m.plotW){tip.style.display='none';return}
-  const p=m.pHi-(Y-4)/(cv.clientHeight-20)*(m.pHi-m.pLo),t=m.t0+(X-m.AX)/m.plotW*(m.now-m.t0);
-  let c=cols[0];for(const k of cols)if(k.t<=t)c=k;const kk=Math.round(p/m.b)-c.lo,v=kk>=0&&kk<c.u.length?c.u[kk]:0;
-  const est=v?1000*Math.expm1(v/255*Math.log1p(data.vmax/1000)):0;
-  tip.textContent=fmt(c.t)+' · '+p.toFixed(1)+' · 약 $'+usd(est);tip.style.display='block';tip.style.left=Math.min(X+12,cv.clientWidth-170)+'px';tip.style.top=Math.max(0,Y-30)+'px';
-}
-cv.addEventListener('pointermove',showTip);cv.addEventListener('pointerdown',showTip);cv.addEventListener('pointerleave',()=>tip.style.display='none');
-document.querySelectorAll('#range button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#range button').forEach(z=>z.setAttribute('aria-pressed',z===bt));minutes=+bt.dataset.m;load(true)});
+
+// 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
+const pts=new Map();let moved=0,prev=null;
+const spread=()=>{const a=[...pts.values()];return {dx:Math.abs(a[0].x-a[1].x),dy:Math.abs(a[0].y-a[1].y),mx:(a[0].x+a[1].x)/2,my:(a[0].y+a[1].y)/2}};
+function zoomAt(fx,fy,mx,my){const v=draw.v;if(!v)return;
+  const ncw=Math.min(180,Math.max(1.5,colW*fx)),nrh=Math.min(70,Math.max(.8,rowH*fy));
+  if(endT!=null){const tm=v.tAt(mx);endT=tm+(v.x1-mx)/ncw*v.sm}
+  if(centerP!=null){const pm=v.pAt(my);centerP=pm+(my-v.y1/2)/nrh*v.b}
+  colW=ncw;rowH=nrh;draw()}
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);const r=cv.getBoundingClientRect();pts.set(e.pointerId,{x:e.clientX-r.left,y:e.clientY-r.top});moved=0;prev=pts.size===2?spread():null});
+cv.addEventListener('pointermove',e=>{if(!pts.has(e.pointerId))return;const r=cv.getBoundingClientRect(),p={x:e.clientX-r.left,y:e.clientY-r.top},o=pts.get(e.pointerId);pts.set(e.pointerId,p);const v=draw.v;if(!v)return;
+  if(pts.size===1){const dx=p.x-o.x,dy=p.y-o.y;moved+=Math.abs(dx)+Math.abs(dy);if(moved<6)return;tip.style.display='none';
+    endT=(endT??v.rT)-dx/colW*v.sm;centerP=(centerP??v.cP)+dy/rowH*v.b;draw()}
+  else if(pts.size===2&&prev){const s=spread();moved=99;zoomAt(prev.dx>40?s.dx/prev.dx:1,prev.dy>40?s.dy/prev.dy:1,s.mx,s.my);prev=s}});
+const up=e=>{if(pts.has(e.pointerId)&&pts.size===1&&moved<6)showTip(pts.get(e.pointerId));pts.delete(e.pointerId);prev=pts.size===2?spread():null};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();const r=cv.getBoundingClientRect(),f=Math.exp(-e.deltaY*.002);zoomAt(f,f,e.clientX-r.left,e.clientY-r.top)},{passive:false});
+function showTip(p){const v=draw.v;if(!v||p.x>v.x1||p.y>v.y1){tip.style.display='none';return}
+  const t=v.tAt(p.x),pr=v.pAt(p.y),row=Math.round(pr/v.b);let c=null;for(const k of cols)if(k.t<=t&&t<k.t+v.sm)c=k;
+  const code=c&&row-c.lo>=0&&row-c.lo<c.c.length?c.c[row-c.lo]:0;
+  tip.textContent=(c?hm(c.t):hm(t))+' · '+(row*v.b).toFixed(1)+' · '+(code?(code&32768?'매도':'매수')+' 잔량 '+fq(qty(code))+' ETH':'잔량 없음');
+  tip.style.display='block';tip.style.left=Math.max(0,Math.min(p.x+12,v.x1-210))+'px';tip.style.top=Math.max(0,p.y-34)+'px'}
+
+document.querySelectorAll('#steps button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#steps button').forEach(z=>z.setAttribute('aria-pressed',z===bt));const ns=+bt.dataset.s;colW=colW*ns/step;step=ns;endT=null;load(true)});
 document.querySelectorAll('.chip').forEach(bt=>bt.onclick=()=>{const on=bt.getAttribute('aria-pressed')!=='true';const nv=[...document.querySelectorAll('.chip')].filter(z=>z===bt?on:z.getAttribute('aria-pressed')==='true').map(z=>z.dataset.v);if(!nv.length)return;bt.setAttribute('aria-pressed',on);venues=nv;load(true)});
-$('gam').oninput=e=>{gamma=+e.target.value;LUT=lut(gamma);draw()};
-$('zin').onclick=()=>{zoom=Math.min(8,zoom*1.4);draw()};$('zout').onclick=()=>{zoom=Math.max(.3,zoom/1.4);draw()};$('zauto').onclick=()=>{zoom=1;draw()};
+document.querySelectorAll('#pal button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#pal button').forEach(z=>z.setAttribute('aria-pressed',z===bt));pal=bt.dataset.p;draw()});
+$('gam').oninput=e=>{gamma=+e.target.value;mkLut();draw()};
+$('zin').onclick=()=>{const v=draw.v;if(v)zoomAt(1.6,1.6,v.x1,v.y1/2)};
+$('zout').onclick=()=>{const v=draw.v;if(v)zoomAt(1/1.6,1/1.6,v.x1,v.y1/2)};
+$('live').onclick=()=>{endT=null;centerP=null;colW=0;rowH=5;tip.style.display='none';draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};
 new ResizeObserver(fit).observe(document.body);
-load(true).then(fit);timer=setInterval(()=>load(false),10000);
+load(true).then(fit);setInterval(()=>load(false),10000);
 }
 </script>
 </body>
