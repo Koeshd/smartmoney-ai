@@ -128,6 +128,7 @@ class Heatmap:
         self.flow = {}       # minute ms -> [buy ETH, sell ETH, {footprint row: ETH}] from Bybit trades
         self.rec = []        # [start ms, last ms] spans during which every Bybit trade was received
         self.spot_delta = {} # minute ms -> (taker buy - taker sell, volume) in ETH from Binance spot klines
+        self.spot_error = None
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -319,7 +320,7 @@ class Heatmap:
         cs = sorted(list(self.candles.items()))
         cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
         return dict(bin=BIN, rows=2 * HALF + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
-                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(),
+                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec)),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 
     def apply_ws(self, msg):
@@ -414,8 +415,6 @@ class Heatmap:
             try:
                 async with session.get(CANDLES.format(n=300)) as r:
                     self.add_candles(await r.json(content_type=None))
-                async with session.get(SPOT_KLINES.format(n=400)) as r:
-                    self.add_spot_klines(await r.json(content_type=None))
             except Exception:
                 pass
             while True:
@@ -425,10 +424,14 @@ class Heatmap:
                 res = await asyncio.gather(*(self.fetch(session, v, u) for v, u in SOURCES.items()))
                 self.add_column(t, {v: b for v, b in res if b})
                 try:
-                    async with session.get(CANDLES.format(n=3)) as r:
+                    async with session.get(CANDLES.format(n=3 if len(self.candles) >= 250 else 300)) as r:
                         self.add_candles(await r.json(content_type=None))
-                    if t % 30_000 == 0:
-                        async with session.get(SPOT_KLINES.format(n=3)) as r:
-                            self.add_spot_klines(await r.json(content_type=None))
                 except Exception:
                     pass
+                try:
+                    if len(self.spot_delta) < 300 or t % 30_000 == 0:   # backfill until it succeeds, then top up
+                        async with session.get(SPOT_KLINES.format(n=400 if len(self.spot_delta) < 300 else 3)) as r:
+                            self.spot_error = None if r.status == 200 else f'HTTP {r.status}'
+                            self.add_spot_klines(await r.json(content_type=None))
+                except Exception as ex:
+                    self.spot_error = type(ex).__name__
