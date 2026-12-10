@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-import harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
+import book_heatmap, harmonic_detector, knn_navigator, rf_alerts, rf_cloud_eval, smc_learning, trend_detector
 VERSION='V50.1.35-REAL-CVD'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
@@ -8712,6 +8712,34 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()}
 
 PAGE=PAGE.replace('__RF_MODEL_DEFAULTS__',json.dumps(rf_alerts.MODEL_CONFIG)).replace('__RF_LIVE_BARS__',str(rf_alerts.LIVE_BARS))
 
+HEATMAP_PAGE=Path(__file__).with_name('heatmap-page.html')
+
+def add_heatmap(app,run=True,heat=None):
+    """Public ETH order-book heatmap page. Columns live in memory only; no database writes."""
+    heat=heat or book_heatmap.Heatmap()
+    async def page(req):
+        return web.Response(text=HEATMAP_PAGE.read_text(encoding='utf-8'),content_type='text/html',headers={'Cache-Control':'no-store'})
+    async def api(req):
+        q=req.query
+        def num(k,lo,hi,cast=float):
+            try:v=cast(q[k])
+            except (KeyError,ValueError):return None
+            return v if lo<=v<=hi and math.isfinite(v) else None
+        minutes=int(num('minutes',5,360) or 60)
+        venues=[v for v in q.get('venues','').split(',') if v in book_heatmap.SOURCES] or list(book_heatmap.SOURCES)
+        since=num('since',0,1e14);vmax=num('vmax',1,1e12)
+        body=await asyncio.to_thread(heat.payload,minutes,venues,int(since) if since is not None else None,vmax if since is not None else None)
+        return web.json_response(body,headers={'Cache-Control':'no-store'})
+    async def heat_life(app):
+        task=None
+        if run:task=asyncio.create_task(heat.loop(lambda:ClientSession(timeout=ClientTimeout(total=6))))
+        yield
+        if task:
+            task.cancel();await asyncio.gather(task,return_exceptions=True)
+    app.router.add_get('/heatmap',page)
+    app.router.add_get('/api/heatmap',api)
+    app.cleanup_ctx.append(heat_life)
+
 def make_app(e,password='',run=True,*,eth=None):
     app=web.Application(client_max_size=65536);state_cache={}
     chart_models={'trend-detector':(trend_detector.build,420),'harmonic-detector':(harmonic_detector.build,5000),
@@ -9303,6 +9331,7 @@ def make_app(e,password='',run=True,*,eth=None):
             raise web.HTTPMovedPermanently(location='/eth/')
         app.router.add_get('/eth',eth_link)
         app.add_subapp('/eth',make_app(eth,password,run))
+        add_heatmap(app,run)
     return app
 
 if __name__=='__main__':
