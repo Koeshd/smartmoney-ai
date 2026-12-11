@@ -3819,8 +3819,7 @@ def capture_bonus_trial(e,t):
         e.bonus_trial_stamps[tf]=stamp
 
 
-def harmonic_alert_text(e,p,report):
-    tf=HARMONIC_ALERT_TF
+def harmonic_alert_text(e,p,report,tf=HARMONIC_ALERT_TF):
     side='🟢 상승 반전' if p['side']==1 else '🔴 하락 반전'
     pts=' → '.join(f"{x['label']} {x['price']:,.2f}" for x in p['points'])
     d=p['points'][-1]['price']
@@ -3839,21 +3838,24 @@ def harmonic_alert_pick(pats,seen,expected,tf=HARMONIC_ALERT_TF):
     return fresh,seen|{x['id'] for x in pats}
 
 async def harmonic_alert_loop(e):
-    """Telegram alert when the site's AI harmonic study confirms a new pattern on ETH 1-minute candles."""
-    tf=HARMONIC_ALERT_TF;seen=None
+    """Telegram alert when the site's AI harmonic study confirms a new pattern, on every chart timeframe."""
+    seen={tf:None for tf in TFS};checked={}
     while True:
         try:
             if e.telegram and e.research_alerts.get('harmonic'):
-                cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
-                rows=e.rows(tf,cutoff,5000)
-                if rows and rows[-1]['s']==expected:
+                for tf in TFS:
+                    cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
+                    if checked.get(tf)==expected:continue
+                    rows=e.rows(tf,cutoff,5000)
+                    if not rows or rows[-1]['s']!=expected:continue
                     report=await asyncio.to_thread(harmonic_detector.build,rows,tf,expected=expected)
-                    fresh,seen=harmonic_alert_pick(report.get('patterns') or [],seen,expected,tf)
+                    fresh,seen[tf]=harmonic_alert_pick(report.get('patterns') or [],seen[tf],expected,tf)
+                    checked[tf]=expected
                     if fresh:
                         with e.db:
-                            for x in fresh:e.queue_research('harmonic',harmonic_alert_text(e,x,report))
+                            for x in fresh:e.queue_research('harmonic',harmonic_alert_text(e,x,report,tf))
             else:
-                seen=None
+                seen={tf:None for tf in TFS};checked={}
         except (sqlite3.Error,ValueError,TypeError,KeyError):
             pass
         await asyncio.sleep(10)
@@ -5020,7 +5022,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.external_alert_since = self.confluence_alert_since
         self.confluence_alert_checked = None
         self.telegram_ready=asyncio.Event()
-        self.research_alerts={kind:kind in ('rf','harmonic','heat_ai','turn') and self.research_market for kind in RESEARCH_ALERT_PREFIX}
+        self.research_alerts={kind:kind=='harmonic' or kind in ('rf','heat_ai','turn') and self.research_market for kind in RESEARCH_ALERT_PREFIX}
         for kind in self.research_alerts:
             saved=self.db.execute('SELECT v FROM meta922 WHERE k=?',('research_alert_'+kind,)).fetchone()
             if saved is not None:self.research_alerts[kind]=saved[0]=='1'
@@ -6696,7 +6698,7 @@ __RF_PLUS_PANEL__<article><details><summary>다중 SMC 기계학습 성과</summ
 <article><h2>신호·체결·텔레그램 대조</h2>
 <input id="opsSearch" type="search" aria-label="신호 ID 검색" placeholder="텔레그램 신호 ID 검색">
 <div id="opsTrace">자료 수신 대기</div></article><article data-btc-only><a href="/auto40" style="display:block;padding:10px;color:#49d8b1;font-weight:700">V40 독립 모의 자동매매 관리 →</a><a href="/auto40#accuracy4021" style="display:block;padding:10px;color:#a8c9ff;font-weight:700">적중률 검증 바로가기 →</a></article><article id="terminal20Card"><div class="v20title"><h2>V20.1 통합 연구</h2><span class="v20badge">모의 전용</span></div><div id="terminal20Body">데이터 수집 대기</div></article><article id="fusionCard13" aria-label="통합 AI">통합 AI 수집 대기</article><article id="quality13">데이터 품질 대기</article><article><details><summary>AI 전략 경쟁 · 검증 현황</summary><div id="duel13"></div></details></article><article class="perfpanel1220"><div class="titlebar"><h2>엔진별 성적표</h2><span class="muted" id="perfAt1220">대기</span></div><div class="perfcontrols1220"><select id="perfTf1220" aria-label="성과 시간봉"><option value="all">전체 시간봉</option><option value="1">1분봉</option><option value="3">3분봉</option><option value="5">5분봉</option></select><select id="perfGroup1220" aria-label="연구 엔진"><option value="main">주요 연구</option><option value="all">모든 엔진</option><option value="lab">전략 실험</option><option value="validation">독립 검증</option><option value="ai">AI 비교</option></select></div><a href="/accuracy-v42">3분봉 적중률 비교</a><div id="perfBoard1220"></div><details><summary>성과 계산 기준</summary><p class="muted">승률은 비용 반영 순수익 양수 / 유효 종료 체결. TP율과 다릅니다. 방향은 신호 마감 뒤 한 봉을 건너뛴 다음 전체 봉 시가(실제 등록 시각이 더 늦으면 그 이후 첫 전체 봉) 대비 1봉·3봉 종가의 방향 일치율입니다. 보합은 미적중, 미체결도 방향 평가 가능, 공백·미완료 봉 제외. 등록 시각 없는 기존 기록은 봉 기준 근사. 같은 시간·방향의 방향 표본 및 동일 매매 계획은 중복 제거. 엔진끼리 표본이 겹치므로 합산하지 않습니다. 최근 30일, 엔진당 최신 최대 2,000후보. 20건 미만은 잠정 표본입니다.</p></details></article><article><h2>시장 방향 AI</h2><div id="perfForecast1220"></div><small>기존 5·15·30분 상승·중립·하락 분류의 과거 사전 예측 적중률. 매매 승률과 별개.</small></article><article><details id="perfDiagnostics1220"><summary>상세 분석 · 데이터 상태 · 기존 성적표</summary><article><div class="titlebar"><h2>🧠 AI 시장 판단</h2><span class="tag">독립 연구</span></div><div class="compsel"><select id="marketTf930" aria-label="분석 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="marketTier930" aria-label="국면 경쟁 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="diag931"></div><details><summary>🐋 V12 실제 수급 · AI 비교</summary><div id="flow1200"></div></details><details><summary>👑 V11 체결 순서 · 독립 검증</summary><div id="v1100"></div></details><details><summary>🧠 V10 장기 학습 · 검증 센터</summary><div id="v1000"></div></details><details><summary>🧪 V9.4.0 전략 개선 실험실</summary><div id="lab940"></div></details><details><summary>📋 기존 시장·수급 상세</summary><div id="market930"></div></details><details><summary>국면별 전략 경쟁</summary><div id="rank930"></div></details><details><summary>신호 등급 성적</summary><div id="grades930"></div></details></article><article><h2>🔮 5·15·30분 방향 연구</h2><div id="forecast930"></div><details><summary>💧 유동성 첫 도달 연구 (30분)</summary><div id="route930"></div></details><small>1분 확정봉 기반 · ±0.05% 중립 · 수익 확률 아님 · 유사 사례 20개 이상에서만 표시 · 실제 예측 검증 전 연구용</small></article><article><div class="titlebar"><h2>🏆 AI 전략 경쟁</h2><span class="tag">모의 검증</span></div><div class="compsel"><select id="compTf" aria-label="경쟁 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="compTier" aria-label="연구 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="compBoard"></div><details><summary>신규 신호 우선순위 검증</summary><div id="compCohorts"></div></details><small>신호는 차단하지 않음 · 선두는 최근 30일, 종료 40건 및 5일 이상, 평균 순수익과 일별 보수 점수가 모두 양수일 때만 선정 · 모의 결과</small></article><article><h2>시간봉 준비 상태</h2><div id="scanReady"></div><div id="scanStatus"></div></article><article><details><summary>실시간 SMC 진단</summary><div id="research903"></div></details><details><summary>보조 AI · 수집 품질</summary><div id="research904"></div></details><details><summary>기존 다중 전략 성적표</summary><div id="multi915"></div></details><details><summary>데이터 수집</summary><div id="data"></div></details><details><summary>신호 차단 통계</summary><div id="blocks"></div></details><small>스마트머니 의도는 공개 데이터로 확인할 수 없음 · 관측 기반 후보</small></article></details></article></section>
-<section id="page-alerts" class="page" hidden><h2>알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>텔레그램 연구 알림</h2><form id="researchAlertForm"><label class="researchAlertChoice" data-eth-only><span>RF 강화 (ETH 1분)</span><input id="researchAlertRf" type="checkbox" disabled></label><label class="researchAlertChoice"><span>반전 AI 후보</span><input id="researchAlertReversal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>다중 SMC 기계학습 후보</span><input id="researchAlertMulti" type="checkbox" disabled></label><label class="researchAlertChoice"><span>XGBoost 반전 연구 후보</span><input id="researchAlertXgb" type="checkbox" disabled></label><label class="researchAlertChoice"><span>VWAP·수급 종합 LONG/SHORT</span><input id="researchAlertConfluence" type="checkbox" disabled></label><label class="researchAlertChoice" data-btc-only><span>외부시장 종합 LONG/SHORT</span><input id="researchAlertExternal" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>AI 하모닉 패턴 · 1분</span><input id="researchAlertHarmonic" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>히트맵 AI 롱·숏 · 1분</span><input id="researchAlertHeatAi" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>급등락 변곡점 · 1분</span><input id="researchAlertTurn" type="checkbox" disabled></label><div class="bar"><button id="saveResearchAlerts" type="submit" disabled>연구 알림 저장</button><small>관리자 비밀번호 필요</small></div><div id="researchAlertStatus" class="statusline" role="status" aria-live="polite"></div></form></article><article data-btc-only><h2>텔레그램 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
+<section id="page-alerts" class="page" hidden><h2>알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>텔레그램 연구 알림</h2><form id="researchAlertForm"><label class="researchAlertChoice" data-eth-only><span>RF 강화 (ETH 1분)</span><input id="researchAlertRf" type="checkbox" disabled></label><label class="researchAlertChoice"><span>반전 AI 후보</span><input id="researchAlertReversal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>다중 SMC 기계학습 후보</span><input id="researchAlertMulti" type="checkbox" disabled></label><label class="researchAlertChoice"><span>XGBoost 반전 연구 후보</span><input id="researchAlertXgb" type="checkbox" disabled></label><label class="researchAlertChoice"><span>VWAP·수급 종합 LONG/SHORT</span><input id="researchAlertConfluence" type="checkbox" disabled></label><label class="researchAlertChoice" data-btc-only><span>외부시장 종합 LONG/SHORT</span><input id="researchAlertExternal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>AI 하모닉 패턴 · 전 분봉 (1·3·5·15·60·240분)</span><input id="researchAlertHarmonic" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>히트맵 AI 롱·숏 · 1분</span><input id="researchAlertHeatAi" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>급등락 변곡점 · 1분</span><input id="researchAlertTurn" type="checkbox" disabled></label><div class="bar"><button id="saveResearchAlerts" type="submit" disabled>연구 알림 저장</button><small>관리자 비밀번호 필요</small></div><div id="researchAlertStatus" class="statusline" role="status" aria-live="polite"></div></form></article><article data-btc-only><h2>텔레그램 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
 <section id="page-menu" class="page" hidden><article><h2>운영·데모 주문</h2><div id="terminalStatus50">연결 상태 확인 중</div>
 <details id="demoPanel50" hidden><summary>Bybit 데모 관리자</summary>
 <form id="demoForm50"><label for="demoRef50">성과 통과 신호 ID 또는 데모 주문 번호</label>
@@ -9081,6 +9083,7 @@ def make_app(e,password='',run=True,*,eth=None):
             tasks.append(asyncio.create_task(e.terminal20.burst.loop()))
             tasks.append(asyncio.create_task(e.terminal20.ensemble.loop()))
             tasks.append(asyncio.create_task(confluence_alert_loop(e)))
+            tasks.append(asyncio.create_task(harmonic_alert_loop(e)))
             tasks.append(asyncio.create_task(smc_learning_loop(e)))
             tasks.append(asyncio.create_task(toobit_paper_loop(e)))
             tasks.append(asyncio.create_task(bybit_score_loop(e)))
