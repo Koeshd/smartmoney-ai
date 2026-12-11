@@ -194,11 +194,12 @@ def _forming(swings, candles, atr, step):
             continue
         # D candidate: the first bar with the most extreme price since C (towards D). It becomes a pivot once
         # `radius` later bars have closed without going further.
-        d_price = d_wait = None
+        d_price = d_wait = d_s = None
         if after:
             towards = [(candle.h if side == -1 else candle.l) * side for candle in after]
             first = towards.index(min(towards))
             d_price = after[first].h if side == -1 else after[first].l
+            d_s = after[first].s
             d_wait = max(0, radius - (len(after) - 1 - first))
         for key, name, bands in FAMILIES:
             b_low, b_high = _band(bands[0], BAND_TOLERANCE)
@@ -217,7 +218,7 @@ def _forming(swings, candles, atr, step):
             item = dict(
                 id=f'{key}-{side}-{points[0].s}-{points[-1].s}', type=key, name=name, side=side,
                 s=last.s, fit=fit, prz=sorted((near * side, far * side)),
-                touched=low_since is not None and low_since <= near, radius=radius, d_price=d_price, d_wait=d_wait,
+                touched=low_since is not None and low_since <= near, radius=radius, d_price=d_price, d_wait=d_wait, d_s=d_s,
                 points=[dict(label=label, s=point.s, price=point.price) for label, point in zip('XABC', points)],
             )
             if side not in best or fit > best[side]['fit']:
@@ -377,6 +378,9 @@ def _replay(candles, step):
             if train is not None and train is not match:
                 pending.append(Evaluation(expires, candle.c, atr, train, None, baseline, True, False, None))
     forming = _forming(swings, candles, atr if contiguous >= ATR_LENGTH else 0., step) if candles else []
+    # A forming pattern whose D candidate is already the D of a drawn pattern on the same side adds nothing.
+    drawn = {(p['side'], p['points'][-1]['s']) for p in patterns}
+    forming = [item for item in forming if (item['side'], item['d_s']) not in drawn]
     return model, validation, patterns, candidates, scored, forming
 
 

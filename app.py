@@ -3827,6 +3827,9 @@ def harmonic_alert_text(e,p,report,tf=HARMONIC_ALERT_TF):
             f"\nD {d:,.2f} · 모양 일치 {p['fit']:.0%}"
             f"\n{pts}\n1년 검증 반전 비율 약 {p['score']:.0%} (AI 점수 없음) · 수익 보장 아님")
 
+def harmonic_alert_key(p):
+    return (p['side'],tuple(round(x['price'],8) for x in p['points']))
+
 def harmonic_alert_pick(pats,seen,expected,tf=HARMONIC_ALERT_TF):
     """New patterns confirmed on the latest closed bar. The first call only remembers what is already drawn."""
     if seen is None:
@@ -3836,7 +3839,7 @@ def harmonic_alert_pick(pats,seen,expected,tf=HARMONIC_ALERT_TF):
 
 async def harmonic_alert_loop(e):
     """Telegram alert when the site's AI harmonic study confirms a new pattern, on every chart timeframe."""
-    seen={tf:None for tf in TFS};checked={}
+    seen={tf:None for tf in TFS};checked={};sent={}
     while True:
         try:
             if e.telegram and e.research_alerts.get('harmonic'):
@@ -3848,9 +3851,14 @@ async def harmonic_alert_loop(e):
                     report=await asyncio.to_thread(harmonic_detector.build,rows,tf,expected=expected)
                     fresh,seen[tf]=harmonic_alert_pick(report.get('patterns') or [],seen[tf],expected,tf)
                     checked[tf]=expected
+                    # The same X-A-B-C-D found on several timeframes is sent once.
+                    t=now();sent={k:v for k,v in sent.items() if t-v<6*3600000}
+                    fresh=[x for x in fresh if harmonic_alert_key(x) not in sent]
                     if fresh:
                         with e.db:
-                            for x in fresh:e.queue_research('harmonic',harmonic_alert_text(e,x,report,tf))
+                            for x in fresh:
+                                sent[harmonic_alert_key(x)]=t
+                                e.queue_research('harmonic',harmonic_alert_text(e,x,report,tf))
             else:
                 seen={tf:None for tf in TFS};checked={}
         except (sqlite3.Error,ValueError,TypeError,KeyError):

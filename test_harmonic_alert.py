@@ -30,5 +30,14 @@ class HarmonicAlertTest(unittest.TestCase):
         self.assertTrue((app.RESEARCH_ALERT_PREFIX['harmonic'] + msg).startswith('AI 하모닉 | 연구 후보 | '))
 
 
+    def test_same_points_on_two_timeframes_share_a_key(self):
+        a = pat(1, 1_800_000_000_000)
+        b = dict(a, id='other-tf', confirmed_s=a['confirmed_s'] + 120000)
+        self.assertEqual(app.harmonic_alert_key(a), app.harmonic_alert_key(b))
+        c = dict(a, points=[dict(x) for x in a['points']])
+        c['points'][0]['price'] += 1
+        self.assertNotEqual(app.harmonic_alert_key(a), app.harmonic_alert_key(c))
+
+
 if __name__ == '__main__':
     unittest.main()

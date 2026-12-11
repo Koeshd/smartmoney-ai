@@ -151,10 +151,21 @@ class HarmonicFormingWaitTests(unittest.TestCase):
         prices = [100.3 + distance / 50 for distance in range(20)]
         for left, right in zip([prices[-1], 100., 110., 103.82], [100., 110., 103.82, 108.10]):
             prices.extend(left + (right - left) * part / 6 for part in range(1, 7))
-        prices.extend([107., 105.5, 104., 103.2, 102.6, 102.9, 103.1])
+        prices.extend([107., 105.5, 104., 103.2, 102.6, 102.9])
         detector._report.cache_clear()
         items = [item for item in detector.build(make_bars(prices), 1)['forming'] if item['side'] == 1]
         self.assertTrue(items)
         item = items[0]
         self.assertAlmostEqual(item['d_price'], 102.6 - .02)
-        self.assertEqual(item['d_wait'], max(0, item['radius'] - 2))
+        self.assertEqual(item['d_wait'], item['radius'] - 1)
+
+    def test_forming_pattern_is_hidden_once_its_d_is_drawn(self):
+        prices = [100.3 + distance / 50 for distance in range(20)]
+        for left, right in zip([prices[-1], 100., 110., 103.82], [100., 110., 103.82, 108.10]):
+            prices.extend(left + (right - left) * part / 6 for part in range(1, 7))
+        prices.extend([107., 105.5, 104., 103.2, 102.6, 102.9, 103.1])
+        detector._report.cache_clear()
+        report = detector.build(make_bars(prices), 1)
+        drawn = {(p['side'], p['points'][-1]['s']) for p in report['patterns']}
+        self.assertTrue(drawn)
+        self.assertFalse([item for item in report['forming'] if (item['side'], item['d_s']) in drawn])
