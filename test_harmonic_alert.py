@@ -22,9 +22,15 @@ class HarmonicAlertTest(unittest.TestCase):
     def test_text(self):
         e = SimpleNamespace(symbol='ETHUSDT')
         msg = app.harmonic_alert_text(e, pat(2, 1_800_000_000_000, -1), dict(horizon=12, validation=dict(model_brier=.231, baseline_brier=.244)))
-        self.assertIn('🔴 하락 반전 · 가틀리 패턴', msg)
-        self.assertIn('ETHUSDT · 1분', msg)
-        self.assertIn('1년 검증 반전 비율 약 63% (AI 점수 없음)', msg)
+        self.assertTrue(msg.startswith('🔴 SHORT (숏) · ETHUSDT · 1분\n가틀리 패턴 · 하락 반전\n'))
+        self.assertIn('1년 반전 비율 약 63%', msg)
+        self.assertNotIn('진입가', msg)                      # no entry or ATR on the pattern: no price lines
+        priced = app.harmonic_alert_text(e, dict(pat(2, 1_800_000_000_000, -1), entry=1484., atr=2.), {})
+        for line in ('📍 진입가 1,484.00', '🎯 목표가 1,482.00', '🛑 손절가 1,486.00', '최대 12봉 보유'):
+            self.assertIn(line, priced)
+        sent = app.telegram_payload('fixture', app.RESEARCH_ALERT_PREFIX['harmonic'] + priced)
+        self.assertEqual(sent['text'].split('\n')[:2], ['<b>🔴 SHORT (숏) · ETHUSDT · 1분</b>', '🦋 AI 하모닉'])
+        self.assertIn('목표가  <code>1482.00</code> · +', sent['text'])
         self.assertIn('D 1,484.00', msg)
         self.assertNotIn('학습 점수', msg)
         self.assertTrue((app.RESEARCH_ALERT_PREFIX['harmonic'] + msg).startswith('AI 하모닉 | 연구 후보 | '))

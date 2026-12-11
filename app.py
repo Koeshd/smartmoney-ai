@@ -14,6 +14,12 @@ RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중
                        'rf':'RF 강화 | 신호 | ',
                        'harmonic':'AI 하모닉 | 연구 후보 | ','heat_ai':'히트맵 AI | 연구 후보 | ','turn':'급등락 변곡점 | 연구 후보 | '}
 HARMONIC_ALERT_TF=1
+ALERT_TITLE={'reversal':'🔄 반전 AI','multi':'🧩 다중 SMC','xgb':'XGBoost 반전','confluence':'📊 VWAP·수급 종합','external':'🌐 외부시장 종합',
+             'rf':'⚡ RF 강화','harmonic':'🦋 AI 하모닉','heat_ai':'🔥 히트맵 AI','turn':'↩️ 급등락 변곡점'}
+ALERT_SIDE={1:'🟢 LONG (롱)',-1:'🔴 SHORT (숏)'}
+def alert_side_head(side,symbol,tf):
+    """First line of every research alert: the position side, the symbol and the timeframe."""
+    return f'{ALERT_SIDE[side]} · {symbol} · {tf}분'
 RF_PLUS_PANEL='''<article id="rfPlusPanel"><h2>RF 강화 · 통계 (ETH 1분)</h2>
 <label for="rfPlusPeriod">기간</label> <select id="rfPlusPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all">전체</option></select>
 <label for="rfPlusSide">방향</label> <select id="rfPlusSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
@@ -1408,9 +1414,9 @@ async def smc_learning_loop(e):
                                 if signal:
                                     p = signal
                                     side = 'LONG' if p['side']==1 else 'SHORT'
-                                    e.queue_research('multi', f'기계학습 · {side}\n{e.symbol} · {tf}분 · {STRATEGIES915[p["strategy"]]}'
-                                        f'\n{alert_time(p["s"],tf)} (봉 마감)\nTP 선도달 보정치 {p["p"]:.1%} ({p["calibration_n"]}건)'
-                                        f'\n📍 지정가 {p["lim"]:,.2f}\n🎯 목표가 {p["tp"]:,.2f}\n🛑 손절가 {p["sl"]:,.2f}\n모의 연구')
+                                    e.queue_research('multi', f'{alert_side_head(p["side"],e.symbol,tf)}\n{STRATEGIES915[p["strategy"]]}'
+                                        f'\n{alert_time(p["s"],tf)} · 확정봉\nTP 선도달 보정치 {p["p"]:.1%} ({p["calibration_n"]}건)'
+                                        f'\n\n📍 지정가 {p["lim"]:,.2f}\n🎯 목표가 {p["tp"]:,.2f}\n🛑 손절가 {p["sl"]:,.2f}\n모의 연구')
                 except (sqlite3.Error, ValueError, ArithmeticError) as exc:
                     research.error = type(exc).__name__ + ' · SMC 연구 저장 재시도 대기'
             await asyncio.sleep(3)
@@ -3699,9 +3705,10 @@ def confluence_alert_tick(e, t):
     if mark is not None:
         side = 'LONG' if mark['side'] == 1 else 'SHORT'
         regime = {1: '상승 추세', -1: '하락 추세', 0: '횡보'}[mark['regime']]
-        message = (f'{side}\n{e.symbol} · 3분 · {alert_time(stamp, 3)} (봉 마감)'
+        message = (f'{alert_side_head(mark["side"], e.symbol, 3)}\n{alert_time(stamp, 3)} · 확정봉'
                    f'\n장세 {regime} · VWAP {mark["level"]:,.2f}'
-                   f'\nOI {detail["oi"]:+.2%} · 3봉 CVD {detail["cvd"]:+.2f} BTC'
+                   f'\nOI {detail["oi"]:+.2%} · 3봉 CVD {detail["cvd"]:+.2f}'
+                   f'\n\n📍 기준가 {bars[-1]["c"]:,.2f}'
                    f'\n신호 ID {operations.signal_id("confluence",stamp,3,mark["side"])}')
         with e.db:
             claimed = e.db.execute(
@@ -3820,12 +3827,16 @@ def capture_bonus_trial(e,t):
 
 
 def harmonic_alert_text(e,p,report,tf=HARMONIC_ALERT_TF):
-    side='🟢 상승 반전' if p['side']==1 else '🔴 하락 반전'
-    pts=' → '.join(f"{x['label']} {x['price']:,.2f}" for x in p['points'])
-    d=p['points'][-1]['price']
-    return (f"{side} · {p['name']} 패턴\n{e.symbol} · {tf}분 · {alert_time(p['confirmed_s'],tf)} (봉 마감)"
-            f"\nD {d:,.2f} · 모양 일치 {p['fit']:.0%}"
-            f"\n{pts}\n1년 검증 반전 비율 약 {p['score']:.0%} (AI 점수 없음) · 수익 보장 아님")
+    side=p['side'];d=p['points'][-1]['price']
+    lines=[alert_side_head(side,e.symbol,tf),f"{p['name']} 패턴 · {'상승' if side==1 else '하락'} 반전",
+           f"{alert_time(p['confirmed_s'],tf)} · 확정봉",f"D {d:,.2f} · 모양 일치 {p['fit']:.0%}"]
+    entry,atr=p.get('entry'),p.get('atr')
+    if entry and atr:
+        # Same exits as the site's performance table: one ATR either way, at most HORIZON bars.
+        lines+=['',f'📍 진입가 {entry:,.2f}',f'🎯 목표가 {entry+side*atr:,.2f}',f'🛑 손절가 {entry-side*atr:,.2f}',
+                f'최대 {harmonic_detector.HORIZON}봉 보유']
+    lines.append(f"1년 반전 비율 약 {p['score']:.0%} · 수익 보장 아님")
+    return '\n'.join(lines)
 
 def harmonic_alert_key(p):
     return (p['side'],tuple(round(x['price'],8) for x in p['points']))
@@ -4133,7 +4144,7 @@ class ExternalConsensus:
                     aligned = ', '.join(names[name] for name, vote in result['votes'].items() if vote == side)
                     direction = 'LONG' if side == 1 else 'SHORT'
                     engine.queue_research('external',
-                        f'{direction}\n{SYMBOL} · 3분 · {alert_time(stamp, 3)} (봉 마감)'
+                        f'{alert_side_head(side, SYMBOL, 3)}\n{alert_time(stamp, 3)} · 확정봉'
                         f'\nBybit 검증 수급 확인 · 외부 합의 {aligned}\n신호 ID {ref}')
             self.marks = marks
         self.status = dict(result, s=stamp, sources=sources, micro=micro)
@@ -4252,8 +4263,8 @@ CREATE INDEX IF NOT EXISTS policy2000_pending ON policy2000(available,start);'''
         if emitted and self.e.research_alerts['reversal']:
             with self.db:
                 for tf,s,side,p in emitted:
-                    label='🟢 바닥 반전 후보' if side==1 else '🔴 고점 반전 후보'
-                    self.e.queue_research('reversal',f'{label}\n{self.e.symbol} · {tf}분 · {alert_time(s,tf)} (봉 마감)'
+                    label='바닥 반전 후보' if side==1 else '고점 반전 후보'
+                    self.e.queue_research('reversal',f'{alert_side_head(side,self.e.symbol,tf)}\n{label}\n{alert_time(s,tf)} · 확정봉'
                         f'\n다음 3봉 반전 조건 모델 추정 {p:.1%}\n차트 연구용 후보')
     def reversal_marks(self,tf,start,end):
         if tf not in V20_TF:return []
@@ -6302,12 +6313,14 @@ def telegram_payload(chat,msg):
     directions=re.findall(r'\b(?:LONG|SHORT)\b|(?<=\()[롱숏](?=\))',source[0])
     sides={1 if word in ('LONG','롱') else -1 for word in directions}
     side=next(iter(sides)) if len(sides)==1 else 0
-    rf_heading=source[0].removeprefix(RESEARCH_ALERT_PREFIX['rf'])
-    if rf_heading!=source[0] and rf_heading.startswith(('🟢 LONG (롱) · ','🔴 SHORT (숏) · ')):
-        # The stored first line stays as it is; the cloud mark moves into the title.
-        cloud=len(source)>1 and source[1]==rf_plus.CLOUD_MARK
-        lines.extend((f'<b>{"⭐ 구름 필터 · " if cloud else ""}{html.escape(rf_heading)}</b>','⚡ RF 강화'))
-        source=source[2 if cloud else 1:]
+    for kind,prefix in RESEARCH_ALERT_PREFIX.items():
+        heading=source[0].removeprefix(prefix)
+        if heading!=source[0] and heading.startswith(tuple(f'{label} · ' for label in ALERT_SIDE.values())):
+            # The stored first line stays as it is; the cloud mark moves into the title.
+            cloud=kind=='rf' and len(source)>1 and source[1]==rf_plus.CLOUD_MARK
+            lines.extend((f'<b>{"⭐ 구름 필터 · " if cloud else ""}{html.escape(heading)}</b>',ALERT_TITLE[kind]))
+            source=source[2 if cloud else 1:]
+            break
     matches=[_COPY_PRICE.fullmatch(line) for line in source]
     entry_labels=('지정가','기준가','진입가','체결가')
     entry=next((float(m['price'].replace(',','')) for m in matches

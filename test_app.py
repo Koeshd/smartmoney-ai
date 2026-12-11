@@ -832,7 +832,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(study.snapshot(5, stamp, close)['signals'], [])
         messages = [row['msg'] for row in engine.db.execute('SELECT msg FROM outbox')]
         self.assertEqual(len(messages), 1)
-        self.assertTrue(messages[0].startswith(app.RESEARCH_ALERT_PREFIX['external'] + 'LONG'))
+        self.assertTrue(messages[0].startswith(app.RESEARCH_ALERT_PREFIX['external'] + '🟢 LONG (롱) · BTCUSDT · 3분\n'))
         self.assertIn('Binance 현물, OKX, Kraken', messages[0])
 
     def test_confluence_alert_requires_new_verified_candle_and_queues_once(self):
@@ -861,7 +861,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             app.confluence_alert_tick(e, t)
         messages = [row['msg'] for row in e.db.execute('SELECT msg FROM outbox')]
         self.assertEqual(len(messages), 1)
-        self.assertTrue(messages[0].startswith(app.RESEARCH_ALERT_PREFIX['confluence'] + 'LONG'))
+        self.assertTrue(messages[0].startswith(app.RESEARCH_ALERT_PREFIX['confluence'] + '🟢 LONG (롱) · ' + e.symbol + ' · 3분\n'))
+        self.assertIn('📍 기준가 100.00', messages[0])
         self.assertIn('OI +0.10%', messages[0])
 
     async def test_research_alert_settings_require_admin_and_persist_independently(self):

@@ -496,12 +496,13 @@ def alert_text(sig, last=None):
     """Telegram body for one new signal."""
     long = sig['side'] == 'long'
     d = K * sig['atr']; c = sig['close']
-    head = f"ETH 1분 · {KIND_NAME[sig['kind']]} · {'롱' if long else '숏'} 후보"
+    head = f"{'🟢 LONG (롱)' if long else '🔴 SHORT (숏)'} · ETHUSDT · 1분"
     if sig['kind'] == 'turn':
         why = f"{'급락' if long else '급등'} {sig['move']} ATR 뒤 되돌림 봉 · {'저점' if long else '고점'} {sig['extreme']:.2f}"
     else:
         why = f"오를 확률 {sig['p'] * 100:.0f}%"
-    lines = [head, why, f"기준가 {c:.2f} · 손절 {c - d if long else c + d:.2f} · 익절 {c + d if long else c - d:.2f} · 최대 {H}분"]
+    lines = [head, f"{KIND_NAME[sig['kind']]} · {'롱' if long else '숏'} 후보", why, '', f"📍 기준가 {c:,.2f}",
+             f"🎯 목표가 {c + d if long else c - d:,.2f}", f"🛑 손절가 {c - d if long else c + d:,.2f}", f"최대 {H}분 보유"]
     if last and last.get('m') == sig['m'] and last.get('reasons'):
         lines.append(' / '.join(last['reasons'][:3]))
     lines.append('검증 중 · 과거 검증에서는 수수료를 넘지 못했어요')
