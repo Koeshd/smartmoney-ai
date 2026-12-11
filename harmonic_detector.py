@@ -13,6 +13,10 @@ MIN_PER_CLASS = 8
 ATR_LENGTH = 20
 PIVOT_RADII = (2, 4, 7)
 PATTERN_LIMIT = 32
+# How far outside a family's ratio band a leg may sit, in half-band widths (1 = inside the band).
+BAND_TOLERANCE = 1.5
+# A pattern is drawn when its learned score is at least the base rate minus this margin.
+SCORE_MARGIN = 0.
 
 # B/XA, D/XA, CD/BC and CD/AB tolerances for OHLC swing high/low measurements.
 # The common C/AB retracement band is checked separately.
@@ -121,7 +125,7 @@ def _family(ratios, c_ratio):
                            for value, (low, high) in zip(ratios, bands))
         fit = 1. / (1. + sum(deviations) / len(deviations))
         nearest = max(fit, nearest)
-        if .34 <= c_ratio <= .94 and max(deviations) <= 1. and fit > match_fit:
+        if .34 <= c_ratio <= .94 and max(deviations) <= BAND_TOLERANCE and fit > match_fit:
             match, match_fit = (key, name), fit
     return match, match_fit if match else nearest
 
@@ -293,7 +297,7 @@ def _replay(candles, step):
             score, match = max(ranked, key=lambda item: (item[0] or 0., item[1].fit), default=(None, None))
             baseline = model.baseline
             pattern = None
-            if score is not None and score >= baseline:
+            if score is not None and score >= baseline - SCORE_MARGIN:
                 pattern = _pattern(match, candle, score, model.samples)
                 patterns.append(pattern)
             expires = candle.s + HORIZON * step
