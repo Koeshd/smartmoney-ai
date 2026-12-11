@@ -3852,7 +3852,7 @@ async def harmonic_alert_loop(e):
                     fresh,seen[tf]=harmonic_alert_pick(report.get('patterns') or [],seen[tf],expected,tf)
                     checked[tf]=expected
                     # The same X-A-B-C-D found on several timeframes is sent once.
-                    t=now();sent={k:v for k,v in sent.items() if t-v<6*3600000}
+                    t=now();sent={k:v for k,v in sent.items() if t-v<30*60000}
                     fresh=[x for x in fresh if harmonic_alert_key(x) not in sent]
                     if fresh:
                         with e.db:
