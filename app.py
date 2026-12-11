@@ -6609,7 +6609,7 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
 <script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
 <script defer src="/assets/trend-detector-ui.js?v=50128"></script>
 <script defer src="/assets/cvd-ui.js?v=50135"></script>
-<script defer src="/assets/harmonic-detector-ui.js?v=50129"></script>
+<script defer src="/assets/harmonic-detector-ui.js?v=50130"></script>
 <script defer src="/assets/knn-navigator-ui.js?v=50131"></script>
 <script defer src="/assets/ai-follow-ui.js?v=50132"></script>
 </head><body data-symbol="__MARKET_SYMBOL__">

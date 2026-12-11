@@ -111,3 +111,33 @@ class HarmonicDetectorTests(unittest.TestCase):
         self.assertEqual(guard, earlier)
         later['patterns'][0]['points'][0]['price'] = -500.
         self.assertNotEqual(detector.build(rows, 1)['patterns'][0]['points'][0]['price'], -500.)
+
+
+class HarmonicFormingTests(unittest.TestCase):
+    def forming(self, anchors, tail):
+        prices = [anchors[0] + .3 + distance / 50 for distance in range(20)]
+        for left, right in zip([prices[-1]] + anchors, anchors):
+            prices.extend(left + (right - left) * part / 6 for part in range(1, 7))
+        prices.extend(tail)
+        detector._report.cache_clear()
+        return detector.build(make_bars(prices), 1)['forming']
+
+    def test_gartley_shows_a_d_zone_before_d_forms(self):
+        # X 100, A 110, B 103.82, C 108.10, then price falls a little: D (about 102.14) is still ahead.
+        items = self.forming([100., 110., 103.82, 108.10], [107.6, 107.2, 106.8, 106.4, 106., 105.6, 105.2, 104.8])
+        bullish = [item for item in items if item['side'] == 1]
+        self.assertTrue(bullish)
+        item = bullish[0]
+        self.assertEqual([point['label'] for point in item['points']], ['X', 'A', 'B', 'C'])
+        low, high = item['prz']
+        self.assertLess(low, high)
+        self.assertLessEqual(high, 103.82 + 1e-9)
+        self.assertFalse(item['touched'])
+
+    def test_new_c_extreme_drops_the_forming_pattern(self):
+        items = self.forming([100., 110., 103.82, 108.10], [108.0, 108.4, 108.8, 109.2, 109.0, 108.6])
+        self.assertFalse([item for item in items if item['side'] == 1 and item['points'][3]['price'] == 108.10 + .02])
+
+    def test_report_without_candles_has_no_forming(self):
+        detector._report.cache_clear()
+        self.assertEqual(detector.build([], 1)['forming'], [])

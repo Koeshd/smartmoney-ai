@@ -155,6 +155,65 @@ def _geometry(swings, candle, atr, older_close, typical_volume, step):
     return Geometry(points, side, features, fit, family)
 
 
+def _band(value_range, tolerance):
+    low, high = value_range
+    middle, half = (low + high) / 2, (high - low) / 2 * tolerance
+    return middle - half, middle + half
+
+
+def _forming(swings, candles, atr, step):
+    """Patterns whose X, A, B and C are confirmed and whose D has not formed yet.
+
+    For each family the D zone (PRZ) is where the D/XA, CD/BC and CD/AB bands overlap.
+    A pattern is dropped once price makes a new C extreme or runs past the far side of the zone.
+    """
+    if not candles or atr <= 0:
+        return []
+    last = candles[-1]
+    best = {}
+    for scale in swings:
+        if len(scale) < 4:
+            continue
+        points = tuple(scale)[-4:]
+        side = points[-1].kind
+        x, a, b, c = (point.price * side for point in points)
+        if not (x < b < c < a):
+            continue
+        xa, ab, bc = a - x, a - b, c - b
+        b_ratio, c_ratio = ab / xa, bc / ab
+        if xa < atr or not .34 <= c_ratio <= .94 or (last.s - points[0].s) / step > 125:
+            continue
+        after = [candle for candle in candles if candle.s > points[-1].s]
+        # Normalized: higher is towards C, lower is towards D.
+        top_since = max(((candle.l if side == -1 else candle.h) * side for candle in after), default=None)
+        low_since = min(((candle.h if side == -1 else candle.l) * side for candle in after), default=None)
+        if top_since is not None and top_since > c:
+            continue
+        for key, name, bands in FAMILIES:
+            b_low, b_high = _band(bands[0], BAND_TOLERANCE)
+            if not b_low <= b_ratio <= b_high:
+                continue
+            d_low, d_high = _band(bands[1], BAND_TOLERANCE)
+            bc_low, bc_high = _band(bands[2], BAND_TOLERANCE)
+            ab_low, ab_high = _band(bands[3], BAND_TOLERANCE)
+            near = min(a - d_low * xa, c - bc_low * bc, c - ab_low * ab, b)
+            far = max(a - d_high * xa, c - bc_high * bc, c - ab_high * ab)
+            if far >= near:
+                continue
+            if low_since is not None and low_since < far:
+                continue
+            fit = 1. / (1. + abs(2 * b_ratio - bands[0][0] - bands[0][1]) / (bands[0][1] - bands[0][0]))
+            item = dict(
+                id=f'{key}-{side}-{points[0].s}-{points[-1].s}', type=key, name=name, side=side,
+                s=last.s, fit=fit, prz=sorted((near * side, far * side)),
+                touched=low_since is not None and low_since <= near,
+                points=[dict(label=label, s=point.s, price=point.price) for label, point in zip('XABC', points)],
+            )
+            if side not in best or fit > best[side]['fit']:
+                best[side] = item
+    return [best[side] for side in sorted(best, reverse=True)]
+
+
 def _sigmoid(value):
     return 1. / (1. + exp(-max(-30., min(30., value))))
 
@@ -241,7 +300,7 @@ def _replay(candles, step):
     validation, patterns = [], deque(maxlen=PATTERN_LIMIT)
     seen_training, seen_matches = set(), set()
     contiguous = candidates = scored = 0
-    atr_sum = volume_sum = 0.
+    atr_sum = volume_sum = atr = 0.
     previous = None
     for index, candle in enumerate(candles):
         if previous and candle.s - previous.s != step:
@@ -306,12 +365,13 @@ def _replay(candles, step):
                                           train is match, True, pattern))
             if train is not None and train is not match:
                 pending.append(Evaluation(expires, candle.c, atr, train, None, baseline, True, False, None))
-    return model, validation, patterns, candidates, scored
+    forming = _forming(swings, candles, atr if contiguous >= ATR_LENGTH else 0., step) if candles else []
+    return model, validation, patterns, candidates, scored, forming
 
 
 @lru_cache(maxsize=8)
 def _report(candles, tf, expected):
-    model, validation, patterns, candidates, scored = _replay(candles, tf * 60_000)
+    model, validation, patterns, candidates, scored, forming = _replay(candles, tf * 60_000)
     last = candles[-1].s if candles else None
     if last is None:
         status = 'waiting'
@@ -322,7 +382,7 @@ def _report(candles, tf, expected):
     count = len(validation)
     return dict(
         status=status, tf=tf, s=last, horizon=HORIZON, samples=model.samples, min_samples=MIN_SAMPLES,
-        candidates=candidates, scored=scored, patterns=tuple(patterns),
+        candidates=candidates, scored=scored, patterns=tuple(patterns), forming=tuple(forming),
         validation=dict(scope='harmonic_matches', count=count,
                         model_brier=sum(value[0] for value in validation) / count if count else None,
                         baseline_brier=sum(value[1] for value in validation) / count if count else None),
@@ -341,4 +401,6 @@ def build(rows, tf, *, expected=None):
             candles.append(candle)
     report = _report(tuple(candles), tf, expected)
     return dict(report, validation=report['validation'].copy(),
-                patterns=[dict(item, points=[point.copy() for point in item['points']]) for item in report['patterns']])
+                patterns=[dict(item, points=[point.copy() for point in item['points']]) for item in report['patterns']],
+                forming=[dict(item, prz=list(item['prz']), points=[point.copy() for point in item['points']])
+                         for item in report['forming']])

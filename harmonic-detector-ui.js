@@ -36,6 +36,7 @@
         .harmonic-detector-candidate[data-side="1"] b { color:#66e6cf; }
         .harmonic-detector-candidate[data-side="-1"] b { color:#ff9eb6; }
         .harmonic-detector-details { margin:3px 0 0; overflow-wrap:anywhere; }
+        .harmonic-detector-forming { color:#ffd479; white-space:pre-line; }
         .harmonic-detector-observation {
           display:flex; justify-content:space-between; align-items:center; gap:6px 8px;
         }
@@ -53,6 +54,7 @@
         <h2 id="harmonicDetectorHeading">AI 하모닉 패턴</h2>
         <span class="harmonic-detector-status" role="status"></span>
       </div>
+      <p class="harmonic-detector-details harmonic-detector-forming" hidden></p>
       <p class="harmonic-detector-candidate" hidden><b></b><span></span></p>
       <div class="harmonic-detector-observation" hidden>
         <p class="harmonic-detector-details harmonic-detector-confirmed"></p>
@@ -69,7 +71,8 @@
       observation: panel.querySelector('.harmonic-detector-observation'),
       confirmed: panel.querySelector('.harmonic-detector-confirmed'),
       jump: panel.querySelector('.harmonic-detector-jump'),
-      validation: panel.querySelector('.harmonic-detector-validation')
+      validation: panel.querySelector('.harmonic-detector-validation'),
+      forming: panel.querySelector('.harmonic-detector-forming')
     };
     view.jump.addEventListener('click', () => {
       if (!view.shown || view.showingOnChart) return;
@@ -91,6 +94,28 @@
         && Number.isFinite(point.price) && Number.isFinite(point.s)
         && (i === 0 || point.s > pattern.points[i - 1].s))
       && Number.isFinite(pattern.confirmed_s) && pattern.confirmed_s >= pattern.points[4].s;
+  }
+
+  const price = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const formingNames = ['X', 'A', 'B', 'C'];
+
+  function validForming(item) {
+    return item && Object.hasOwn(patternNames, item.type) && (item.side === 1 || item.side === -1)
+      && Array.isArray(item.prz) && item.prz.length === 2 && item.prz.every(Number.isFinite)
+      && Array.isArray(item.points) && item.points.length === formingNames.length
+      && item.points.every((point, i) => point?.label === formingNames[i]
+        && Number.isFinite(point.price) && Number.isFinite(point.s)
+        && (i === 0 || point.s > item.points[i - 1].s));
+  }
+
+  function formingPatterns(data) {
+    return Array.isArray(data?.forming) ? data.forming.filter(validForming) : [];
+  }
+
+  function formingText(item) {
+    const direction = item.side === 1 ? '상승 반전' : '하락 반전';
+    const zone = `${price.format(item.prz[0])}~${price.format(item.prz[1])}`;
+    return `형성 중 · ${patternNames[item.type]} ${direction} · D 예상 ${zone}${item.touched ? ' · 지금 D 구간 안' : ''}`;
   }
 
   function scoredPatterns(data) {
@@ -150,6 +175,9 @@
     };
     setText(view.status, status[data?.status] || '확정봉 데이터 확인 중');
     showCandidate(view, view.latest, false);
+    const forming = formingPatterns(data);
+    view.forming.hidden = !forming.length;
+    setText(view.forming, forming.map(formingText).join('\n'));
 
     const validation = data?.validation;
     const showValidation = validation?.count > 0 && Number.isFinite(validation.model_brier)
@@ -191,8 +219,73 @@
     }
   }
 
+  function drawForming(ctx, data, bounds) {
+    const { x, y, left, top, right, bottom } = bounds;
+    for (const item of formingPatterns(data)) {
+      const ink = colors[item.side];
+      const points = item.points.map(({ label, s, price: p }) => {
+        const px = x(s), py = y(p);
+        return Number.isFinite(px) && Number.isFinite(py) ? { label, x: px, y: py } : null;
+      });
+      const c = points[3];
+      const zoneTop = y(Math.max(...item.prz)), zoneBottom = y(Math.min(...item.prz));
+      if (!c || !Number.isFinite(zoneTop) || !Number.isFinite(zoneBottom)) continue;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, top, right - left, bottom - top);
+      ctx.clip();
+      ctx.lineJoin = ctx.lineCap = 'round';
+      ctx.setLineDash([5, 4]);
+      path(ctx, points);
+      ctx.strokeStyle = ink;
+      ctx.globalAlpha = 0.85;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // D 예상 구간 (PRZ): C부터 오른쪽 끝까지
+      const zoneLeft = Math.max(left, c.x);
+      const zoneMid = (zoneTop + zoneBottom) / 2;
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = ink;
+      ctx.fillRect(zoneLeft, zoneTop, right - zoneLeft, Math.max(2, zoneBottom - zoneTop));
+      ctx.globalAlpha = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(c.x, c.y);
+      ctx.lineTo(Math.min(right - 4, c.x + Math.max(30, (right - c.x) * 0.5)), zoneMid);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.globalAlpha = 1;
+      ctx.font = '700 10px system-ui';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#0e151d';
+      ctx.fillStyle = ink;
+      ctx.textAlign = 'center';
+      for (let i = 0; i < points.length; i++) {
+        const point = points[i];
+        if (!point || point.x < left || point.x > right || point.y < top || point.y > bottom) continue;
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, 2.2, 0, 2 * Math.PI);
+        ctx.fill();
+        const lower = item.points[i].price < item.points[i === 0 ? 1 : i - 1].price;
+        const ty = Math.max(top + 7, Math.min(bottom - 7, point.y + (lower ? 11 : -11)));
+        ctx.strokeText(point.label, point.x, ty);
+        ctx.fillText(point.label, point.x, ty);
+      }
+      const label = `D? ${patternNames[item.type]} 형성 중`;
+      const ly = Math.max(top + 7, Math.min(bottom - 7, item.side === 1 ? zoneBottom + 9 : zoneTop - 9));
+      ctx.textAlign = 'right';
+      ctx.strokeText(label, right - 4, ly);
+      ctx.fillText(label, right - 4, ly);
+      ctx.restore();
+    }
+  }
+
   function draw(ctx, data, bounds) {
     if (!data || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
+    drawForming(ctx, data, bounds);
     const view = bounds.panel && panels.get(bounds.panel);
     const hasView = view && view.data === data;
     const chosen = visiblePattern(hasView ? view.scored : scoredPatterns(data), bounds);
