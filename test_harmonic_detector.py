@@ -50,9 +50,8 @@ class HarmonicDetectorTests(unittest.TestCase):
 
     def test_d_pivot_waits_for_confirmation_and_warmup_never_invents_a_score(self):
         rows, d_index = gartley_bars()
-        radius = min(detector.PIVOT_RADII)
-        before = detector.build(rows[:d_index + radius], 1)
-        confirmed = detector.build(rows[:d_index + radius + 1], 1)
+        before = detector.build(rows[:d_index + 2], 1)
+        confirmed = detector.build(rows[:d_index + 3], 1)
         self.assertEqual(before['candidates'], 0)
         self.assertEqual(confirmed['candidates'], 1)
         self.assertEqual(confirmed['status'], 'warming')
@@ -88,11 +87,10 @@ class HarmonicDetectorTests(unittest.TestCase):
 
     def test_missing_candle_does_not_confirm_pattern_or_train_on_gap(self):
         rows, d_index = gartley_bars()
-        radius = min(detector.PIVOT_RADII)
-        expected = rows[d_index + radius]['s']
-        missing = detector.build(rows[:d_index + radius], 1, expected=expected)
+        expected = rows[d_index + 2]['s']
+        missing = detector.build(rows[:d_index + 2], 1, expected=expected)
         self.assertEqual((missing['status'], missing['candidates']), ('gap', 0))
-        broken = detector.build(rows[:d_index + radius - 1] + rows[d_index + radius:], 1)
+        broken = detector.build(rows[:d_index + 1] + rows[d_index + 2:], 1)
         self.assertEqual((broken['candidates'], broken['samples']), (0, 0))
 
     def test_prequential_scores_are_unchanged_by_future_candles(self):
