@@ -141,3 +141,17 @@ class HarmonicFormingTests(unittest.TestCase):
     def test_report_without_candles_has_no_forming(self):
         detector._report.cache_clear()
         self.assertEqual(detector.build([], 1)['forming'], [])
+
+
+class HarmonicFormingWaitTests(unittest.TestCase):
+    def test_d_wait_counts_bars_after_the_newest_extreme(self):
+        prices = [100.3 + distance / 50 for distance in range(20)]
+        for left, right in zip([prices[-1], 100., 110., 103.82], [100., 110., 103.82, 108.10]):
+            prices.extend(left + (right - left) * part / 6 for part in range(1, 7))
+        prices.extend([107., 105.5, 104., 103.2, 102.6, 102.9, 103.1])
+        detector._report.cache_clear()
+        items = [item for item in detector.build(make_bars(prices), 1)['forming'] if item['side'] == 1]
+        self.assertTrue(items)
+        item = items[0]
+        self.assertAlmostEqual(item['d_price'], 102.6 - .02)
+        self.assertEqual(item['d_wait'], max(0, item['radius'] - 2))

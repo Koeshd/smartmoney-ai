@@ -112,10 +112,18 @@
     return Array.isArray(data?.forming) ? data.forming.filter(validForming) : [];
   }
 
+  function waitText(item) {
+    if (!item.touched) return 'D 구간 접근 중';
+    if (Number.isInteger(item.d_wait) && item.d_wait > 0) return `D 확정 대기 · ${item.d_wait}봉 남음`;
+    return 'D 확정 계산 중';
+  }
+
   function formingText(item) {
     const direction = item.side === 1 ? '상승 반전' : '하락 반전';
     const zone = `${price.format(item.prz[0])}~${price.format(item.prz[1])}`;
-    return `형성 중 · ${patternNames[item.type]} ${direction} · D 예상 ${zone}${item.touched ? ' · 지금 D 구간 안' : ''}`;
+    const wait = item.touched && Number.isInteger(item.d_wait) && item.d_wait > 0
+      ? ` · 지금 D 구간 안 · 고점·저점 뒤 ${item.radius}봉 중 ${item.d_wait}봉 남음` : item.touched ? ' · 지금 D 구간 안' : '';
+    return `형성 중 · ${patternNames[item.type]} ${direction} · D 예상 ${zone}${wait}`;
   }
 
   function scoredPatterns(data) {
@@ -274,7 +282,7 @@
         ctx.strokeText(point.label, point.x, ty);
         ctx.fillText(point.label, point.x, ty);
       }
-      const label = `D? ${patternNames[item.type]} 형성 중`;
+      const label = `D? ${patternNames[item.type]} 형성 중 · ${waitText(item)}`;
       const ly = Math.max(top + 7, Math.min(bottom - 7, item.side === 1 ? zoneBottom + 9 : zoneTop - 9));
       ctx.textAlign = 'right';
       ctx.strokeText(label, right - 4, ly);
