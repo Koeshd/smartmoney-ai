@@ -150,7 +150,7 @@
     const direction = pattern.side === 1 ? '상승 반전' : '하락 반전';
     view.candidate.dataset.side = String(pattern.side);
     setText(view.candidate.firstElementChild, `${patternNames[pattern.type]} · ${direction}`);
-    setText(view.candidate.lastElementChild, `모델 점수 ${percent.format(pattern.score)}`);
+    setText(view.candidate.lastElementChild, `1년 반전 비율 약 ${percent.format(pattern.score)}`);
     const description = [showingOnChart ? '차트 표시 후보' : '최근 평가 후보'];
     if (Number.isInteger(view.data?.tf) && view.data.tf > 0) {
       description.push(`확정 ${clock.format(pattern.confirmed_s + view.data.tf * 60000)} KST`);
@@ -172,9 +172,7 @@
     view.latest = newestScored(view.scored);
     view.shown = undefined;
     let ready = '확정봉 패턴 대기';
-    if (view.scored.length) ready = '확정봉 연구';
-    else if (data?.scored > 0) ready = '모델 기준 통과 대기';
-    else if (data?.candidates > 0) ready = '후보 모델 평가 대기';
+    if (view.scored.length) ready = '확정봉 패턴 · AI 점수 없음';
     const status = {
       ready,
       warming: data?.min_samples ? `학습 표본 ${data.samples ?? 0}/${data.min_samples}건` : '학습 표본 수집 중',
@@ -192,10 +190,7 @@
       && Number.isFinite(validation.baseline_brier);
     const details = [];
     if (Number.isInteger(data?.horizon) && data.horizon > 0) {
-      details.push(`확정 뒤 ${data.horizon}봉 · ±1 ATR 중 먼저 닿은 방향으로 학습`);
-    }
-    if (showValidation) {
-      details.push(`시간순 검증 ${validation.count}건 · 예측오차 ${decimal.format(validation.model_brier)} / 기준 ${decimal.format(validation.baseline_brier)}`);
+      details.push(`반전 = 확정 뒤 ${data.horizon}봉 안에 +1 ATR이 -1 ATR보다 먼저 · 1년 검증에서 AI 점수가 이 비율보다 나은 예측을 못 해 점수 대신 표시`);
     }
     view.validation.hidden = !details.length;
     setText(view.validation, details.join(' · '));

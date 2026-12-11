@@ -24,9 +24,9 @@ class HarmonicAlertTest(unittest.TestCase):
         msg = app.harmonic_alert_text(e, pat(2, 1_800_000_000_000, -1), dict(horizon=12, validation=dict(model_brier=.231, baseline_brier=.244)))
         self.assertIn('🔴 하락 반전 · 가틀리 패턴', msg)
         self.assertIn('ETHUSDT · 1분', msg)
-        self.assertIn('학습 점수 63%', msg)
+        self.assertIn('1년 검증 반전 비율 약 63% (AI 점수 없음)', msg)
         self.assertIn('D 1,484.00', msg)
-        self.assertIn('모델 0.231 / 기준 0.244', msg)
+        self.assertNotIn('학습 점수', msg)
         self.assertTrue((app.RESEARCH_ALERT_PREFIX['harmonic'] + msg).startswith('AI 하모닉 | 연구 후보 | '))
 
 

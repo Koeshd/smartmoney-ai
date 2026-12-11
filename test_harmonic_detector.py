@@ -48,15 +48,18 @@ class HarmonicDetectorTests(unittest.TestCase):
                     shape = detector._geometry(pivots, bar, 1., last, 10., STEP)
                     self.assertEqual((shape.side, shape.family[0]), (side, family))
 
-    def test_d_pivot_waits_for_confirmation_and_warmup_never_invents_a_score(self):
+    def test_d_pivot_waits_for_confirmation_and_every_match_is_drawn_with_the_historical_rate(self):
         rows, d_index = gartley_bars()
         before = detector.build(rows[:d_index + 2], 1)
         confirmed = detector.build(rows[:d_index + 3], 1)
         self.assertEqual(before['candidates'], 0)
+        self.assertEqual(before['patterns'], [])
         self.assertEqual(confirmed['candidates'], 1)
-        self.assertEqual(confirmed['status'], 'warming')
+        self.assertEqual(confirmed['status'], 'ready')
         self.assertEqual(confirmed['scored'], 0)
-        self.assertEqual(confirmed['patterns'], [])
+        self.assertEqual(len(confirmed['patterns']), 1)
+        self.assertEqual(confirmed['patterns'][0]['score'], detector.HISTORICAL_RATE)
+        self.assertIsNone(confirmed['patterns'][0]['samples'])
 
     def test_classifier_changes_its_scores_based_on_labels(self):
         model = detector.OnlineClassifier()

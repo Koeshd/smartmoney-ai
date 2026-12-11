@@ -15,8 +15,11 @@ PIVOT_RADII = (2, 4, 7)
 PATTERN_LIMIT = 32
 # How far outside a family's ratio band a leg may sit, in half-band widths (1 = inside the band).
 BAND_TOLERANCE = 2.5
-# A pattern is drawn when its learned score is at least the base rate minus this margin.
+# Kept for older callers; patterns are no longer filtered by the learned score.
 SCORE_MARGIN = 0.
+# Share of drawn 1-minute patterns that reached +1 ATR before -1 ATR within HORIZON bars, Dec 2025 - Aug 2026
+# (BTCUSDT 49.2%, ETHUSDT 49.6%). No learned score beat this base rate out of sample, so every pattern carries it.
+HISTORICAL_RATE = .49
 
 # B/XA, D/XA, CD/BC and CD/AB tolerances for OHLC swing high/low measurements.
 # The common C/AB retracement band is checked separately.
@@ -360,12 +363,12 @@ def _replay(candles, step):
                 seen_matches.update((g.side, g.d) for g in matches)
                 candidates += 1
                 scored += model.ready
-            ranked = [(model.estimate(g.features) if model.ready else None, g) for g in matches]
-            score, match = max(ranked, key=lambda item: (item[0] or 0., item[1].fit), default=(None, None))
+            match = max(matches, key=lambda g: g.fit, default=None)
+            score = model.estimate(match.features) if match is not None and model.ready else None
             baseline = model.baseline
             pattern = None
-            if score is not None and score >= baseline - SCORE_MARGIN:
-                pattern = _pattern(match, candle, score, model.samples, atr)
+            if match is not None:
+                pattern = _pattern(match, candle, HISTORICAL_RATE, None, atr)
                 patterns.append(pattern)
             expires = candle.s + HORIZON * step
             if match is not None:
@@ -386,7 +389,7 @@ def _report(candles, tf, expected):
     elif expected is not None and last != expected:
         status = 'gap'
     else:
-        status = 'ready' if model.ready else 'warming'
+        status = 'ready'
     count = len(validation)
     return dict(
         status=status, tf=tf, s=last, horizon=HORIZON, samples=model.samples, min_samples=MIN_SAMPLES,

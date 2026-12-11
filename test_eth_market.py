@@ -34,7 +34,7 @@ class EthMarketTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(response.status, 200)
                             state = await response.json()
                             self.assertEqual((state['symbol'], state['s'], state['status']),
-                                             (app.SYMBOL, cutoff - 180000, 'warming'))
+                                             (app.SYMBOL, cutoff - 180000, 'ready' if study == 'harmonic-detector' else 'warming'))
                         async with client.get(f'/eth/api/{study}?tf=3') as response:
                             self.assertEqual(response.status, 200)
                             state = await response.json()

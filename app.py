@@ -3823,12 +3823,9 @@ def harmonic_alert_text(e,p,report,tf=HARMONIC_ALERT_TF):
     side='🟢 상승 반전' if p['side']==1 else '🔴 하락 반전'
     pts=' → '.join(f"{x['label']} {x['price']:,.2f}" for x in p['points'])
     d=p['points'][-1]['price']
-    val=report.get('validation') or {}
-    mb,bb=val.get('model_brier'),val.get('baseline_brier')
-    check=f"\n검증 오차 모델 {mb:.3f} / 기준 {bb:.3f} (낮을수록 좋음)" if mb is not None and bb is not None else ''
     return (f"{side} · {p['name']} 패턴\n{e.symbol} · {tf}분 · {alert_time(p['confirmed_s'],tf)} (봉 마감)"
-            f"\nD {d:,.2f} · 학습 점수 {p['score']:.0%} (표본 {p['samples']}) · 모양 일치 {p['fit']:.0%}"
-            f"\n{pts}{check}\n다음 {report.get('horizon',12)}봉 반전을 학습한 연구 후보 · 수익 보장 아님")
+            f"\nD {d:,.2f} · 모양 일치 {p['fit']:.0%}"
+            f"\n{pts}\n1년 검증 반전 비율 약 {p['score']:.0%} (AI 점수 없음) · 수익 보장 아님")
 
 def harmonic_alert_pick(pats,seen,expected,tf=HARMONIC_ALERT_TF):
     """New patterns confirmed on the latest closed bar. The first call only remembers what is already drawn."""
@@ -6632,7 +6629,7 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
 <script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
 <script defer src="/assets/trend-detector-ui.js?v=50128"></script>
 <script defer src="/assets/cvd-ui.js?v=50135"></script>
-<script defer src="/assets/harmonic-detector-ui.js?v=50131"></script>
+<script defer src="/assets/harmonic-detector-ui.js?v=50132"></script>
 <script defer src="/assets/knn-navigator-ui.js?v=50131"></script>
 <script defer src="/assets/ai-follow-ui.js?v=50132"></script>
 </head><body data-symbol="__MARKET_SYMBOL__">
