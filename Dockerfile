@@ -8,7 +8,7 @@ COPY bybit_candle_repair.json eth_bybit_seed.json.gz ./
 COPY cvd-ui.js ./
 COPY rf_plus.py rf_plus_model.txt rf_plus_model.json ./
 COPY trend_detector.py trend-detector-ui.js ai-follow-ui.js ./
-COPY harmonic_detector.py harmonic-detector-ui.js ./
+COPY harmonic_detector.py harmonic_stats.py harmonic-detector-ui.js ./
 COPY knn_navigator.py knn-navigator-ui.js ./
 COPY book_heatmap.py heat_ai.py heat_ai_base.txt heat_ai_base.json heatmap-page.html ./
 COPY terminal_trials.py xgb_first_hit.py bybit_demo.py bybit_performance.py bybit_live.py recovery_audit.py flow_cloud.py xgb_bonus.py toobit_paper.py smc_learning.py ./

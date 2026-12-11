@@ -282,11 +282,11 @@ def _write_outcome(evaluation, outcome):
         evaluation.pattern['outcome'] = outcome
 
 
-def _pattern(geometry, candle, score, samples):
+def _pattern(geometry, candle, score, samples, atr=None):
     key, name = geometry.family
     return dict(
         id=f'{key}-{geometry.side}-{geometry.d}',
-        type=key, name=name, side=geometry.side, confirmed_s=candle.s,
+        type=key, name=name, side=geometry.side, confirmed_s=candle.s, entry=candle.c, atr=atr,
         score=score, samples=samples, fit=geometry.fit, outcome='pending',
         points=[dict(label=label, s=point.s, price=point.price)
                 for label, point in zip('XABCD', geometry.points)],
@@ -357,7 +357,7 @@ def _replay(candles, step):
             baseline = model.baseline
             pattern = None
             if score is not None and score >= baseline - SCORE_MARGIN:
-                pattern = _pattern(match, candle, score, model.samples)
+                pattern = _pattern(match, candle, score, model.samples, atr)
                 patterns.append(pattern)
             expires = candle.s + HORIZON * step
             if match is not None:

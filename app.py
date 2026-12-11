@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-import book_heatmap, heat_ai, harmonic_detector, knn_navigator, rf_plus, smc_learning, trend_detector
+import book_heatmap, heat_ai, harmonic_detector, harmonic_stats, knn_navigator, rf_plus, smc_learning, trend_detector
 VERSION='V50.1.35-REAL-CVD'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
@@ -18,6 +18,10 @@ RF_PLUS_PANEL='''<article id="rfPlusPanel"><h2>RF 강화 · 통계 (ETH 1분)</h
 <label for="rfPlusPeriod">기간</label> <select id="rfPlusPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all">전체</option></select>
 <label for="rfPlusSide">방향</label> <select id="rfPlusSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
 <div id="rfPlusBoard"><small>신호 수집 중</small></div></article>
+<article id="harmonicStatsPanel"><h2>AI 하모닉 · 성과표 (ETH 1분)</h2>
+<label for="harmonicStatsPeriod">기간</label> <select id="harmonicStatsPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all">전체</option></select>
+<label for="harmonicStatsSide">방향</label> <select id="harmonicStatsSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
+<div id="harmonicStatsBoard"><small>패턴 수집 중</small></div></article>
 '''
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 REST_BACKUP='https://api.bytick.com/v5/market/kline'
@@ -3854,6 +3858,23 @@ async def harmonic_alert_loop(e):
             pass
         await asyncio.sleep(10)
 
+async def harmonic_stats_loop(e):
+    """Store every drawn AI harmonic pattern on ETH 1-minute candles and settle it for the results table."""
+    tf=HARMONIC_ALERT_TF;source='replay'
+    while True:
+        try:
+            cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
+            rows=e.rows(tf,cutoff,5000)
+            if rows and rows[-1]['s']==expected:
+                report=await asyncio.to_thread(harmonic_detector.build,rows,tf,expected=expected)
+                with e.db:
+                    harmonic_stats.store(e.db,report.get('patterns') or [],source)
+                    harmonic_stats.settle(e.db,now())
+                source='live'
+        except (sqlite3.Error,ValueError,TypeError,KeyError):
+            pass
+        await asyncio.sleep(15)
+
 async def confluence_alert_loop(e):
     while True:
         try:
@@ -7316,7 +7337,7 @@ const opsAlert={pending:'전송 대기',sent:'서버 전송 성공',failed:'전�
 function renderOps(){
  if(!opsData)return;
  const d=opsData;
- renderBybitScoreBoard(d.bybit_auto);renderRfPlus();
+ renderBybitScoreBoard(d.bybit_auto);renderRfPlus();renderHarmonicStats();
  const audit=d.level_audit||{}, metricLabels={reach:'도달',bounce:'도달 후 반등',breakout:'도달 후 돌파'};
  $('levelAudit424').innerHTML='<small>실제 기록 시점 이후 첫 완전한 3분봉부터 검증합니다.</small>'+
   Object.entries(audit.metrics||{}).map(([key,m])=>kv(metricLabels[key]+' · '+m.n+'건',
@@ -7818,6 +7839,23 @@ function renderRfPlus(){
   '<small>익절·손절 ATR 3배 · 최대 40분 · 수수료 왕복 0.064%</small>';
 }
 for(const id of ['rfPlusPeriod','rfPlusSide'])if($(id))$(id).onchange=renderRfPlus;
+function renderHarmonicStats(){
+ const board=$('harmonicStatsBoard'),report=opsData?.harmonic_stats;
+ if(!board||!report)return;
+ const side=Number($('harmonicStatsSide').value),rows=(report.periods?.[$('harmonicStatsPeriod').value]?.rows||[]).filter(r=>r.side===side);
+ const names={all:'전체',...(report.names||{})},all=rows.find(r=>r.group==='all');
+ const rate=v=>v==null?'—':(v*100).toFixed(1)+'%',mean=v=>v==null?'—':(v>0?'+':'')+v.toFixed(3)+'%';
+ const body=Object.keys(names).map(group=>{
+  const r=rows.find(row=>row.group===group)||{n:0};
+  return '<tr><th scope="row">'+names[group]+'</th><td>'+r.n+'</td><td>'+rate(r.win)+'</td><td>'+mean(r.mean_gross)+'</td><td>'+mean(r.mean_net)+'</td></tr>';
+ }).join('');
+ const roe=all&&all.sum_net!=null?' · 수수료 후 합계 '+(all.sum_net>0?'+':'')+all.sum_net.toFixed(2)+'% (50배 ROE '+(all.sum_net>0?'+':'')+(all.sum_net*50).toFixed(0)+'%)':'';
+ board.innerHTML=(all&&all.n+all.open+all.unverified?'<table class="rfplus"><thead><tr><th></th><th>패턴</th><th>적중률</th><th>수수료 전</th><th>수수료 후</th></tr></thead><tbody>'+body+'</tbody></table>'+
+  '<small>완료 '+all.n+' · 진행 중 '+all.open+' · 미확인 '+all.unverified+roe+'</small><br>':'<small>패턴 수집 중</small><br>')+
+  '<small>패턴 확정 봉 종가 진입 · ±1 ATR 먼저 닿는 쪽 · 최대 '+(report.horizon||12)+'분 · 수수료 왕복 0.064%</small>'+
+  (report.replayed?'<br><small>처음 '+report.replayed+'개는 배포 시점 직전 3일 재생으로 채운 기록</small>':'');
+}
+for(const id of ['harmonicStatsPeriod','harmonicStatsSide'])if($(id))$(id).onchange=renderHarmonicStats;
 function tvAll112(){return [...tv112.history,{trend_cloud:state.trend_cloud,overlays:state.overlays,chart_signals:state.chart_signals,reversal_ai:state.reversal_ai,xgb_reversal:state.xgb_reversal,xgb_burst:state.xgb_burst,chart_studies:state.chart_studies,external_consensus:state.external_consensus,rf_plus:state.rf_plus}]}
 function collectSignalMarks(sources,tf,rows){
  const marks=[], seen=new Set(), step=tf*60000;
@@ -8609,6 +8647,7 @@ def make_app(e,password='',run=True,*,eth=None):
                 data=await asyncio.to_thread(operations_snapshot,e.terminal20.path,t)
                 if not e.research_market:data['bybit_auto']=e.bybit_score.state(t)
                 data['rf_plus']=rf_plus.report(e.db,t) if e.rf_plus else None
+                data['harmonic_stats']=harmonic_stats.report(e.db,t) if e.research_market else None
                 ops_cache=(t,json.dumps(data,ensure_ascii=False,allow_nan=False))
         return frontend_response(req,ops_cache[1],'application/json')
     async def chart_history112(req):
@@ -8837,7 +8876,7 @@ def make_app(e,password='',run=True,*,eth=None):
             tasks=[]
             if run:
                 public_workers=(confirmed_feed922,collect,backup922,collect_coinbase42,recover,archive_gap922,notify,lag111,
-                                multi_loop915,terminal20_loop,smc_learning_loop,confluence_alert_loop,harmonic_alert_loop)
+                                multi_loop915,terminal20_loop,smc_learning_loop,confluence_alert_loop,harmonic_alert_loop,harmonic_stats_loop)
                 tasks=[asyncio.create_task(worker(e)) for worker in public_workers]
                 tasks.extend(asyncio.create_task(job) for job in (e.terminal20.xgb.loop(),e.terminal20.burst.loop(),e.rf_plus.loop(e,now,alert_time)))
             try:
