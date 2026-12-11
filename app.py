@@ -6652,6 +6652,7 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
   <div class="terminal-market">
     <nav class="market-picker" aria-label="거래 종목"><a href="/"__BTC_CURRENT__>BTC</a><a href="/eth/"__ETH_CURRENT__>ETH</a></nav>
     <span class="pill muted" id="conn" role="status">연결 중</span>
+    <button type="button" id="reloadPage" aria-label="새로고침" title="새로고침" onclick="this.disabled=true;location.reload()" style="padding:4px 9px;font-size:16px;line-height:1.1">↻</button>
   </div>
 </header>
 <main>
