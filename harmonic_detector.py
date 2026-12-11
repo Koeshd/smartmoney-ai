@@ -14,7 +14,7 @@ ATR_LENGTH = 20
 PIVOT_RADII = (2, 4, 7)
 PATTERN_LIMIT = 32
 # How far outside a family's ratio band a leg may sit, in half-band widths (1 = inside the band).
-BAND_TOLERANCE = 2.
+BAND_TOLERANCE = 2.5
 # A pattern is drawn when its learned score is at least the base rate minus this margin.
 SCORE_MARGIN = 0.
 
