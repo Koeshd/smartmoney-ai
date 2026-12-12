@@ -5,17 +5,17 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-import book_heatmap, heat_ai, harmonic_detector, harmonic_stats, knn_navigator, rf_plus, smc_learning, trend_detector
+import book_heatmap, heat_ai, harmonic_detector, harmonic_stats, knn_navigator, rf_plus, smc_learning, smc_lux, trend_detector
 VERSION='V50.1.35-REAL-CVD'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
                        'confluence':'VWAP·수급 종합 | 연구 후보 | ',
                        'external':'외부시장 종합 | 연구 후보 | ',
                        'rf':'RF 강화 | 신호 | ',
-                       'harmonic':'AI 하모닉 | 연구 후보 | ','heat_ai':'히트맵 AI | 연구 후보 | ','turn':'급등락 변곡점 | 연구 후보 | '}
+                       'harmonic':'AI 하모닉 | 연구 후보 | ','smc':'SMC 구역 | 연구 후보 | ','heat_ai':'히트맵 AI | 연구 후보 | ','turn':'급등락 변곡점 | 연구 후보 | '}
 HARMONIC_ALERT_TF=1
 ALERT_TITLE={'reversal':'🔄 반전 AI','multi':'🧩 다중 SMC','xgb':'XGBoost 반전','confluence':'📊 VWAP·수급 종합','external':'🌐 외부시장 종합',
-             'rf':'⚡ RF 강화','harmonic':'🦋 AI 하모닉','heat_ai':'🔥 히트맵 AI','turn':'↩️ 급등락 변곡점'}
+             'rf':'⚡ RF 강화','harmonic':'🦋 AI 하모닉','smc':'🧱 SMC 구역 근접','heat_ai':'🔥 히트맵 AI','turn':'↩️ 급등락 변곡점'}
 ALERT_SIDE={1:'🟢 LONG (롱)',-1:'🔴 SHORT (숏)'}
 def alert_side_head(side,symbol,tf):
     """First line of every research alert: the position side, the symbol and the timeframe."""
@@ -3878,6 +3878,65 @@ async def harmonic_alert_loop(e):
             pass
         await asyncio.sleep(10)
 
+SMC_NEAR=.0015             # an order block counts as near once price is within 0.15% of its closer edge
+
+def smc_alert_text(e,block,price,state,tf,stamp):
+    """Telegram body: price came close to (or into) a swing order block of this timeframe."""
+    side=block['bias'];near,far=(block['high'],block['low']) if side==1 else (block['low'],block['high'])
+    gap=max(0.,side*(price-near))/price
+    stop=far-side*.1*state['atr'];risk=abs(near-stop)
+    weak=state['trail']['top'] if side==1 else state['trail']['bottom']
+    target=weak if weak is not None and side*(weak-near)>risk else near+side*2*risk
+    trend=lambda bias:'상승 ▲' if bias==1 else '하락 ▼' if bias==-1 else '판단 전'
+    lines=[alert_side_head(side,e.symbol,tf),f"Swing OB {'▲ · 받쳐주는 자리' if side==1 else '▼ · 막는 자리'}",
+           f'{alert_time(stamp,1)} · 1분 확정봉',
+           f'현재가 {price:,.2f} · '+(f'구역까지 {gap:.2%}' if gap>0 else '구역 안에 들어옴'),
+           f"구역 {block['low']:,.2f} ~ {block['high']:,.2f}",
+           f"Swing {trend(state['trend']['swing'])} · Internal {trend(state['trend']['internal'])}"]
+    if state['trend']['swing']==-side:lines.append('⚠️ Swing 추세와 반대 방향 · 짧게, 비중 작게')
+    lines+=['',f'📍 지정가 {near:,.2f}',f'🎯 목표가 {target:,.2f}',f'🛑 손절가 {stop:,.2f}',
+            '지정가 = 구역 가까운 끝 · 손절 = 구역 바깥 · 참고용, 수익 검증 안 됨']
+    return '\n'.join(lines)
+
+def smc_alert_pick(blocks,price,seen,tf):
+    """Swing order blocks that price has just come near. `seen` remembers every block already near, so each alerts once."""
+    fresh=[]
+    for block in blocks:
+        side=block['bias'];near=block['high'] if side==1 else block['low']
+        key=(tf,side,block['s'])
+        if side*(price-near)/price<=SMC_NEAR and key not in seen:
+            seen.add(key);fresh.append(block)
+    return fresh
+
+async def smc_alert_loop(e):
+    """Telegram alert when the last closed 1-minute price comes near a swing order block, on every chart timeframe."""
+    states={};seen=set();primed=set();checked=None
+    while True:
+        try:
+            if e.telegram and e.research_alerts.get('smc'):
+                minute=bucket(now()-16000,1)-60000
+                last=e.rows(1,minute+60000,1)
+                if minute!=checked and last and last[-1]['s']==minute:
+                    price=last[-1]['c']
+                    for tf in TFS:
+                        cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
+                        if states.get(tf,(None,))[0]!=expected:
+                            rows=e.rows(tf,cutoff,5000)
+                            if not rows or rows[-1]['s']!=expected or len(rows)<smc_lux.MIN_BARS:continue
+                            states[tf]=(expected,await asyncio.to_thread(smc_lux.analyze,rows))
+                        state=states[tf][1]
+                        fresh=smc_alert_pick(smc_lux.swing_blocks(state),price,seen,tf)
+                        if tf in primed:            # the first pass only remembers what is already near
+                            with e.db:
+                                for block in fresh:e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute))
+                        primed.add(tf)
+                    checked=minute
+            else:
+                primed.clear();seen.clear();checked=None
+        except (sqlite3.Error,ValueError,TypeError,KeyError,ArithmeticError):
+            pass
+        await asyncio.sleep(10)
+
 async def harmonic_stats_loop(e):
     """Store every drawn AI harmonic pattern on each chart timeframe and settle it for the results table."""
     done={}
@@ -5043,7 +5102,7 @@ CREATE VIEW IF NOT EXISTS flow1210_effective AS SELECT f.* FROM flow1200 f WHERE
         self.external_alert_since = self.confluence_alert_since
         self.confluence_alert_checked = None
         self.telegram_ready=asyncio.Event()
-        self.research_alerts={kind:kind=='harmonic' or kind in ('rf','heat_ai','turn') and self.research_market for kind in RESEARCH_ALERT_PREFIX}
+        self.research_alerts={kind:kind in ('harmonic','smc') or kind in ('rf','heat_ai','turn') and self.research_market for kind in RESEARCH_ALERT_PREFIX}
         for kind in self.research_alerts:
             saved=self.db.execute('SELECT v FROM meta922 WHERE k=?',('research_alert_'+kind,)).fetchone()
             if saved is not None:self.research_alerts[kind]=saved[0]=='1'
@@ -6658,6 +6717,7 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
 <script defer src="/assets/harmonic-detector-ui.js?v=50132"></script>
 <script defer src="/assets/knn-navigator-ui.js?v=50131"></script>
 <script defer src="/assets/ai-follow-ui.js?v=50132"></script>
+<script defer src="/assets/smc-lux-ui.js?v=50136"></script>
 </head><body data-symbol="__MARKET_SYMBOL__">
 <header class="terminal-header">
   <div class="terminal-brand"><span class="logo" aria-hidden="true">◈</span><h1>SmartMoney <b>SMC</b></h1></div>
@@ -6676,6 +6736,7 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
 <main>
 <section id="page-chart" class="page" aria-label="__MARKET_SYMBOL__ 차트 워크스페이스"><div class="terminal-main"><button type="button" id="verdict424" class="verdict424" hidden><span>__MARKET_VERDICT__</span><strong>대기</strong><small>실시간 판정 수신 중</small></button><small id="chartJumpStatus50" hidden role="status"></small><div class="market-strip"><div class="instrument"><span class="coin" aria-hidden="true">__MARKET_ICON__</span><span class="asset-name"><b>__MARKET_SYMBOL__</b><small>Bybit 무기한</small></span></div><div class="priceRow"><div class="quote-price"><span id="price">—</span><small id="quotePriceStatus" hidden></small></div><span id="change" class="change"></span><svg class="spark" id="spark" viewBox="0 0 100 36" aria-label="최근 확정봉 가격 흐름"></svg></div><details class="quote-detail"><summary>시세 상세</summary><div class="ohlcs" id="ohlcs"></div><small id="funding">펀딩 —</small></details></div><article id="chart"><div class="tfbar" id="tfbar"><select id="tf" hidden aria-label="시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select><button data-tf="1">1분</button><button data-tf="3" aria-pressed="true">3분</button><button data-tf="5">5분</button><button data-tf="15">15분</button><button data-tf="60">1시간</button><button data-tf="240">4시간</button><button id="full" aria-label="전체화면">⛶</button></div><div id="tvLegend403"><b>__MARKET_SYMBOL__.P · <span id="tvTf403">3</span> · Bybit</b><span class="right" id="tvTimer403">—</span><div id="tvOH403">O — H — L — C —</div></div><div id="trendCloudStatus" hidden aria-live="polite"><strong>AI 수급 구름</strong><span>확정봉 수신 대기</span></div><div id="tvStage403"><aside id="tvRail403" aria-label="차트 그리기 도구"><button id="tvCursor403" type="button" title="십자선" aria-label="십자선" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7m0 6v7M2 12h7m6 0h7"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvTrend403" type="button" title="추세선" aria-label="추세선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button><button id="tvHline403" type="button" title="수평선" aria-label="수평선" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="12" cy="12" r="2"/></svg></button><button id="tvMeasure403" type="button" title="가격 거리 측정" aria-label="가격 거리 측정" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 16 13-13 5 5L8 21zM8 11l3 3m1-7 3 3m1-7 3 3"/></svg></button><button id="tvUndo403" type="button" title="마지막 그림 삭제" aria-label="마지막 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10"/></svg></button><button id="tvClear403" type="button" title="모든 그림 삭제" aria-label="모든 그림 삭제" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button></aside><div id="tvPlot403"><div id="tv112" hidden aria-label="TradingView 캔들 차트"></div><canvas id="cv"></canvas><div id="tvHint403" hidden></div></div></div><div id="tvFooter403"><button id="minus" aria-label="축소">−</button><button id="plus" aria-label="확대">+</button><button id="latest">최신 ›</button><button id="tvFit403">초기화</button><button id="tvVol403" aria-pressed="true">거래량</button><button id="tvProfile44" type="button" aria-label="가격대별 거래량 프로필" aria-pressed="true">프로필</button><button id="tvGrid403" aria-pressed="true">격자</button><button id="tvAuto403" aria-pressed="true" class="right">자동</button><button id="tvLog403" aria-pressed="false">로그</button></div><div class="indicator-bar"><button id="openIndicators" type="button" aria-haspopup="dialog">지표</button><small id="chartStudyStatus" hidden></small><small id="externalHeatLegend" hidden><span data-side="bid">■ 매수</span><span data-side="ask">■ 매도</span><span id="externalHeatCount"></span></small></div><p id="chartSignalReadout" hidden></p>
 <section id="trendDetectorPanel" data-endpoint="/api/trend-detector" hidden></section>
+<section id="smcLuxPanel" data-endpoint="/api/smc-lux" hidden></section>
 <section id="harmonicDetectorPanel" data-endpoint="/api/harmonic-detector" hidden></section>
 <section id="knnNavigatorPanel" data-endpoint="/api/knn-navigator" hidden></section>
 <section id="aiFollowPanel" data-endpoint="/api/ai-follow" aria-labelledby="aiFollowTitle" hidden>
@@ -6691,6 +6752,7 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
 <div hidden><input id="trendCloud" type="checkbox" checked aria-describedby="trendCloudStatus"><input id="trendDetector" type="checkbox" aria-controls="trendDetectorPanel"><input id="cvdPane" type="checkbox" checked><input id="harmonicDetector" type="checkbox" aria-controls="harmonicDetectorPanel"><input id="structure" type="checkbox" checked><input id="signals" type="checkbox" checked><input id="reversalAI112" type="checkbox" checked><input id="xgbReversal112" type="checkbox"><input id="xgbSelection112" type="checkbox" aria-describedby="xgbSelectionStatus112"><input id="xgbBurst112" type="checkbox" aria-describedby="xgbBurstStatus112"><input id="history" type="checkbox"><input id="whales" type="checkbox"><input id="walls12" type="checkbox"><input id="sr132" type="checkbox" checked><input id="breakoutStudy" type="checkbox"><input id="absorptionStudy" type="checkbox"><input id="confluenceStudy" type="checkbox"><input id="externalStudy" type="checkbox"><input id="externalHeatmap" type="checkbox"></div>
 <input id="knnNavigator" type="checkbox" hidden aria-controls="knnNavigatorPanel">
 <input id="aiFollow" type="checkbox" hidden aria-controls="aiFollowPanel">
+<input id="smcLux" type="checkbox" hidden checked aria-controls="smcLuxPanel">
 <dialog id="indicatorPanel" aria-labelledby="indicatorTitle">
   <div class="indicator-head">
     <div class="indicator-title"><h2 id="indicatorTitle">차트 지표</h2><button type="button" id="closeIndicators" aria-label="지표창 닫기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
@@ -6721,7 +6783,7 @@ __RF_PLUS_PANEL__<article hidden><details><summary>다중 SMC 기계학습 성�
 <article><h2>신호·체결·텔레그램 대조</h2>
 <input id="opsSearch" type="search" aria-label="신호 ID 검색" placeholder="텔레그램 신호 ID 검색">
 <div id="opsTrace">자료 수신 대기</div></article><article data-btc-only><a href="/auto40" style="display:block;padding:10px;color:#49d8b1;font-weight:700">V40 독립 모의 자동매매 관리 →</a><a href="/auto40#accuracy4021" style="display:block;padding:10px;color:#a8c9ff;font-weight:700">적중률 검증 바로가기 →</a></article><article id="terminal20Card"><div class="v20title"><h2>V20.1 통합 연구</h2><span class="v20badge">모의 전용</span></div><div id="terminal20Body">데이터 수집 대기</div></article><article id="fusionCard13" aria-label="통합 AI">통합 AI 수집 대기</article><article id="quality13">데이터 품질 대기</article><article><details><summary>AI 전략 경쟁 · 검증 현황</summary><div id="duel13"></div></details></article><article class="perfpanel1220"><div class="titlebar"><h2>엔진별 성적표</h2><span class="muted" id="perfAt1220">대기</span></div><div class="perfcontrols1220"><select id="perfTf1220" aria-label="성과 시간봉"><option value="all">전체 시간봉</option><option value="1">1분봉</option><option value="3">3분봉</option><option value="5">5분봉</option></select><select id="perfGroup1220" aria-label="연구 엔진"><option value="main">주요 연구</option><option value="all">모든 엔진</option><option value="lab">전략 실험</option><option value="validation">독립 검증</option><option value="ai">AI 비교</option></select></div><a href="/accuracy-v42">3분봉 적중률 비교</a><div id="perfBoard1220"></div><details><summary>성과 계산 기준</summary><p class="muted">승률은 비용 반영 순수익 양수 / 유효 종료 체결. TP율과 다릅니다. 방향은 신호 마감 뒤 한 봉을 건너뛴 다음 전체 봉 시가(실제 등록 시각이 더 늦으면 그 이후 첫 전체 봉) 대비 1봉·3봉 종가의 방향 일치율입니다. 보합은 미적중, 미체결도 방향 평가 가능, 공백·미완료 봉 제외. 등록 시각 없는 기존 기록은 봉 기준 근사. 같은 시간·방향의 방향 표본 및 동일 매매 계획은 중복 제거. 엔진끼리 표본이 겹치므로 합산하지 않습니다. 최근 30일, 엔진당 최신 최대 2,000후보. 20건 미만은 잠정 표본입니다.</p></details></article><article><h2>시장 방향 AI</h2><div id="perfForecast1220"></div><small>기존 5·15·30분 상승·중립·하락 분류의 과거 사전 예측 적중률. 매매 승률과 별개.</small></article><article><details id="perfDiagnostics1220"><summary>상세 분석 · 데이터 상태 · 기존 성적표</summary><article><div class="titlebar"><h2>🧠 AI 시장 판단</h2><span class="tag">독립 연구</span></div><div class="compsel"><select id="marketTf930" aria-label="분석 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="marketTier930" aria-label="국면 경쟁 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="diag931"></div><details><summary>🐋 V12 실제 수급 · AI 비교</summary><div id="flow1200"></div></details><details><summary>👑 V11 체결 순서 · 독립 검증</summary><div id="v1100"></div></details><details><summary>🧠 V10 장기 학습 · 검증 센터</summary><div id="v1000"></div></details><details><summary>🧪 V9.4.0 전략 개선 실험실</summary><div id="lab940"></div></details><details><summary>📋 기존 시장·수급 상세</summary><div id="market930"></div></details><details><summary>국면별 전략 경쟁</summary><div id="rank930"></div></details><details><summary>신호 등급 성적</summary><div id="grades930"></div></details></article><article><h2>🔮 5·15·30분 방향 연구</h2><div id="forecast930"></div><details><summary>💧 유동성 첫 도달 연구 (30분)</summary><div id="route930"></div></details><small>1분 확정봉 기반 · ±0.05% 중립 · 수익 확률 아님 · 유사 사례 20개 이상에서만 표시 · 실제 예측 검증 전 연구용</small></article><article><div class="titlebar"><h2>🏆 AI 전략 경쟁</h2><span class="tag">모의 검증</span></div><div class="compsel"><select id="compTf" aria-label="경쟁 시간봉"><option value="1">1분</option><option value="3" selected>3분</option><option value="5">5분</option></select><select id="compTier" aria-label="연구 유형"><option value="price">가격 연구</option><option value="flow">수급 연구</option></select></div><div id="compBoard"></div><details><summary>신규 신호 우선순위 검증</summary><div id="compCohorts"></div></details><small>신호는 차단하지 않음 · 선두는 최근 30일, 종료 40건 및 5일 이상, 평균 순수익과 일별 보수 점수가 모두 양수일 때만 선정 · 모의 결과</small></article><article><h2>시간봉 준비 상태</h2><div id="scanReady"></div><div id="scanStatus"></div></article><article><details><summary>실시간 SMC 진단</summary><div id="research903"></div></details><details><summary>보조 AI · 수집 품질</summary><div id="research904"></div></details><details><summary>기존 다중 전략 성적표</summary><div id="multi915"></div></details><details><summary>데이터 수집</summary><div id="data"></div></details><details><summary>신호 차단 통계</summary><div id="blocks"></div></details><small>스마트머니 의도는 공개 데이터로 확인할 수 없음 · 관측 기반 후보</small></article></details></article></section>
-<section id="page-alerts" class="page" hidden><h2>알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>텔레그램 연구 알림</h2><form id="researchAlertForm"><label class="researchAlertChoice" data-eth-only><span>RF 강화 (ETH 1분)</span><input id="researchAlertRf" type="checkbox" disabled></label><label class="researchAlertChoice"><span>반전 AI 후보</span><input id="researchAlertReversal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>다중 SMC 기계학습 후보</span><input id="researchAlertMulti" type="checkbox" disabled></label><label class="researchAlertChoice" hidden><span>반전 연구 후보</span><input id="researchAlertXgb" type="checkbox" disabled></label><label class="researchAlertChoice"><span>VWAP·수급 종합 LONG/SHORT</span><input id="researchAlertConfluence" type="checkbox" disabled></label><label class="researchAlertChoice" data-btc-only><span>외부시장 종합 LONG/SHORT</span><input id="researchAlertExternal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>AI 하모닉 패턴 · 전 분봉 (1·3·5·15·60·240분)</span><input id="researchAlertHarmonic" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>히트맵 AI 롱·숏 · 1분</span><input id="researchAlertHeatAi" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>급등락 변곡점 · 1분</span><input id="researchAlertTurn" type="checkbox" disabled></label><div class="bar"><button id="saveResearchAlerts" type="submit" disabled>연구 알림 저장</button><small>관리자 비밀번호 필요</small></div><div id="researchAlertStatus" class="statusline" role="status" aria-live="polite"></div></form></article><article data-btc-only><h2>텔레그램 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
+<section id="page-alerts" class="page" hidden><h2>알림</h2><article><h2>텔레그램 전송 상태</h2><div id="alertStatus"></div><small>서버 전송 기록이며 실제 기기 수신 확인은 아님</small></article><article><h2>텔레그램 연구 알림</h2><form id="researchAlertForm"><label class="researchAlertChoice" data-eth-only><span>RF 강화 (ETH 1분)</span><input id="researchAlertRf" type="checkbox" disabled></label><label class="researchAlertChoice"><span>반전 AI 후보</span><input id="researchAlertReversal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>다중 SMC 기계학습 후보</span><input id="researchAlertMulti" type="checkbox" disabled></label><label class="researchAlertChoice" hidden><span>반전 연구 후보</span><input id="researchAlertXgb" type="checkbox" disabled></label><label class="researchAlertChoice"><span>VWAP·수급 종합 LONG/SHORT</span><input id="researchAlertConfluence" type="checkbox" disabled></label><label class="researchAlertChoice" data-btc-only><span>외부시장 종합 LONG/SHORT</span><input id="researchAlertExternal" type="checkbox" disabled></label><label class="researchAlertChoice"><span>AI 하모닉 패턴 · 전 분봉 (1·3·5·15·60·240분)</span><input id="researchAlertHarmonic" type="checkbox" disabled></label><label class="researchAlertChoice"><span>SMC 구역 근접 · Swing OB · 전 분봉</span><input id="researchAlertSmc" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>히트맵 AI 롱·숏 · 1분</span><input id="researchAlertHeatAi" type="checkbox" disabled></label><label class="researchAlertChoice" data-eth-only><span>급등락 변곡점 · 1분</span><input id="researchAlertTurn" type="checkbox" disabled></label><div class="bar"><button id="saveResearchAlerts" type="submit" disabled>연구 알림 저장</button><small>관리자 비밀번호 필요</small></div><div id="researchAlertStatus" class="statusline" role="status" aria-live="polite"></div></form></article><article data-btc-only><h2>텔레그램 테스트</h2><p class="muted">가상 체결가·TP·SL 복사 버튼을 텔레그램으로 전송해요. 매매 신호나 학습 데이터에 반영되지 않아요.</p><button id="telegramCopyTest" type="button" style="width:100%;color:var(--green);border-color:#23736b;background:#10302f;font-weight:700;padding:12px">✈ 테스트 알림 전송</button><div id="telegramCopyStatus" class="statusline" role="status" aria-live="polite" style="margin:9px 0">관리자 비밀번호 필요 · 1분에 1회</div></article><article><h2>최근 연구 후보</h2><div id="alertSignals"></div></article></section>
 <section id="page-menu" class="page" hidden><article><h2>운영·데모 주문</h2><div id="terminalStatus50">연결 상태 확인 중</div>
 <details id="demoPanel50" hidden><summary>Bybit 데모 관리자</summary>
 <form id="demoForm50"><label for="demoRef50">성과 통과 신호 ID 또는 데모 주문 번호</label>
@@ -6874,6 +6936,7 @@ const indicatorCatalog=[
  ['trendDetector','AI 추세 감지기','trend','확정봉으로 상승·중립·하락 점수 계산'],
  ['knnNavigator','KNN 추세 내비게이터','trend','유사 가격 추세선 · 평균선 · 방향 배경 · 설정 가능'],
  ['aiFollow','AI 추세추종 롱·숏','trend','EMA 추세와 AI 방향이 일치한 확정봉에 표시'],
+ ['smcLux','SMC 구조 (LuxAlgo 한글판)','levels','Swing·Internal BOS/CHoCH · OB · FVG · EQH/EQL · 매매 가이드'],
  ['harmonicDetector','AI 하모닉 패턴','levels','가틀리·배트·버터플라이·크랩 · 학습 점수로 자동 그림'],
  ['cvdPane','실제 체결 CVD','flow','아래 창 · Bybit 실제 체결 매수−매도 누적 · 다이버전스'],
  ['externalHeatmap','호가 유동성 히트맵','flow','3분 · 관측된 매수·매도 호가벽'],
@@ -6918,10 +6981,12 @@ $('harmonicDetector').addEventListener('change',draw);
 $('knnNavigator').addEventListener('change',draw);
 $('knnNavigatorPanel').addEventListener('smartmoney-knn-settings',draw);
 $('aiFollow').addEventListener('change',draw);
+$('smcLux').addEventListener('change',draw);
 document.addEventListener('smartmoney-trend-detector-ready',requestChartStudies);
 document.addEventListener('smartmoney-harmonic-ready',requestChartStudies);
 document.addEventListener('smartmoney-knn-navigator-ready',requestChartStudies);
 document.addEventListener('smartmoney-ai-follow-ready',requestChartStudies);
+document.addEventListener('smartmoney-smc-lux-ready',requestChartStudies);
 function indicatorEnabled(id){
  const control=$(id);
  return control.type==='checkbox'?control.checked:control.getAttribute('aria-pressed')==='true';
@@ -7197,6 +7262,7 @@ function drawLegacy112(){
  if(profileWidth)paintProfilePoc44(c,p,left,right,top,bottom,profileWidth,y,labels);
  const byStamp=new Map(r.map(bar=>[bar.s,bar]));
  paintKnnNavigator(c,navBounds);
+ paintSmcLux(c,{x:chartX,y,left,right:plotRight,top,bottom});
  paintHarmonics(c,{x:chartX,y,left,right:plotRight,top,bottom});
  paintAiFollow(c,navBounds);
  paintStudyVwap(c,[state],state.tf,chartX,y);
@@ -8003,6 +8069,7 @@ function tvPaint112({context:c,mediaSize:{width:w,height:h}}){
   c.globalAlpha=1;
  }
  paintKnnNavigator(c,{x:loadedX,y:yy,left:0,right:w,top:0,bottom:h});
+ paintSmcLux(c,{x:loadedX,y:yy,left:1,right:zoneRight,top:2,bottom:h-2});
  paintHarmonics(c,{x:loadedX,y:yy,left:1,right:zoneRight,top:2,bottom:h-2});
  paintAiFollow(c,{x:loadedX,y:yy,left:1,right:zoneRight,top:2,bottom:h-2});
  paintSR132(c,w,h,yy,reserve,labels,sr);
@@ -8014,12 +8081,18 @@ const chartStudyLoads={
  trendDetector:{query:null,stamp:null,at:0,controller:null,data:null},
  harmonicDetector:{query:null,stamp:null,at:0,controller:null,data:null},
  knnNavigator:{query:null,stamp:null,at:0,controller:null,data:null},
- aiFollow:{query:null,stamp:null,at:0,controller:null,data:null}
+ aiFollow:{query:null,stamp:null,at:0,controller:null,data:null},
+ smcLux:{query:null,stamp:null,at:0,controller:null,data:null}
 };
 function paintAiFollow(ctx,project){
  const data=chartStudyLoads.aiFollow.data;
  if($('aiFollow').checked&&data?.tf===state?.tf&&data?.tf===Number($('tf').value))
   window.smartMoneyAiFollow?.draw(ctx,data,project);
+}
+function paintSmcLux(ctx,project){
+ const data=chartStudyLoads.smcLux.data;
+ if($('smcLux').checked&&data?.tf===state?.tf&&data?.tf===Number($('tf').value))
+  window.smartMoneySmcLux?.draw(ctx,data,project);
 }
 function paintHarmonics(ctx,project){
  const data=chartStudyLoads.harmonicDetector.data;
@@ -8038,6 +8111,7 @@ function requestChartStudies(){
  loadChartStudy('harmonicDetector',window.smartMoneyHarmonic,true);
  loadChartStudy('knnNavigator',window.smartMoneyKnnNavigator,true);
  loadChartStudy('aiFollow',window.smartMoneyAiFollow,true);
+ loadChartStudy('smcLux',window.smartMoneySmcLux,true);
 }
 function loadChartStudy(id,view,visible){
  if(!view)return;
@@ -8384,7 +8458,7 @@ function render916(s){
  lists916(s);
 }
 
-const researchAlertInputs={rf:$('researchAlertRf'),reversal:$('researchAlertReversal'),multi:$('researchAlertMulti'),xgb:$('researchAlertXgb'),confluence:$('researchAlertConfluence'),external:$('researchAlertExternal'),harmonic:$('researchAlertHarmonic'),heat_ai:$('researchAlertHeatAi'),turn:$('researchAlertTurn')};
+const researchAlertInputs={rf:$('researchAlertRf'),reversal:$('researchAlertReversal'),multi:$('researchAlertMulti'),xgb:$('researchAlertXgb'),confluence:$('researchAlertConfluence'),external:$('researchAlertExternal'),harmonic:$('researchAlertHarmonic'),smc:$('researchAlertSmc'),heat_ai:$('researchAlertHeatAi'),turn:$('researchAlertTurn')};
 const researchAlertDraft=new Set();
 let researchAlertSaving=false;
 function syncResearchAlerts(preferences){
@@ -8570,7 +8644,7 @@ def add_heatmap(app,run=True,heat=None,brain=None,eth=None):
 def make_app(e,password='',run=True,*,eth=None):
     app=web.Application(client_max_size=65536);state_cache={}
     chart_models={'trend-detector':(trend_detector.build,420),'harmonic-detector':(harmonic_detector.build,5000),
-                  'knn-navigator':(knn_navigator.build,2200),'ai-follow':(trend_detector.build_follow,420)}
+                  'knn-navigator':(knn_navigator.build,2200),'ai-follow':(trend_detector.build_follow,420),'smc-lux':(smc_lux.build,5000)}
     chart_study_cache=OrderedDict()
     chart_study_locks={name:asyncio.Lock() for name in chart_models}
     ops_lock=asyncio.Lock()
@@ -8648,7 +8722,7 @@ def make_app(e,password='',run=True,*,eth=None):
             if len(chart_study_cache)>36:
                 chart_study_cache.popitem(last=False)
         return frontend_response(req,body,'application/json')
-    app.router.add_get('/api/{study:trend-detector|harmonic-detector|knn-navigator|ai-follow}',market_chart_study)
+    app.router.add_get('/api/{study:trend-detector|harmonic-detector|knn-navigator|ai-follow|smc-lux}',market_chart_study)
 
     async def state(req):
         try:tf=int(req.query.get('tf','3'))
@@ -8895,7 +8969,7 @@ def make_app(e,password='',run=True,*,eth=None):
             tasks=[]
             if run:
                 public_workers=(confirmed_feed922,collect,backup922,collect_coinbase42,recover,archive_gap922,notify,lag111,
-                                multi_loop915,terminal20_loop,smc_learning_loop,confluence_alert_loop,harmonic_alert_loop,harmonic_stats_loop)
+                                multi_loop915,terminal20_loop,smc_learning_loop,confluence_alert_loop,harmonic_alert_loop,harmonic_stats_loop,smc_alert_loop)
                 tasks=[asyncio.create_task(worker(e)) for worker in public_workers]
                 tasks.extend(asyncio.create_task(job) for job in (e.rf_plus.loop(e,now,alert_time),))
             try:
@@ -9100,6 +9174,7 @@ def make_app(e,password='',run=True,*,eth=None):
             tasks.append(asyncio.create_task(confluence_alert_loop(e)))
             tasks.append(asyncio.create_task(harmonic_alert_loop(e)))
             tasks.append(asyncio.create_task(harmonic_stats_loop(e)))
+            tasks.append(asyncio.create_task(smc_alert_loop(e)))
             tasks.append(asyncio.create_task(smc_learning_loop(e)))
             tasks.append(asyncio.create_task(toobit_paper_loop(e)))
             tasks.append(asyncio.create_task(bybit_score_loop(e)))
@@ -9113,7 +9188,7 @@ def make_app(e,password='',run=True,*,eth=None):
     app.router.add_get('/api/operations', ops)
     app.router.add_get('/api/terminal-status',terminal_status)
     app.router.add_get('/assets/cvd-ui.js',cvd_asset)
-    app.router.add_get('/assets/{asset:trend-detector|harmonic-detector|knn-navigator|ai-follow}-ui.js',chart_study_asset)
+    app.router.add_get('/assets/{asset:trend-detector|harmonic-detector|knn-navigator|ai-follow|smc-lux}-ui.js',chart_study_asset)
     app.router.add_get('/api/bybit-executor',bybit_executor_api)
     app.router.add_post('/api/bybit-executor',bybit_executor_api)
     app.router.add_get('/api/toobit-paper',toobit_paper_api)

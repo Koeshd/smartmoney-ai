@@ -870,7 +870,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         e.telegram = True
         headers = {'Authorization': 'Basic ' + base64.b64encode(b'admin:test-secret').decode()}
         settings = '/api/research-alerts'
-        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False, 'rf': False, 'harmonic': True, 'heat_ai': False, 'turn': False}
+        defaults = {'reversal': False, 'multi': False, 'xgb': False, 'confluence': False, 'external': False, 'rf': False, 'harmonic': True, 'smc': True, 'heat_ai': False, 'turn': False}
         async with TestClient(TestServer(app.make_app(e, password='test-secret', run=False))) as client:
             state = await client.get('/api/state?tf=3')
             state = await state.json()
