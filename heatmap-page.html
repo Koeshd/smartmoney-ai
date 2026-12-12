@@ -212,7 +212,7 @@ function draw(){
     const zs=[];
     for(const o of smc.blocks)zs.push({lo:o.low,hi:o.high,s:o.s,up:o.bias===1,nm:o.kind==='swing'?'Swing OB':'Internal OB',a:o.kind==='swing'?.16:.07,dash:false});
     for(const g of smc.gaps||[])zs.push({lo:g.bottom,hi:g.top,s:g.s,up:g.bias===1,nm:'FVG',a:.1,dash:true});
-    for(const q of (smc.equals||[]).slice(-4))zs.push({lo:q.price,hi:q.price,s:q.from_s,up:q.side===1,nm:q.kind,a:0,dash:true});
+    for(const q of (smc.equals||[]).slice(-4))if(!smc.close||(q.side===1?q.price<=smc.close:q.price>=smc.close))zs.push({lo:q.price,hi:q.price,s:q.from_s,up:q.side===1,nm:q.kind,a:0,dash:true});
     for(const z of zs){const ya=y(z.hi),yb=y(z.lo);if(yb<0||ya>y1)continue;
       const xa=Math.max(0,x(z.s)),col=z.nm==='FVG'?(z.up?'80,200,170':'230,150,90'):z.up?'90,160,255':'255,110,120';
       ctx.setLineDash(z.dash?[4,3]:[]);ctx.strokeStyle='rgba('+col+','+(z.a>.1?.95:.7)+')';
