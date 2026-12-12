@@ -114,6 +114,18 @@ class SmcLuxTests(unittest.TestCase):
         names = [z['name'] for z in smc_lux.zones(state)]
         self.assertEqual(names, ['Swing OB', 'Internal OB', 'FVG', 'EQH', '약한 고점', '강한 저점'])
 
+    def test_alert_without_prices_gets_the_same_heading(self):
+        e = SimpleNamespace(symbol='BTCUSDT')
+        state = dict(atr=2., trend=dict(swing=-1, internal=1), trail=dict(top=120., bottom=90.))
+        weak = dict(bias=1, high=90., low=90., s=0, kind='level', name='약한 저점', weak=True)
+        sent = app.telegram_payload('fixture', app.RESEARCH_ALERT_PREFIX['smc'] + app.smc_alert_text(e, weak, 90.1, state, 1, 0))
+        self.assertEqual(sent['text'].split('\n')[:3], ['<b>🟢 LONG (롱) · BTCUSDT · 1분</b>', '🧱 SMC 구역 근접', '약한 저점 · 뚫리기 쉬운 자리'])
+        self.assertEqual(sent['parse_mode'], 'HTML')
+        self.assertNotIn('reply_markup', sent)
+        self.assertNotIn('연구 후보', sent['text'])
+        plain = app.telegram_payload('fixture', 'a <b> plain note')
+        self.assertEqual((plain['text'], 'parse_mode' in plain), ('a <b> plain note', False))
+
 
 if __name__ == '__main__':
     unittest.main()

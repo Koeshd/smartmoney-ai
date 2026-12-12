@@ -6459,7 +6459,7 @@ _TIER_TARGET = re.compile(rf'[123]차 목표가[ \t]+(?P<price>{_ALERT_PRICE})')
 _TELEGRAM_ROE_LEVERAGE=50
 
 def telegram_payload(chat,msg):
-    payload={'chat_id':chat,'text':msg};lines=[];buttons={}
+    payload={'chat_id':chat,'text':msg};lines=[];buttons={};titled=False
     source=msg.split('\n')
     directions=re.findall(r'\b(?:LONG|SHORT)\b|(?<=\()[롱숏](?=\))',source[0])
     sides={1 if word in ('LONG','롱') else -1 for word in directions}
@@ -6470,7 +6470,7 @@ def telegram_payload(chat,msg):
             # The stored first line stays as it is; the cloud mark moves into the title.
             cloud=kind=='rf' and len(source)>1 and source[1]==rf_plus.CLOUD_MARK
             lines.extend((f'<b>{"⭐ 구름 필터 · " if cloud else ""}{html.escape(heading)}</b>',ALERT_TITLE[kind]))
-            source=source[2 if cloud else 1:]
+            source=source[2 if cloud else 1:];titled=True
             break
     matches=[_COPY_PRICE.fullmatch(line) for line in source]
     entry_labels=('지정가','기준가','진입가','체결가')
@@ -6509,6 +6509,9 @@ def telegram_payload(chat,msg):
         if has_roe:
             lines.append(f'\n{_TELEGRAM_ROE_LEVERAGE}배 예상 ROE · 수수료·펀딩 제외')
         payload.update(text='\n'.join(lines),parse_mode='HTML',reply_markup={'inline_keyboard':[[buttons[k] for k in ('entry','tp','sl') if k in buttons]]})
+    elif titled:
+        # No price to copy (a weak level, an outside-market note): the same bold side line and title, without buttons.
+        payload.update(text='\n'.join(lines),parse_mode='HTML')
     return payload
 
 async def telegram_send_copy(sess,url,chat,msg):
