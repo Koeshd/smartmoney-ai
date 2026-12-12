@@ -58,7 +58,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
   <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>
   <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
-  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button></div>
+  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button></div>
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
   <button class="chip" data-v="spot" aria-pressed="true">바이낸스 현물</button>
@@ -201,11 +201,30 @@ function draw(){
   const mpp=sm/colW/60000,tt=[1,2,5,10,15,30,60,120].find(m=>m/mpp>=64)||240;
   for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-(endT==null?62:30))continue;ctx.fillText(hm(t),xx,v.H-BX/2)}
   if(endT==null){ctx.textAlign='right';ctx.fillStyle='#dfe2ea';ctx.fillText('지금',x1-2,v.H-BX/2)}
+  // 십자선: 칸에 딱 맞춰 가격·시간·잔량을 읽는다
+  if(crossOn&&cross){
+    const ct=Math.floor(cross.t/sm)*sm,row=Math.round(cross.p/b),cx=x(ct)+colW/2,cy=y(row*b);
+    if(cx>=0&&cx<=x1&&cy>=0&&cy<=y1){
+      let c=null;for(const k of cols)if(k.t===ct)c=k;
+      const code=c&&row-c.lo>=0&&row-c.lo<c.c.length?c.c[row-c.lo]:0;
+      ctx.strokeStyle='rgba(255,255,255,.75)';ctx.lineWidth=1;ctx.setLineDash([4,3]);ctx.beginPath();
+      ctx.moveTo(0,cy);ctx.lineTo(x1,cy);ctx.moveTo(cx,0);ctx.lineTo(cx,v.H-BX);ctx.stroke();ctx.setLineDash([]);
+      ctx.strokeStyle='#fff';ctx.strokeRect(cx-colW/2,cy-rowH/2,colW,rowH);
+      ctx.font='12px ui-monospace,Menlo,monospace';ctx.textBaseline='middle';ctx.textAlign='center';
+      ctx.fillStyle='#e8eaf0';ctx.fillRect(x1+2,cy-10,AX-4,20);ctx.fillStyle='#0e0f12';ctx.fillText((row*b).toFixed(2),x1+AX/2,cy);
+      const lab=hms(ct),lw=ctx.measureText(lab).width+12,lx=Math.max(lw/2,Math.min(cx,x1-lw/2));
+      ctx.fillStyle='#e8eaf0';ctx.fillRect(lx-lw/2,v.H-BX+3,lw,20);ctx.fillStyle='#0e0f12';ctx.fillText(lab,lx,v.H-BX+13);
+      const k=candles.get(Math.floor(ct/60000)*60000);
+      tip.innerHTML=lab+' · <b>'+(row*b).toFixed(2)+'</b><br>'+(code?(code&32768?'매도':'매수')+' 잔량 '+fq(qty(code))+' ETH':'잔량 없음')+(k?'<br>1분봉 종가 '+k[4].toFixed(2):'');
+      tip.style.display='block';tip.style.left=(cx<x1/2?Math.min(cx+14,x1-170):Math.max(0,cx-184))+'px';tip.style.top=(cy<90?cy+14:cy-74)+'px';
+    }else tip.style.display='none';
+  }
   draw.v=v;
 }
 
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
-const pts=new Map();let moved=0,prev=null;
+const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null;
+const hms=t=>{const d=new Date(t),z=n=>String(n).padStart(2,'0');return z(d.getHours())+':'+z(d.getMinutes())+(step<60?':'+z(d.getSeconds()):'')};
 const spread=()=>{const a=[...pts.values()];return {dx:Math.abs(a[0].x-a[1].x),dy:Math.abs(a[0].y-a[1].y),mx:(a[0].x+a[1].x)/2,my:(a[0].y+a[1].y)/2}};
 function zoomAt(fx,fy,mx,my){const v=draw.v;if(!v)return;
   const ncw=Math.min(180,Math.max(1.5,colW*fx)),nrh=Math.min(70,Math.max(.8,rowH*fy));
@@ -214,10 +233,12 @@ function zoomAt(fx,fy,mx,my){const v=draw.v;if(!v)return;
   colW=ncw;rowH=nrh;draw()}
 cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);const r=cv.getBoundingClientRect();pts.set(e.pointerId,{x:e.clientX-r.left,y:e.clientY-r.top});moved=0;prev=pts.size===2?spread():null});
 cv.addEventListener('pointermove',e=>{if(!pts.has(e.pointerId))return;const r=cv.getBoundingClientRect(),p={x:e.clientX-r.left,y:e.clientY-r.top},o=pts.get(e.pointerId);pts.set(e.pointerId,p);const v=draw.v;if(!v)return;
-  if(pts.size===1){const dx=p.x-o.x,dy=p.y-o.y;moved+=Math.abs(dx)+Math.abs(dy);if(moved<6)return;tip.style.display='none';
+  if(pts.size===1){const dx=p.x-o.x,dy=p.y-o.y;moved+=Math.abs(dx)+Math.abs(dy);if(moved<6)return;
+    if(crossOn){if(!cross)cross={t:v.tAt(o.x),p:v.pAt(o.y)};cross={t:cross.t+dx/colW*v.sm,p:cross.p-dy/rowH*v.b};draw();return}
+    tip.style.display='none';
     endT=(endT??v.rT)-dx/colW*v.sm;centerP=(centerP??v.cP)+dy/rowH*v.b;draw()}
   else if(pts.size===2&&prev){const s=spread();moved=99;zoomAt(prev.dx>40?s.dx/prev.dx:1,prev.dy>40?s.dy/prev.dy:1,s.mx,s.my);prev=s}});
-const up=e=>{if(pts.has(e.pointerId)&&pts.size===1&&moved<6)showTip(pts.get(e.pointerId));pts.delete(e.pointerId);prev=pts.size===2?spread():null};
+const up=e=>{if(pts.has(e.pointerId)&&pts.size===1&&moved<6){const p=pts.get(e.pointerId),v=draw.v;if(crossOn&&v&&p.x<=v.x1&&p.y<=v.y1){cross={t:v.tAt(p.x),p:v.pAt(p.y)};draw()}else if(!crossOn)showTip(p)}pts.delete(e.pointerId);prev=pts.size===2?spread():null};
 cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
 cv.addEventListener('wheel',e=>{e.preventDefault();const r=cv.getBoundingClientRect(),f=Math.exp(-e.deltaY*.002);zoomAt(f,f,e.clientX-r.left,e.clientY-r.top)},{passive:false});
 function showTip(p){const v=draw.v;if(!v||p.x>v.x1||p.y>v.y1){tip.style.display='none';return}
@@ -232,6 +253,7 @@ document.querySelectorAll('#pal button').forEach(bt=>bt.onclick=()=>{document.qu
 $('gam').oninput=e=>{gamma=+e.target.value;mkLut();draw()};
 $('zin').onclick=()=>{const v=draw.v;if(v)zoomAt(1.6,1.6,v.x1,v.y1/2)};
 $('zout').onclick=()=>{const v=draw.v;if(v)zoomAt(1/1.6,1/1.6,v.x1,v.y1/2)};
+$('cross').onclick=()=>{crossOn=!crossOn;$('cross').setAttribute('aria-pressed',crossOn);tip.style.display='none';const v=draw.v;cross=crossOn&&v?{t:v.tAt(v.x1*.6),p:v.pAt(v.y1/2)}:null;draw()};
 $('live').onclick=()=>{endT=null;centerP=null;colW=0;rowH=5;tip.style.display='none';draw()};
 // 한 줄 요약: 최근 5분 체결 흐름 60% + 지금 호가 불균형 40% (판단 보조, 검증 전)
 function summarize(){
