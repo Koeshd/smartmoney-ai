@@ -75,7 +75,7 @@ class SmcLuxTests(unittest.TestCase):
         state = dict(atr=2., trend=dict(swing=-1, internal=1), trail=dict(top=120., bottom=90.))
         text = app.smc_alert_text(e, dict(bias=1, high=100., low=99.), 100.1, state, 15, 1_800_000_000_000)
         self.assertTrue(text.startswith('🟢 LONG (롱) · BTCUSDT · 15분\nSwing OB ▲'))
-        for line in ('구역까지 0.10%', '📍 지정가 100.00', '🛑 손절가 98.80', '🎯 목표가 120.00', '⚠️ Swing 추세와 반대 방향'):
+        for line in ('자리까지 0.10%', '📍 지정가 100.00', '🛑 손절가 98.80', '🎯 목표가 120.00', '⚠️ Swing 추세와 반대 방향'):
             self.assertIn(line, text)
         sent = app.telegram_payload('fixture', app.RESEARCH_ALERT_PREFIX['smc'] + text)
         self.assertEqual(sent['text'].split('\n')[:2], ['<b>🟢 LONG (롱) · BTCUSDT · 15분</b>', '🧱 SMC 구역 근접'])
@@ -85,8 +85,34 @@ class SmcLuxTests(unittest.TestCase):
         thin = app.smc_alert_text(e, dict(bias=-1, high=111., low=110.), 109.9, state, 15, 1_800_000_000_000, book)
         self.assertIn('구역 안 매도 잔량 10 BTC · 호가창 평균의 0.2배 · 벽 없음', thin)
         inside = app.smc_alert_text(e, dict(bias=-1, high=111., low=110.), 110.4, state, 5, 1_800_000_000_000)
-        self.assertIn('구역 안에 들어옴', inside)
+        self.assertIn('자리 안에 들어옴', inside)
         self.assertIn('🎯 목표가 90.00', inside)
+
+    def test_every_important_place_can_alert(self):
+        gap = dict(bias=1, high=100., low=99., s=5 * M, kind='fvg', name='FVG')
+        self.assertEqual(app.smc_alert_pick([gap], 100.1, set(), 1), [])             # small timeframes skip gaps
+        self.assertEqual(app.smc_alert_pick([gap], 100.1, set(), 15), [gap])
+        level = dict(bias=-1, high=110., low=110., s=0, kind='level', name='약한 고점', weak=True)
+        old = 15 * M * 20
+        self.assertEqual(app.smc_alert_pick([level], 109.9, set(), 15, 15 * M * 3), [])   # the high was only just made
+        self.assertEqual(app.smc_alert_pick([level], 109.9, set(), 15, old), [level])
+        self.assertEqual(app.smc_alert_pick([level], 112., set(), 15, old), [])           # far through it already
+        e = SimpleNamespace(symbol='BTCUSDT')
+        state = dict(atr=2., trend=dict(swing=1, internal=1), trail=dict(top=110., bottom=90.))
+        text = app.smc_alert_text(e, level, 109.9, state, 15, 0)
+        self.assertIn('약한 고점 · 뚫리기 쉬운 자리', text)
+        self.assertNotIn('📍', text)
+        text = app.smc_alert_text(e, gap, 100.1, state, 15, 0)
+        self.assertIn('FVG ▲', text)
+        self.assertIn('📍 지정가 100.00', text)
+
+    def test_zones_lists_all_kinds(self):
+        state = dict(blocks=dict(swing=[dict(bias=1, high=2., low=1., s=1)], internal=[dict(bias=-1, high=9., low=8., s=2)]),
+                     gaps=[dict(bias=1, near=5., far=4., mid=4.5, s=3, half=False)],
+                     equals=[dict(kind='EQH', side=-1, price=10., s=4, from_s=1, from_price=10.)],
+                     trail=dict(top=12., bottom=.5, top_s=5, bottom_s=6), trend=dict(swing=1, internal=1))
+        names = [z['name'] for z in smc_lux.zones(state)]
+        self.assertEqual(names, ['Swing OB', 'Internal OB', 'FVG', 'EQH', '약한 고점', '강한 저점'])
 
 
 if __name__ == '__main__':

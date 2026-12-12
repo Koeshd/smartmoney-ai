@@ -231,6 +231,26 @@ def _guide(state):
                 tip=tip, tone=tone, warnings=warnings)
 
 
+def zones(state):
+    """Every important place still standing, for the approach alert: order blocks, fair value gaps, equal highs/lows
+    and the trailing strong/weak high and low. A level has low == high."""
+    out = [dict(bias=b['bias'], low=b['low'], high=b['high'], s=b['s'], kind=kind, name=name)
+           for kind, name in (('swing', 'Swing OB'), ('internal', 'Internal OB')) for b in state['blocks'][kind][:SHOWN_BLOCKS]]
+    out += [dict(bias=g['bias'], low=min(g['near'], g['far']), high=max(g['near'], g['far']), s=g['s'], kind='fvg', name='FVG')
+            for g in state['gaps'][:SHOWN_GAPS]]
+    out += [dict(bias=q['side'], low=q['price'], high=q['price'], s=q['s'], kind='equal', name=q['kind']) for q in state['equals'][-4:]]
+    trail, swing = state['trail'], state['trend']['swing']
+    if trail['top'] is not None:
+        strong = swing == BEAR
+        out.append(dict(bias=BEAR, low=trail['top'], high=trail['top'], s=trail['top_s'], kind='level', weak=not strong,
+                        name=('강한' if strong else '약한') + ' 고점'))
+    if trail['bottom'] is not None:
+        strong = swing == BULL
+        out.append(dict(bias=BULL, low=trail['bottom'], high=trail['bottom'], s=trail['bottom_s'], kind='level', weak=not strong,
+                        name=('강한' if strong else '약한') + ' 저점'))
+    return out
+
+
 def swing_blocks(state):
     """Swing order blocks still standing, newest first, as the alert uses them."""
     return [dict(b, kind='swing') for b in state['blocks']['swing'][:SHOWN_BLOCKS]]

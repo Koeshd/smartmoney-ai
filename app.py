@@ -3880,37 +3880,55 @@ async def harmonic_alert_loop(e):
 
 SMC_NEAR=.0015             # an order block counts as near once price is within 0.15% of its closer edge
 
+SMC_SMALL_TF=15            # internal blocks, gaps and equal highs/lows alert from this timeframe up (smaller ones are noise)
+SMC_SETTLED=10             # a trailing high/low or equal level must be this many bars old before it can alert
+SMC_ROLE={'swing':('받쳐주는 자리','막는 자리'),'internal':('작은 받침 자리','작은 막는 자리'),
+          'fvg':('빈 구간 · 채우러 온 뒤 반등 후보','빈 구간 · 채우러 온 뒤 하락 후보'),
+          'equal':('같은 저점 · 손절 물량이 모인 자리','같은 고점 · 손절 물량이 모인 자리'),
+          'level':('저점','고점')}
+
 def smc_alert_text(e,block,price,state,tf,stamp,book=None):
-    """Telegram body: price came close to (or into) a swing order block of this timeframe."""
+    """Telegram body: price came close to (or into) an important SMC place of this timeframe."""
     side=block['bias'];near,far=(block['high'],block['low']) if side==1 else (block['low'],block['high'])
+    kind=block.get('kind','swing');name=block.get('name','Swing OB');box=block['high']>block['low']
     gap=max(0.,side*(price-near))/price
-    stop=far-side*.1*state['atr'];risk=abs(near-stop)
+    stop=far-side*(.1 if box else .5)*state['atr'];risk=abs(near-stop)
     weak=state['trail']['top'] if side==1 else state['trail']['bottom']
     target=weak if weak is not None and side*(weak-near)>risk else near+side*2*risk
     trend=lambda bias:'상승 ▲' if bias==1 else '하락 ▼' if bias==-1 else '판단 전'
-    lines=[alert_side_head(side,e.symbol,tf),f"Swing OB {'▲ · 받쳐주는 자리' if side==1 else '▼ · 막는 자리'}",
+    role=SMC_ROLE[kind][0 if side==1 else 1]
+    title=f'{name} · '+('잘 안 뚫리는 자리' if not block.get('weak') else '뚫리기 쉬운 자리') if kind=='level' else f"{name} {'▲' if side==1 else '▼'} · {role}"
+    lines=[alert_side_head(side,e.symbol,tf),title,
            f'{alert_time(stamp,1)} · 1분 확정봉',
-           f'현재가 {price:,.2f} · '+(f'구역까지 {gap:.2%}' if gap>0 else '구역 안에 들어옴'),
-           f"구역 {block['low']:,.2f} ~ {block['high']:,.2f}",
+           f'현재가 {price:,.2f} · '+(f'자리까지 {gap:.2%}' if gap>0 else '자리 안에 들어옴' if box else '자리에 닿음'),
+           f"구역 {block['low']:,.2f} ~ {block['high']:,.2f}" if box else f"가격 {near:,.2f}",
            f"Swing {trend(state['trend']['swing'])} · Internal {trend(state['trend']['internal'])}"]
-    if book:
+    if book and box:
         # The side that has to hold the zone: bids under a bullish block, asks over a bearish one.
-        name,key=('매수','bid') if side==1 else ('매도','ask');times=book.get(key+'_x')
-        lines.append(f'구역 안 {name} 잔량 {book[key]:,.0f} {e.symbol.removesuffix("USDT")}'
+        label,key=('매수','bid') if side==1 else ('매도','ask');times=book.get(key+'_x')
+        lines.append(f'구역 안 {label} 잔량 {book[key]:,.0f} {e.symbol.removesuffix("USDT")}'
                      +(f' · 호가창 평균의 {times:.1f}배' if times is not None else '')
                      +(' · 벽 있음' if times is not None and times>=2 else ' · 벽 없음' if times is not None and times<.5 else ''))
+    if block.get('weak'):
+        lines+=['⚠️ 약한 자리 · 추세 방향이라 뚫고 지나가기 쉬움 · 반대 매매 주의','','참고용, 수익 검증 안 됨']
+        return '\n'.join(lines)
     if state['trend']['swing']==-side:lines.append('⚠️ Swing 추세와 반대 방향 · 짧게, 비중 작게')
     lines+=['',f'📍 지정가 {near:,.2f}',f'🎯 목표가 {target:,.2f}',f'🛑 손절가 {stop:,.2f}',
-            '지정가 = 구역 가까운 끝 · 손절 = 구역 바깥 · 참고용, 수익 검증 안 됨']
+            '지정가 = 자리 가까운 끝 · 손절 = 자리 바깥 · 참고용, 수익 검증 안 됨']
     return '\n'.join(lines)
 
-def smc_alert_pick(blocks,price,seen,tf):
-    """Swing order blocks that price has just come near. `seen` remembers every block already near, so each alerts once."""
+def smc_alert_pick(blocks,price,seen,tf,stamp=None):
+    """Places that price has just come near. `seen` remembers every place already near, so each alerts once."""
     fresh=[]
     for block in blocks:
-        side=block['bias'];near=block['high'] if side==1 else block['low']
-        key=(tf,side,block['s'])
-        if side*(price-near)/price<=SMC_NEAR and key not in seen:
+        side=block['bias'];near=block['high'] if side==1 else block['low'];kind=block.get('kind','swing')
+        if kind in ('internal','fvg','equal') and tf<SMC_SMALL_TF:continue
+        dist=side*(price-near)/price
+        if kind in ('equal','level'):
+            # A line, not a box: it must be an established level and price must be right at it, not far through it.
+            if dist<-SMC_NEAR or (stamp is not None and stamp-block['s']<SMC_SETTLED*tf*60000):continue
+        key=(tf,kind,side,block['s'])
+        if dist<=SMC_NEAR and key not in seen:
             seen.add(key);fresh.append(block)
     return fresh
 
@@ -3931,7 +3949,7 @@ async def smc_alert_loop(e):
                             if not rows or rows[-1]['s']!=expected or len(rows)<smc_lux.MIN_BARS:continue
                             states[tf]=(expected,await asyncio.to_thread(smc_lux.analyze,rows))
                         state=states[tf][1]
-                        fresh=smc_alert_pick(smc_lux.swing_blocks(state),price,seen,tf)
+                        fresh=smc_alert_pick(smc_lux.zones(state),price,seen,tf,minute)
                         if tf in primed:            # the first pass only remembers what is already near
                             with e.db:
                                 for block in fresh:
