@@ -74,8 +74,28 @@ class SmcStatsTests(unittest.TestCase):
         hour = dict(bias=1, kind='internal', name='Internal OB', s=5, low=99.5, high=100.2)
         merged = app.smc_merge([(5, gap), (15, ob), (5, far), (5, sell)], {60: [hour], 15: [ob]}, 100.)
         self.assertEqual([(tf, b['name']) for tf, b, _, _ in merged], [(15, 'Swing OB'), (5, 'Internal OB'), (5, 'FVG')])
-        self.assertEqual(merged[0][2:], (['5분 FVG', '1시간 Internal OB'], 2))
+        self.assertEqual(merged[0][2:], (['1시간 Internal OB', '5분 FVG'], 2))
         self.assertEqual(merged[1][2:], ([], 0))
+
+    def test_target_is_the_nearest_opposing_place_capped_at_three_r(self):
+        state = dict(atr=2., trend=dict(swing=-1, internal=1), trail=dict(top=120., bottom=90.))
+        ob = dict(bias=1, kind='swing', name='Swing OB', s=1, low=99., high=100.)          # stop 98.8, risk 1.2
+        sell = lambda low, tf=15: {tf: [dict(bias=-1, kind='fvg', name='FVG', s=2, low=low, high=low + 1)]}
+        self.assertEqual(app.smc_plan(ob, 100.1, state)[2], 102.4)                          # nothing on the way: 2R
+        self.assertEqual(app.smc_plan(ob, 100.1, state, sell(102.))[2], 102.)               # the opposing place itself
+        self.assertAlmostEqual(app.smc_plan(ob, 100.1, state, sell(120.))[2], 103.6)        # far away: capped at 3R
+        self.assertEqual(app.smc_plan(ob, 100.1, state, sell(100.5))[2], 102.4)             # closer than 1R is ignored
+        self.assertEqual(app.smc_plan(ob, 100.1, state, sell(102., 1))[2], 102.4)           # 1-minute places are ignored
+
+    def test_small_chart_places_merge_but_are_not_counted(self):
+        ob = dict(bias=1, kind='swing', name='Swing OB', s=1, low=99., high=100.)
+        tiny = dict(bias=1, kind='internal', name='Internal OB', s=2, low=99.5, high=100.2)
+        merged = app.smc_merge([(15, ob), (1, tiny)], {3: [tiny], 15: [ob]}, 100.)
+        self.assertEqual([(tf, others, n) for tf, _, others, n in merged], [(15, [], 0)])
+        text = app.smc_alert_text(SimpleNamespace(symbol='BTCUSDT'), ob, 100.1,
+                                  dict(atr=2., trend=dict(swing=1, internal=1), trail=dict(top=120., bottom=90.)),
+                                  15, 0, None, 2, ['4시간 Swing OB', '1시간 FVG', '5분 EQL'])
+        self.assertIn('겹친 자리 3곳: 4시간 Swing OB · 1시간 FVG 외', text)
 
     def test_grade_and_text(self):
         state = dict(atr=2., trend=dict(swing=1, internal=1), trail=dict(top=120., bottom=90.))
@@ -85,7 +105,7 @@ class SmcStatsTests(unittest.TestCase):
         self.assertEqual(app.smc_grade(dict(ob, kind='fvg'), 5, dict(state, trend=dict(swing=-1, internal=1))), 1)
         text = app.smc_alert_text(SimpleNamespace(symbol='BTCUSDT'), ob, 100.1, state, 60, 0, None, 3, ['5분 FVG', '15분 EQL'])
         self.assertIn('★★★ Swing OB ▲', text)
-        self.assertIn('겹친 자리 2곳: 5분 FVG · 15분 EQL', text)
+        self.assertIn('겹친 자리 2곳: 5분 FVG · 15분 EQL\n', text)
 
 
 if __name__ == '__main__':

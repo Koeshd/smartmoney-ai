@@ -3895,12 +3895,18 @@ SMC_ROLE={'swing':('받쳐주는 자리','막는 자리'),'internal':('작은 �
 SMC_KIND_POINTS={'swing':3,'level':3,'equal':2,'fvg':1,'internal':1}
 SMC_TF_POINTS={1:0,3:0,5:1,15:2,60:3,240:4}
 
-def smc_plan(block,price,state):
-    """Limit price, stop and target the alert shows for one place."""
+SMC_MAX_R=3                # the target is never further than three times the risk
+SMC_OVERLAP_TF=5           # places on smaller charts are too many to count as "the same spot"
+
+def smc_plan(block,price,state,standing=None):
+    """Limit price, stop and target the alert shows for one place. The target is the nearest opposing place on the way
+    (5-minute chart and up, at least 1R away), capped at SMC_MAX_R; with nothing on the way it is 2R."""
     side=block['bias'];near,far=(block['high'],block['low']) if side==1 else (block['low'],block['high'])
     stop=far-side*(.1 if block['high']>block['low'] else .5)*state['atr'];risk=abs(near-stop)
-    weak=state['trail']['top'] if side==1 else state['trail']['bottom']
-    target=weak if weak is not None and side*(weak-near)>risk else near+side*2*risk
+    edges=[z['low'] if side==1 else z['high'] for t,zones in (standing or {}).items() if t>=SMC_OVERLAP_TF for z in zones if z['bias']==-side]
+    ahead=[edge for edge in edges if side*(edge-near)>=risk]
+    target=min(ahead,key=lambda edge:side*(edge-near)) if ahead else near+side*2*risk
+    if side*(target-near)>SMC_MAX_R*risk:target=near+side*SMC_MAX_R*risk
     return near,stop,target
 
 def smc_grade(block,tf,state,overlaps=0,book=None):
@@ -3911,9 +3917,9 @@ def smc_grade(block,tf,state,overlaps=0,book=None):
             +(state['trend']['swing']==side)+(times is not None and times>=2))
     return 3 if points>=8 else 2 if points>=5 else 1
 
-def smc_alert_text(e,block,price,state,tf,stamp,book=None,grade=None,others=()):
+def smc_alert_text(e,block,price,state,tf,stamp,book=None,grade=None,others=(),standing=None):
     """Telegram body: price came close to (or into) an important SMC place of this timeframe."""
-    side=block['bias'];near,stop,target=smc_plan(block,price,state)
+    side=block['bias'];near,stop,target=smc_plan(block,price,state,standing)
     kind=block.get('kind','swing');name=block.get('name','Swing OB');box=block['high']>block['low']
     gap=max(0.,side*(price-near))/price
     trend=lambda bias:'상승 ▲' if bias==1 else '하락 ▼' if bias==-1 else '판단 전'
@@ -3925,7 +3931,7 @@ def smc_alert_text(e,block,price,state,tf,stamp,book=None,grade=None,others=()):
            f'현재가 {price:,.2f} · '+(f'자리까지 {gap:.2%}' if gap>0 else '자리 안에 들어옴' if box else '자리에 닿음'),
            f"구역 {block['low']:,.2f} ~ {block['high']:,.2f}" if box else f"가격 {near:,.2f}",
            f"Swing {trend(state['trend']['swing'])} · Internal {trend(state['trend']['internal'])}"]
-    if others:lines.append(f'겹친 자리 {len(others)}곳: '+' · '.join(others[:5])+(' 외' if len(others)>5 else ''))
+    if others:lines.append(f'겹친 자리 {len(others)}곳: '+' · '.join(others[:2])+(' 외' if len(others)>2 else ''))
     if book and box:
         # The side that has to hold the zone: bids under a bullish block, asks over a bearish one.
         label,key=('매수','bid') if side==1 else ('매도','ask');times=book.get(key+'_x')
@@ -3956,12 +3962,11 @@ def smc_merge(fresh,standing,price):
         lead=left.pop(0);tf,block=lead
         group=[item for item in left if smc_touching(block,item[1],price)]
         left=[item for item in left if item not in group]
-        label=lambda t,z:f"{smc_tf_name(t)} {z['name']}"
-        others=[label(t,z) for t,z in group]
-        for t,zones in standing.items():
-            if t==tf:continue
-            for z in zones:
-                if smc_touching(block,z,price) and label(t,z) not in others:others.append(label(t,z))
+        # Named and counted: places from the 5-minute chart up, the biggest first.
+        found={}
+        for t,z in group+[(t,z) for t,zones in standing.items() if t!=tf for z in zones if smc_touching(block,z,price)]:
+            if t>=SMC_OVERLAP_TF:found.setdefault(f"{smc_tf_name(t)} {z['name']}",(t,SMC_KIND_POINTS.get(z['kind'],1)))
+        others=sorted(found,key=found.get,reverse=True)
         out.append((tf,block,others,len({name.split(' ')[0] for name in others})))
     return out
 
@@ -4007,9 +4012,9 @@ async def smc_alert_loop(e):
                         book=heat.resting(block['low'],block['high']) if heat and block['high']>block['low'] else None
                         grade=smc_grade(block,tf,state,overlaps,book)
                         if not block.get('weak'):
-                            near,stop,target=smc_plan(block,price,state)
+                            near,stop,target=smc_plan(block,price,state,standing)
                             smc_stats.store(e.db,tf=tf,block=block,stamp=minute,price=price,near=near,stop=stop,target=target,grade=grade,merged=others)
-                        if send:e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute,book,grade,others))
+                        if send:e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute,book,grade,others,standing))
                     smc_stats.settle(e.db,now())
                 checked=minute
         except (sqlite3.Error,ValueError,TypeError,KeyError,ArithmeticError):

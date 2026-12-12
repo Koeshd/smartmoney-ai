@@ -75,7 +75,7 @@ class SmcLuxTests(unittest.TestCase):
         state = dict(atr=2., trend=dict(swing=-1, internal=1), trail=dict(top=120., bottom=90.))
         text = app.smc_alert_text(e, dict(bias=1, high=100., low=99.), 100.1, state, 15, 1_800_000_000_000)
         self.assertTrue(text.startswith('🟢 LONG (롱) · BTCUSDT · 15분\nSwing OB ▲'))
-        for line in ('자리까지 0.10%', '📍 지정가 100.00', '🛑 손절가 98.80', '🎯 목표가 120.00', '⚠️ Swing 추세와 반대 방향'):
+        for line in ('자리까지 0.10%', '📍 지정가 100.00', '🛑 손절가 98.80', '🎯 목표가 102.40', '⚠️ Swing 추세와 반대 방향'):
             self.assertIn(line, text)
         sent = app.telegram_payload('fixture', app.RESEARCH_ALERT_PREFIX['smc'] + text)
         self.assertEqual(sent['text'].split('\n')[:2], ['<b>🟢 LONG (롱) · BTCUSDT · 15분</b>', '🧱 SMC 구역 근접'])
@@ -86,7 +86,7 @@ class SmcLuxTests(unittest.TestCase):
         self.assertIn('구역 안 매도 잔량 10 BTC · 호가창 평균의 0.2배 · 벽 없음', thin)
         inside = app.smc_alert_text(e, dict(bias=-1, high=111., low=110.), 110.4, state, 5, 1_800_000_000_000)
         self.assertIn('자리 안에 들어옴', inside)
-        self.assertIn('🎯 목표가 90.00', inside)
+        self.assertIn('🎯 목표가 107.60', inside)
 
     def test_every_important_place_can_alert(self):
         gap = dict(bias=1, high=100., low=99., s=5 * M, kind='fvg', name='FVG')
