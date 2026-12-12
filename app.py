@@ -3880,7 +3880,7 @@ async def harmonic_alert_loop(e):
 
 SMC_NEAR=.0015             # an order block counts as near once price is within 0.15% of its closer edge
 
-SMC_SMALL_TF=15            # internal blocks, gaps and equal highs/lows alert from this timeframe up (smaller ones are noise)
+SMC_SMALL_TF=5             # internal blocks, gaps and equal highs/lows alert from this timeframe up (smaller ones are noise)
 SMC_SETTLED=10             # a trailing high/low or equal level must be this many bars old before it can alert
 SMC_ROLE={'swing':('받쳐주는 자리','막는 자리'),'internal':('작은 받침 자리','작은 막는 자리'),
           'fvg':('빈 구간 · 채우러 온 뒤 반등 후보','빈 구간 · 채우러 온 뒤 하락 후보'),
