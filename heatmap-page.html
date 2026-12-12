@@ -210,10 +210,10 @@ function draw(){
   for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-(endT==null?62:30))continue;ctx.fillText(hm(t),xx,v.H-BX/2)}
   if(endT==null){ctx.textAlign='right';ctx.fillStyle='#dfe2ea';ctx.fillText('지금',x1-2,v.H-BX/2)}
   // SMC 구역
-  // 큰 벽: 가장 최근 칸에서 평균의 4배가 넘는 잔량에 수량과 가격을 적는다 (매수·매도 각 2곳)
+  // 큰 벽: 화면에 보이는 가장 오른쪽 칸에서 평균의 4배가 넘는 잔량에 수량과 가격을 적는다 (매수·매도 각 2곳)
   const used=[],free=yy=>{if(used.some(u=>Math.abs(u-yy)<14))return false;used.push(yy);return true};
-  const lastC=cols[cols.length-1];
-  if(showWalls&&lastC&&x(lastC.t)<=x1&&x(lastC.t)>x1-colW*3){
+  let lastC=null;for(let i=cols.length-1;i>=0;i--){const xx=x(cols[i].t);if(xx<=x1){if(xx>=0)lastC=cols[i];break}}   // 화면에 보이는 가장 오른쪽 칸
+  if(showWalls&&lastC){
     let sum=0,n=0;for(const code of lastC.c)if(code){sum+=qty(code);n++}
     const avg=n?sum/n:0,walls=[];
     for(let k=0;k<lastC.c.length;k++){const code=lastC.c[k];if(!code)continue;const q=qty(code);
