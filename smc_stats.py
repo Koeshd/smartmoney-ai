@@ -31,6 +31,14 @@ def records(db):
     return [json.loads(r[0]) for r in db.execute('SELECT v FROM meta922 WHERE k>=? AND k<? ORDER BY k', (KEY, KEY_END))]
 
 
+START = 1_797_053_820_000    # 2026-12-12 05:37 UTC: alerts before this used a target far beyond reach (owner approved removal)
+
+
+def drop_before_start(db):
+    """Remove the records written before START. Returns how many went."""
+    return db.execute('DELETE FROM meta922 WHERE k>=? AND k<?', (KEY, f'{KEY}{START:013d}')).rowcount
+
+
 def store(db, *, tf, block, stamp, price, near, stop, target, grade, merged=()):
     """Remember one alert. Returns True when it was new."""
     side = int(block['bias'])

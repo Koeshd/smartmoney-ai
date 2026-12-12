@@ -54,6 +54,7 @@ class SmcStatsTests(unittest.TestCase):
     def test_store_settle_report(self):
         d = db()
         block = dict(bias=1, kind='swing', name='Swing OB', s=5, low=99., high=100.)
+        self.assertEqual(smc_stats.drop_before_start(d), 0)
         kw = dict(tf=15, block=block, stamp=0, price=100.2, near=100., stop=99., target=102., grade=3, merged=['1시간 FVG'])
         self.assertTrue(smc_stats.store(d, **kw))
         self.assertFalse(smc_stats.store(d, **kw))                                    # the same alert is stored once
@@ -61,10 +62,14 @@ class SmcStatsTests(unittest.TestCase):
         d.executemany('INSERT INTO candles VALUES(1,?,0,?,?,?,1)', [(M, 100.3, 99.9, 100.1), (2 * M, 102.1, 100., 102.)])
         self.assertEqual(smc_stats.settle(d, 4 * M), 1)
         rep = smc_stats.report(d, 5 * M, (1, 15))
+        d.execute("INSERT INTO meta922 VALUES('hms:0000000000001:x','{}')")
         rows = {(r['group'], r['side']): r for r in rep['by_tf']['15']['periods']['all']['rows']}
         self.assertEqual((rows['all', 0]['n'], rows['swing', 1]['wins'], rows['g3', 0]['n'], rows['fvg', 0]['n']), (1, 1, 1, 0))
         self.assertAlmostEqual(rows['all', 0]['mean_net'], 2 - smc_stats.FEE)
         self.assertEqual(rep['by_tf']['1']['periods']['all']['rows'][0]['n'], 0)
+        self.assertTrue(smc_stats.store(d, **dict(kw, stamp=smc_stats.START)))
+        self.assertEqual(smc_stats.drop_before_start(d), 1)                           # only the old SMC record goes
+        self.assertEqual(d.execute('SELECT count(*) FROM meta922').fetchone()[0], 2)
 
     def test_same_spot_alerts_merge_into_one(self):
         ob = dict(bias=1, kind='swing', name='Swing OB', s=1, low=99., high=100.)

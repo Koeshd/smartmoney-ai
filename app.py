@@ -3989,6 +3989,9 @@ async def smc_alert_loop(e):
     """Each closed 1-minute bar: find the SMC places price has just come near on every chart timeframe, merge the ones
     on the same spot, store each in the results table and (when the alert is switched on) send it to Telegram."""
     states={};seen=set();primed=set();checked=None
+    try:
+        with e.db:smc_stats.drop_before_start(e.db)
+    except sqlite3.Error:pass
     while True:
         try:
             minute=bucket(now()-16000,1)-60000
