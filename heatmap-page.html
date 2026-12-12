@@ -214,6 +214,14 @@ function draw(){
       ctx.fillStyle='rgba('+col+',.16)';ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));
       ctx.strokeStyle='rgba('+col+',.95)';ctx.strokeRect(xa+.5,ya+.5,x1-xa-1,Math.max(2,yb-ya)-1);
       ctx.fillStyle='rgba('+col+',1)';ctx.textAlign='right';ctx.fillText(name+' Swing OB '+(up?'▲':'▼'),x1-6,Math.max(8,Math.min(y1-8,(ya+yb)/2)));}
+    // 화면 밖 구역: 위·아래로 가장 가까운 것을 가장자리에 글로 알려 준다
+    {let upz=null,dnz=null;const pc=smc.close;
+      for(const o of smc.blocks){if(o.kind!=='swing')continue;
+        if(y(o.low)<0&&(!upz||o.low<upz.low))upz=o;if(y(o.high)>y1&&(!dnz||o.high>dnz.high))dnz=o;}
+      for(const [o,top] of [[upz,true],[dnz,false]]){if(!o)continue;const up=o.bias===1,edge=top?o.low:o.high;
+        const t=(top?'↑ 위 ':'↓ 아래 ')+name+' Swing OB '+(up?'▲':'▼')+' '+o.low.toFixed(1)+'–'+o.high.toFixed(1)+(pc?' · '+(top?'+':'−')+Math.abs((edge-pc)/pc*100).toFixed(2)+'%':'');
+        const w=ctx.measureText(t).width+12,yy=top?12:y1-12;ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(x1-w-4,yy-9,w,18);
+        ctx.fillStyle=up?'rgb(90,160,255)':'rgb(255,110,120)';ctx.textAlign='right';ctx.fillText(t,x1-10,yy);}}
     for(const [lv,hi] of [[smc.high,true],[smc.low,false]]){if(!lv)continue;const yy=y(lv.price);if(yy<0||yy>y1)continue;
       ctx.strokeStyle=hi?'#ff6e78':'#4fd1b5';ctx.setLineDash([6,3]);ctx.beginPath();ctx.moveTo(Math.max(0,x(lv.s)),yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
       ctx.fillStyle=hi?'#ff6e78':'#4fd1b5';ctx.textAlign='left';ctx.fillText(name+' '+(lv.strong?'강한 ':'약한 ')+(hi?'고점 ':'저점 ')+lv.price.toFixed(2),6,yy+(hi?-8:8));}
