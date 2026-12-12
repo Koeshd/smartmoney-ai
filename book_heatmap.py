@@ -44,7 +44,7 @@ class Market:
 
 
 ETH_MARKET = Market('ETH', BIN, HALF, OKX_CT)
-BTC_MARKET = Market('BTC', 5.0, 200, 0.01)      # 5 USD rows, about +-1,000 USD; one OKX BTC-USDT-SWAP contract = 0.01 BTC
+BTC_MARKET = Market('BTC', 10.0, 200, 0.01)   # 10 USD rows: about the same share of price as ETH's 0.5 USD      # 5 USD rows, about +-1,000 USD; one OKX BTC-USDT-SWAP contract = 0.01 BTC
 
 
 def _levels(rows, mult=1.0):
@@ -180,7 +180,7 @@ class Heatmap:
     def snapshot(self):
         """Everything needed to resume after a restart, as plain built-in types."""
         return dict(
-            v=SNAP_VERSION, saved=int(self.clock() * 1000), started=self.started,
+            v=SNAP_VERSION, bin=self.m.bin, saved=int(self.clock() * 1000), started=self.started,
             cols=[dict(t=c['t'], c0=c['c0'], mid=c['mid'], imb=dict(c.get('imb', {})),
                        venues={k: (b.tobytes(), a.tobytes()) for k, (b, a) in c['venues'].items()})
                   for c in list(self.cols)],
@@ -189,8 +189,8 @@ class Heatmap:
 
     def restore(self, snap):
         """Load a snapshot, keeping only what is still inside the six-hour window. Returns the columns restored."""
-        if not isinstance(snap, dict) or snap.get('v') != SNAP_VERSION:
-            return 0
+        if not isinstance(snap, dict) or snap.get('v') != SNAP_VERSION or snap.get('bin', BIN) != self.m.bin:
+            return 0             # rows of another size cannot be lined up with these
         cut = int(self.clock() * 1000) - KEEP * STEP_MS - 60_000
         n = 2 * self.m.half + 1
         cols = []

@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-import book_heatmap, heat_ai, harmonic_detector, harmonic_stats, knn_navigator, rf_plus, smc_learning, smc_lux, trend_detector
+import book_heatmap, heat_ai, harmonic_detector, harmonic_stats, knn_navigator, rf_plus, smc_learning, smc_lux, smc_stats, trend_detector
 VERSION='V50.1.35-REAL-CVD'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
@@ -30,6 +30,11 @@ HARMONIC_STATS_PANEL='''<article id="harmonicStatsPanel"><h2>AI 하모닉 · 성
 <label for="harmonicStatsPeriod">기간</label> <select id="harmonicStatsPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all">전체</option></select>
 <label for="harmonicStatsSide">방향</label> <select id="harmonicStatsSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
 <div id="harmonicStatsBoard"><small>패턴 수집 중</small></div></article>
+<article id="smcStatsPanel"><h2>SMC 자리 알림 · 성과표 (__COIN__)</h2>
+<label for="smcStatsTf">분봉</label> <select id="smcStatsTf"><option value="all" selected>전체</option><option value="1">1분</option><option value="3">3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select>
+<label for="smcStatsPeriod">기간</label> <select id="smcStatsPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all" selected>전체</option></select>
+<label for="smcStatsSide">방향</label> <select id="smcStatsSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
+<div id="smcStatsBoard"><small>알림 수집 중</small></div></article>
 '''
 WS='wss://stream.bybit.com/v5/public/linear'; REST='https://api.bybit.com/v5/market/kline'
 REST_BACKUP='https://api.bytick.com/v5/market/kline'
@@ -3887,22 +3892,40 @@ SMC_ROLE={'swing':('받쳐주는 자리','막는 자리'),'internal':('작은 �
           'equal':('같은 저점 · 손절 물량이 모인 자리','같은 고점 · 손절 물량이 모인 자리'),
           'level':('저점','고점')}
 
-def smc_alert_text(e,block,price,state,tf,stamp,book=None):
-    """Telegram body: price came close to (or into) an important SMC place of this timeframe."""
+SMC_KIND_POINTS={'swing':3,'level':3,'equal':2,'fvg':1,'internal':1}
+SMC_TF_POINTS={1:0,3:0,5:1,15:2,60:3,240:4}
+
+def smc_plan(block,price,state):
+    """Limit price, stop and target the alert shows for one place."""
     side=block['bias'];near,far=(block['high'],block['low']) if side==1 else (block['low'],block['high'])
-    kind=block.get('kind','swing');name=block.get('name','Swing OB');box=block['high']>block['low']
-    gap=max(0.,side*(price-near))/price
-    stop=far-side*(.1 if box else .5)*state['atr'];risk=abs(near-stop)
+    stop=far-side*(.1 if block['high']>block['low'] else .5)*state['atr'];risk=abs(near-stop)
     weak=state['trail']['top'] if side==1 else state['trail']['bottom']
     target=weak if weak is not None and side*(weak-near)>risk else near+side*2*risk
+    return near,stop,target
+
+def smc_grade(block,tf,state,overlaps=0,book=None):
+    """1-3 stars from the kind of place, its timeframe, places of other timeframes on the same spot, trend and a book wall.
+    The weights are a rule of thumb, not a tested model: the results table shows how each grade actually does."""
+    side=block['bias'];times=(book or {}).get(('bid' if side==1 else 'ask')+'_x')
+    points=(SMC_KIND_POINTS.get(block.get('kind','swing'),1)+SMC_TF_POINTS.get(tf,0)+min(2,overlaps)
+            +(state['trend']['swing']==side)+(times is not None and times>=2))
+    return 3 if points>=8 else 2 if points>=5 else 1
+
+def smc_alert_text(e,block,price,state,tf,stamp,book=None,grade=None,others=()):
+    """Telegram body: price came close to (or into) an important SMC place of this timeframe."""
+    side=block['bias'];near,stop,target=smc_plan(block,price,state)
+    kind=block.get('kind','swing');name=block.get('name','Swing OB');box=block['high']>block['low']
+    gap=max(0.,side*(price-near))/price
     trend=lambda bias:'상승 ▲' if bias==1 else '하락 ▼' if bias==-1 else '판단 전'
     role=SMC_ROLE[kind][0 if side==1 else 1]
     title=f'{name} · '+('잘 안 뚫리는 자리' if not block.get('weak') else '뚫리기 쉬운 자리') if kind=='level' else f"{name} {'▲' if side==1 else '▼'} · {role}"
+    if grade and not block.get('weak'):title='★'*grade+' '+title
     lines=[alert_side_head(side,e.symbol,tf),title,
            f'{alert_time(stamp,1)} · 1분 확정봉',
            f'현재가 {price:,.2f} · '+(f'자리까지 {gap:.2%}' if gap>0 else '자리 안에 들어옴' if box else '자리에 닿음'),
            f"구역 {block['low']:,.2f} ~ {block['high']:,.2f}" if box else f"가격 {near:,.2f}",
            f"Swing {trend(state['trend']['swing'])} · Internal {trend(state['trend']['internal'])}"]
+    if others:lines.append(f'겹친 자리 {len(others)}곳: '+' · '.join(others[:5])+(' 외' if len(others)>5 else ''))
     if book and box:
         # The side that has to hold the zone: bids under a bullish block, asks over a bearish one.
         label,key=('매수','bid') if side==1 else ('매도','ask');times=book.get(key+'_x')
@@ -3916,6 +3939,31 @@ def smc_alert_text(e,block,price,state,tf,stamp,book=None):
     lines+=['',f'📍 지정가 {near:,.2f}',f'🎯 목표가 {target:,.2f}',f'🛑 손절가 {stop:,.2f}',
             '지정가 = 자리 가까운 끝 · 손절 = 자리 바깥 · 참고용, 수익 검증 안 됨']
     return '\n'.join(lines)
+
+def smc_tf_name(tf):return f'{tf//60}시간' if tf>=60 else f'{tf}분'
+
+def smc_touching(a,b,price):
+    """Two places sit on the same spot: same side and their price ranges meet (0.1% of price as slack)."""
+    slack=price*.001
+    return a['bias']==b['bias'] and a['low']-slack<=b['high'] and b['low']-slack<=a['high']
+
+def smc_merge(fresh,standing,price):
+    """Group this minute's new alerts that sit on the same spot into one. `fresh` is [(tf, block)], `standing` {tf: zones}.
+    Returns [(tf, block, others, overlaps)]: the most important place leads, `others` names every other place on it."""
+    weight=lambda item:(-1 if item[1].get('weak') else SMC_KIND_POINTS.get(item[1]['kind'],1)+SMC_TF_POINTS.get(item[0],0),item[0])
+    left=sorted(fresh,key=weight,reverse=True);out=[]
+    while left:
+        lead=left.pop(0);tf,block=lead
+        group=[item for item in left if smc_touching(block,item[1],price)]
+        left=[item for item in left if item not in group]
+        label=lambda t,z:f"{smc_tf_name(t)} {z['name']}"
+        others=[label(t,z) for t,z in group]
+        for t,zones in standing.items():
+            if t==tf:continue
+            for z in zones:
+                if smc_touching(block,z,price) and label(t,z) not in others:others.append(label(t,z))
+        out.append((tf,block,others,len({name.split(' ')[0] for name in others})))
+    return out
 
 def smc_alert_pick(blocks,price,seen,tf,stamp=None):
     """Places that price has just come near. `seen` remembers every place already near, so each alerts once."""
@@ -3933,33 +3981,37 @@ def smc_alert_pick(blocks,price,seen,tf,stamp=None):
     return fresh
 
 async def smc_alert_loop(e):
-    """Telegram alert when the last closed 1-minute price comes near a swing order block, on every chart timeframe."""
+    """Each closed 1-minute bar: find the SMC places price has just come near on every chart timeframe, merge the ones
+    on the same spot, store each in the results table and (when the alert is switched on) send it to Telegram."""
     states={};seen=set();primed=set();checked=None
     while True:
         try:
-            if e.telegram and e.research_alerts.get('smc'):
-                minute=bucket(now()-16000,1)-60000
-                last=e.rows(1,minute+60000,1)
-                if minute!=checked and last and last[-1]['s']==minute:
-                    price=last[-1]['c']
-                    for tf in TFS:
-                        cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
-                        if states.get(tf,(None,))[0]!=expected:
-                            rows=e.rows(tf,cutoff,5000)
-                            if not rows or rows[-1]['s']!=expected or len(rows)<smc_lux.MIN_BARS:continue
-                            states[tf]=(expected,await asyncio.to_thread(smc_lux.analyze,rows))
-                        state=states[tf][1]
-                        fresh=smc_alert_pick(smc_lux.zones(state),price,seen,tf,minute)
-                        if tf in primed:            # the first pass only remembers what is already near
-                            with e.db:
-                                for block in fresh:
-                                    heat=getattr(e,'heat',None)
-                                    book=heat.resting(block['low'],block['high']) if heat else None
-                                    e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute,book))
-                        primed.add(tf)
-                    checked=minute
-            else:
-                primed.clear();seen.clear();checked=None
+            minute=bucket(now()-16000,1)-60000
+            last=e.rows(1,minute+60000,1)
+            if minute!=checked and last and last[-1]['s']==minute:
+                price=last[-1]['c'];fresh=[];standing={}
+                for tf in TFS:
+                    cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
+                    if states.get(tf,(None,))[0]!=expected:
+                        rows=e.rows(tf,cutoff,5000)
+                        if not rows or rows[-1]['s']!=expected or len(rows)<smc_lux.MIN_BARS:continue
+                        states[tf]=(expected,await asyncio.to_thread(smc_lux.analyze,rows))
+                    standing[tf]=smc_lux.zones(states[tf][1])
+                    picked=smc_alert_pick(standing[tf],price,seen,tf,minute)
+                    if tf in primed:fresh+=[(tf,block) for block in picked]   # the first pass only remembers what is already near
+                    primed.add(tf)
+                send=bool(e.telegram and e.research_alerts.get('smc'))
+                with e.db:
+                    for tf,block,others,overlaps in smc_merge(fresh,standing,price):
+                        state=states[tf][1];heat=getattr(e,'heat',None)
+                        book=heat.resting(block['low'],block['high']) if heat and block['high']>block['low'] else None
+                        grade=smc_grade(block,tf,state,overlaps,book)
+                        if not block.get('weak'):
+                            near,stop,target=smc_plan(block,price,state)
+                            smc_stats.store(e.db,tf=tf,block=block,stamp=minute,price=price,near=near,stop=stop,target=target,grade=grade,merged=others)
+                        if send:e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute,book,grade,others))
+                    smc_stats.settle(e.db,now())
+                checked=minute
         except (sqlite3.Error,ValueError,TypeError,KeyError,ArithmeticError):
             pass
         await asyncio.sleep(10)
@@ -7452,7 +7504,7 @@ const opsAlert={pending:'전송 대기',sent:'서버 전송 성공',failed:'전�
 function renderOps(){
  if(!opsData)return;
  const d=opsData;
- renderBybitScoreBoard(d.bybit_auto);renderRfPlus();renderHarmonicStats();
+ renderBybitScoreBoard(d.bybit_auto);renderRfPlus();renderHarmonicStats();renderSmcStats();
  const audit=d.level_audit||{}, metricLabels={reach:'도달',bounce:'도달 후 반등',breakout:'도달 후 돌파'};
  $('levelAudit424').innerHTML='<small>실제 기록 시점 이후 첫 완전한 3분봉부터 검증합니다.</small>'+
   Object.entries(audit.metrics||{}).map(([key,m])=>kv(metricLabels[key]+' · '+m.n+'건',
@@ -7968,6 +8020,23 @@ function renderHarmonicStats(){
   (report.replayed?'<br><small>이 중 '+report.replayed+'개는 과거 봉을 다시 돌려 채운 기록</small>':'');
 }
 for(const id of ['harmonicStatsTf','harmonicStatsPeriod','harmonicStatsSide'])if($(id))$(id).onchange=renderHarmonicStats;
+function renderSmcStats(){
+ const board=$('smcStatsBoard'),full=opsData?.smc_stats;
+ if(!board||!full)return;
+ const report=full.by_tf?.[$('smcStatsTf').value]||{};
+ const side=Number($('smcStatsSide').value),rows=(report.periods?.[$('smcStatsPeriod').value]?.rows||[]).filter(r=>r.side===side);
+ const names={all:'전체',...(full.names||{})},all=rows.find(r=>r.group==='all');
+ const rate=v=>v==null?'—':(v*100).toFixed(1)+'%',mean=v=>v==null?'—':(v>0?'+':'')+v.toFixed(3)+'%';
+ const body=Object.keys(names).map(group=>{
+  const r=rows.find(row=>row.group===group)||{n:0,missed:0};
+  return '<tr><th scope="row">'+names[group]+'</th><td>'+r.n+'</td><td>'+(r.missed||0)+'</td><td>'+rate(r.win)+'</td><td>'+mean(r.mean_net)+'</td></tr>';
+ }).join('');
+ const roe=all&&all.sum_net!=null?' · 수수료 후 합계 '+(all.sum_net>0?'+':'')+all.sum_net.toFixed(2)+'% (50배 ROE '+(all.sum_net>0?'+':'')+(all.sum_net*50).toFixed(0)+'%)':'';
+ board.innerHTML=(all&&all.n+all.open+all.unverified+all.missed?'<table class="rfplus"><thead><tr><th></th><th>체결</th><th>안 닿음</th><th>적중률</th><th>수수료 후</th></tr></thead><tbody>'+body+'</tbody></table>'+
+  '<small>완료 '+all.n+' · 진행 중 '+all.open+' · 안 닿음 '+all.missed+' · 미확인 '+all.unverified+roe+'</small><br>':'<small>알림 수집 중 · 알림이 뜬 뒤부터 기록</small><br>')+
+  '<small>알림의 지정가에 체결됐다고 보고 목표가·손절가 중 먼저 닿는 쪽 · 분봉의 12봉(최소 30분, 최대 12시간) · 수수료 왕복 0.064%</small>';
+}
+for(const id of ['smcStatsTf','smcStatsPeriod','smcStatsSide'])if($(id))$(id).onchange=renderSmcStats;
 function tvAll112(){return [...tv112.history,{trend_cloud:state.trend_cloud,overlays:state.overlays,chart_signals:state.chart_signals,reversal_ai:state.reversal_ai,xgb_reversal:state.xgb_reversal,xgb_burst:state.xgb_burst,chart_studies:state.chart_studies,external_consensus:state.external_consensus,rf_plus:state.rf_plus}]}
 function collectSignalMarks(sources,tf,rows){
  const marks=[], seen=new Set(), step=tf*60000;
@@ -8791,6 +8860,7 @@ def make_app(e,password='',run=True,*,eth=None):
                 if not e.research_market:data['bybit_auto']=e.bybit_score.state(t)
                 data['rf_plus']=rf_plus.report(e.db,t) if e.rf_plus else None
                 data['harmonic_stats']=harmonic_stats.report(e.db,t,TFS)
+                data['smc_stats']=smc_stats.report(e.db,t,TFS)
                 ops_cache=(t,json.dumps(data,ensure_ascii=False,allow_nan=False))
         return frontend_response(req,ops_cache[1],'application/json')
     async def chart_history112(req):

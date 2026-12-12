@@ -15,6 +15,7 @@ h1{font-size:15px;margin:0 4px 0 0;font-weight:700}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .seg button,.chip{background:transparent;color:var(--sub);border:0;padding:6px 9px;font:inherit;font-size:13px;min-height:34px;cursor:pointer}
 .seg button[aria-pressed=true],.seg a[aria-current]{background:#262a35;color:var(--ink)}
+#more{display:contents}#more[hidden]{display:none}
 .seg a{color:var(--sub);padding:6px 9px;font-size:13px;min-height:34px;display:flex;align-items:center;text-decoration:none}
 .chip{border:1px solid var(--line);border-radius:8px}
 .chip[aria-pressed=true]{color:var(--ink);border-color:#4a5063}
@@ -57,16 +58,20 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <h1>ETH 호가 히트맵</h1>
   __HEAT_NAV__
   <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button><button data-t="ai">AI <span id="an"></span></button></div>
+  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button></div>
+  <div class="seg" id="smc" aria-label="SMC 구역"><button data-m="0">SMC 끔</button><button data-m="5">5분</button><button data-m="15" aria-pressed="true">15분</button><button data-m="60">1시간</button></div>
+  <button class="chip" id="moreBtn" aria-pressed="false" aria-controls="more">설정</button>
+  <div id="more" hidden>
   <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
   <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>
+  <button class="chip" id="wallBtn" aria-pressed="true">큰 벽 숫자</button>
   <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
-  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button></div>
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
   <button class="chip" data-v="spot" aria-pressed="true">바이낸스 현물</button>
-  <div class="seg" id="smc" aria-label="SMC 구역"><button data-m="0">SMC 끔</button><button data-m="5">5분</button><button data-m="15" aria-pressed="true">15분</button><button data-m="60">1시간</button></div>
   <div class="seg" id="pal"><button data-p="mono" aria-pressed="true">진할수록 노랑</button><button data-p="side">매수·매도 색</button></div>
   <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label>
+  </div>
   <div class="stat" id="stat">자료 불러오는 중…</div>
 </div>
 <div id="wrap"><canvas id="cv"></canvas><div id="sum" hidden></div><div id="tip"></div>
@@ -205,6 +210,20 @@ function draw(){
   for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-(endT==null?62:30))continue;ctx.fillText(hm(t),xx,v.H-BX/2)}
   if(endT==null){ctx.textAlign='right';ctx.fillStyle='#dfe2ea';ctx.fillText('지금',x1-2,v.H-BX/2)}
   // SMC 구역
+  // 큰 벽: 가장 최근 칸에서 평균의 4배가 넘는 잔량에 수량과 가격을 적는다 (매수·매도 각 2곳)
+  const used=[],free=yy=>{if(used.some(u=>Math.abs(u-yy)<14))return false;used.push(yy);return true};
+  const lastC=cols[cols.length-1];
+  if(showWalls&&lastC&&x(lastC.t)<=x1&&x(lastC.t)>x1-colW*3){
+    let sum=0,n=0;for(const code of lastC.c)if(code){sum+=qty(code);n++}
+    const avg=n?sum/n:0,walls=[];
+    for(let k=0;k<lastC.c.length;k++){const code=lastC.c[k];if(!code)continue;const q=qty(code);
+      if(q>=avg*4&&q>=qty(lastC.c[k-1]||0)&&q>=qty(lastC.c[k+1]||0))walls.push({q,ask:!!(code&32768),p:(lastC.lo+k)*b});}
+    ctx.font='600 11px ui-monospace,Menlo,monospace';ctx.textBaseline='middle';ctx.textAlign='right';
+    for(const ask of [true,false])for(const w of walls.filter(w=>w.ask===ask).sort((a,c)=>c.q-a.q).slice(0,2)){
+      const yy=y(w.p);if(yy<10||yy>y1-40||!free(yy))continue;
+      const t=(ask?'매도벽 ':'매수벽 ')+fq(w.q)+' · '+w.p.toFixed(b<1?1:0)+' · 평균 '+(w.q/avg).toFixed(0)+'배',wd=ctx.measureText(t).width+10;
+      ctx.fillStyle='rgba(16,17,21,.88)';ctx.fillRect(x1-wd-4,yy-9,wd,18);ctx.fillStyle=ask?'#ff9aa2':'#7fe3c0';ctx.fillText(t,x1-9,yy);}
+  }
   if(smcTf&&smc&&smc.status==='ready'&&smc.tf===smcTf){
     ctx.save();ctx.beginPath();ctx.rect(0,0,x1,y1);ctx.clip();ctx.font='11px ui-monospace,Menlo,monospace';ctx.textBaseline='middle';ctx.lineWidth=1;
     const name=smcTf<60?smcTf+'분':'1시간';
@@ -218,7 +237,7 @@ function draw(){
       ctx.setLineDash(z.dash?[4,3]:[]);ctx.strokeStyle='rgba('+col+','+(z.a>.1?.95:.7)+')';
       if(z.hi>z.lo){ctx.fillStyle='rgba('+col+','+z.a+')';ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));ctx.strokeRect(xa+.5,ya+.5,x1-xa-1,Math.max(2,yb-ya)-1);}
       else{ctx.beginPath();ctx.moveTo(xa,ya);ctx.lineTo(x1,ya);ctx.stroke();}
-      ctx.setLineDash([]);ctx.fillStyle='rgba('+col+',1)';ctx.textAlign='right';ctx.fillText(name+' '+z.nm+' '+(z.up?'▲':'▼'),x1-6,Math.max(8,Math.min(y1-8,z.hi>z.lo?(ya+yb)/2:ya-7)));}
+      ctx.setLineDash([]);const ly=Math.max(8,Math.min(y1-8,z.hi>z.lo?(ya+yb)/2:ya-7));if(!free(ly))continue;ctx.fillStyle='rgba('+col+',1)';ctx.textAlign='right';ctx.fillText(name+' '+z.nm+' '+(z.up?'▲':'▼'),x1-6,ly);}
     // 화면 밖 자리: 위·아래로 가장 가까운 것을 가장자리에 글로 알려 준다
     if(smc.close&&y(smc.close)>=0&&y(smc.close)<=y1){let upz=null,dnz=null;const pc=smc.close;
       for(const z of zs){if(y(z.lo)<0&&(!upz||z.lo<upz.lo))upz=z;if(y(z.hi)>y1&&(!dnz||z.hi>dnz.hi))dnz=z;}
@@ -253,7 +272,7 @@ function draw(){
 }
 
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
-const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null;
+const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null,showWalls=true;
 async function loadSmc(){if(!smcTf){smc=null;draw();return}const tf=smcTf;try{const r=await fetch('/eth/api/smc-lux?tf='+tf,{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json();if(tf===smcTf){smc=d;draw()}}catch(_){}}
 const hms=t=>{const d=new Date(t),z=n=>String(n).padStart(2,'0');return z(d.getHours())+':'+z(d.getMinutes())+(step<60?':'+z(d.getSeconds()):'')};
 const spread=()=>{const a=[...pts.values()];return {dx:Math.abs(a[0].x-a[1].x),dy:Math.abs(a[0].y-a[1].y),mx:(a[0].x+a[1].x)/2,my:(a[0].y+a[1].y)/2}};
@@ -361,6 +380,8 @@ function setTab(t){tab=t;setTimeout(summarize);document.querySelectorAll('#tabs 
 document.querySelectorAll('#tabs button').forEach(bt=>bt.onclick=()=>setTab(bt.dataset.t));
 $('flowBtn').onclick=()=>{showFlow=!showFlow;$('flowBtn').setAttribute('aria-pressed',showFlow);summarize();draw()};
 $('fvg').onclick=()=>{showFvg=!showFvg;$('fvg').setAttribute('aria-pressed',showFvg);draw()};
+$('wallBtn').onclick=()=>{showWalls=!showWalls;$('wallBtn').setAttribute('aria-pressed',showWalls);draw()};
+$('moreBtn').onclick=()=>{const m=$('more');m.hidden=!m.hidden;$('moreBtn').setAttribute('aria-pressed',!m.hidden);fit()};
 $('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};
 new ResizeObserver(fit).observe(document.body);

@@ -241,9 +241,22 @@ class RouteTest(unittest.TestCase):
                 self.assertNotIn('/eth/api/smc-lux', page)
                 self.assertNotIn('__HEAT_NAV__', page)
                 d = await (await c.get('/btc/api/heatmap')).json()
-                self.assertEqual(d['coin'], 'BTC'); self.assertEqual(d['bin'], 5.0)
+                self.assertEqual(d['coin'], 'BTC'); self.assertEqual(d['bin'], 10.0)
                 self.assertNotIn('ai', d)
         asyncio.run(go())
+
+
+class SnapshotBinTest(unittest.TestCase):
+    def test_snapshot_of_another_row_size_is_not_restored(self):
+        h = bh.Heatmap(market=bh.BTC_MARKET)
+        h.add_column(int(h.clock() * 1000), {'spot': book(50000.)})
+        snap = h.snapshot()
+        self.assertEqual(bh.Heatmap(market=bh.BTC_MARKET).restore(snap), 1)
+        self.assertEqual(bh.Heatmap(market=bh.BTC_MARKET).restore(dict(snap, bin=5.0)), 0)
+        self.assertEqual(bh.Heatmap().restore(snap), 0)
+        old = bh.Heatmap(); old.add_column(int(old.clock() * 1000), {'spot': book()})
+        legacy = old.snapshot(); del legacy['bin']
+        self.assertEqual(bh.Heatmap().restore(legacy), 1)          # snapshots written before the field are ETH rows
 
 
 if __name__ == '__main__':
