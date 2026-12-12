@@ -234,6 +234,15 @@ class RouteTest(unittest.TestCase):
                 d = await r.json()
                 self.assertEqual(len(d['cols']), 1)
                 self.assertIn('bybit', d['sources'])
+                r = await c.get('/btc/heatmap'); self.assertEqual(r.status, 200)
+                page = await r.text()
+                self.assertIn('BTC 호가 히트맵', page)
+                self.assertIn('href="/heatmap">ETH<', page)
+                self.assertNotIn('/eth/api/smc-lux', page)
+                self.assertNotIn('__HEAT_NAV__', page)
+                d = await (await c.get('/btc/api/heatmap')).json()
+                self.assertEqual(d['coin'], 'BTC'); self.assertEqual(d['bin'], 5.0)
+                self.assertNotIn('ai', d)
         asyncio.run(go())
 
 

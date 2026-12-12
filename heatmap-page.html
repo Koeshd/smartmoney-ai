@@ -14,7 +14,8 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1
 h1{font-size:15px;margin:0 4px 0 0;font-weight:700}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .seg button,.chip{background:transparent;color:var(--sub);border:0;padding:6px 9px;font:inherit;font-size:13px;min-height:34px;cursor:pointer}
-.seg button[aria-pressed=true]{background:#262a35;color:var(--ink)}
+.seg button[aria-pressed=true],.seg a[aria-current]{background:#262a35;color:var(--ink)}
+.seg a{color:var(--sub);padding:6px 9px;font-size:13px;min-height:34px;display:flex;align-items:center;text-decoration:none}
 .chip{border:1px solid var(--line);border-radius:8px}
 .chip[aria-pressed=true]{color:var(--ink);border-color:#4a5063}
 label.ct{display:flex;align-items:center;gap:4px;color:var(--sub);font-size:13px}
@@ -54,6 +55,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 <body>
 <div class="top" id="top">
   <h1>ETH 호가 히트맵</h1>
+  __HEAT_NAV__
   <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button><button data-t="ai">AI <span id="an"></span></button></div>
   <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
   <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>

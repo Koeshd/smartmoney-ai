@@ -8609,46 +8609,68 @@ async def heat_ai_loop(heat,brain,path,eth=None):
             try:await asyncio.to_thread(brain.save,path);brain.save_error=None
             except OSError as ex:brain.save_error=type(ex).__name__
 
-def add_heatmap(app,run=True,heat=None,brain=None,eth=None):
-    """Public ETH order-book heatmap page. State lives in its own snapshot files; no database writes."""
+def heatmap_page(coin):
+    """The heatmap page for one coin. The file is written for ETH; BTC swaps the labels, the SMC address and drops the AI tab."""
+    page=HEATMAP_PAGE.read_text(encoding='utf-8')
+    if coin=='BTC':
+        page=(page.replace('ETH','BTC').replace("'/eth/api/smc-lux","'/api/smc-lux")
+              .replace('<button data-t="ai">','<button data-t="ai" hidden>'))
+    here=' aria-current="page"'
+    nav=('<nav class="seg" aria-label="종목"><a href="/btc/heatmap"%s>BTC</a><a href="/heatmap"%s>ETH</a></nav>'
+         %((here,'') if coin=='BTC' else ('',here)))
+    return page.replace('__HEAT_NAV__',nav)
+
+def add_heatmap(app,run=True,heat=None,brain=None,eth=None,btc=None,btc_heat=None):
+    """Public order-book heatmap pages: ETH at /heatmap, BTC at /btc/heatmap. State lives in snapshot files; no database writes."""
     heat=heat or book_heatmap.Heatmap()
+    btc_heat=btc_heat or book_heatmap.Heatmap(market=book_heatmap.BTC_MARKET)
     brain=brain or heat_ai.Brain()
     if eth is not None:eth.heat=heat        # the SMC zone alert reads resting size from it
-    async def page(req):
-        return web.Response(text=HEATMAP_PAGE.read_text(encoding='utf-8'),content_type='text/html',headers={'Cache-Control':'no-store'})
-    async def api(req):
-        q=req.query
-        def num(k,lo,hi,cast=float):
-            try:v=cast(q[k])
-            except (KeyError,ValueError):return None
-            return v if lo<=v<=hi and math.isfinite(v) else None
-        minutes=int(num('minutes',5,360) or 60)
-        venues=[v for v in q.get('venues','').split(',') if v in book_heatmap.SOURCES] or list(book_heatmap.SOURCES)
-        since=num('since',0,1e14);step=num('step',10,60,int)
-        body=await asyncio.to_thread(heat.payload,minutes,venues,int(since) if since is not None else None,step)
-        body['ai']=brain.view()
-        resp=web.json_response(body,headers={'Cache-Control':'no-store'});resp.enable_compression()
-        return resp
-    snap=str(Path(os.getenv('DATA_DIR','/data'))/'heatmap'/'heatmap-state.pkl.gz')
-    ai_snap=str(Path(os.getenv('DATA_DIR','/data'))/'heatmap'/'ai-state.pkl.gz')
+    if btc is not None:btc.heat=btc_heat
+    def page_for(coin):
+        async def page(req):
+            return web.Response(text=heatmap_page(coin),content_type='text/html',headers={'Cache-Control':'no-store'})
+        return page
+    def api_for(source,ai):
+        async def api(req):
+            q=req.query
+            def num(k,lo,hi,cast=float):
+                try:v=cast(q[k])
+                except (KeyError,ValueError):return None
+                return v if lo<=v<=hi and math.isfinite(v) else None
+            minutes=int(num('minutes',5,360) or 60)
+            venues=[v for v in q.get('venues','').split(',') if v in book_heatmap.SOURCES] or list(book_heatmap.SOURCES)
+            since=num('since',0,1e14);step=num('step',10,60,int)
+            body=await asyncio.to_thread(source.payload,minutes,venues,int(since) if since is not None else None,step)
+            if ai is not None:body['ai']=ai.view()
+            resp=web.json_response(body,headers={'Cache-Control':'no-store'});resp.enable_compression()
+            return resp
+        return api
+    folder=Path(os.getenv('DATA_DIR','/data'))/'heatmap'
+    snap=str(folder/'heatmap-state.pkl.gz');btc_snap=str(folder/'heatmap-state-btc.pkl.gz')
+    ai_snap=str(folder/'ai-state.pkl.gz')
     async def heat_life(app):
         tasks=[]
         if run:
-            # Separate file on the data volume; the trading databases are not touched.
+            # Separate files on the data volume; the trading databases are not touched.
             heat.restored=await asyncio.to_thread(heat.load,snap)
+            btc_heat.restored=await asyncio.to_thread(btc_heat.load,btc_snap)
             brain.restored=await asyncio.to_thread(brain.load,ai_snap)
-            tasks=[asyncio.create_task(heat.loop(lambda:ClientSession(timeout=ClientTimeout(total=6)))),
-                   asyncio.create_task(heat.saver(snap)),asyncio.create_task(heat_ai_loop(heat,brain,ai_snap,eth))]
+            session=lambda:ClientSession(timeout=ClientTimeout(total=6))
+            tasks=[asyncio.create_task(heat.loop(session)),asyncio.create_task(heat.saver(snap)),
+                   asyncio.create_task(btc_heat.loop(session)),asyncio.create_task(btc_heat.saver(btc_snap)),
+                   asyncio.create_task(heat_ai_loop(heat,brain,ai_snap,eth))]
         yield
         for task in tasks:task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
         if run:
-            try:await asyncio.to_thread(heat.save,snap)
-            except OSError:pass
-            try:await asyncio.to_thread(brain.save,ai_snap)
-            except OSError:pass
-    app.router.add_get('/heatmap',page)
-    app.router.add_get('/api/heatmap',api)
+            for source,path in ((heat,snap),(btc_heat,btc_snap),(brain,ai_snap)):
+                try:await asyncio.to_thread(source.save,path)
+                except OSError:pass
+    app.router.add_get('/heatmap',page_for('ETH'))
+    app.router.add_get('/api/heatmap',api_for(heat,brain))
+    app.router.add_get('/btc/heatmap',page_for('BTC'))
+    app.router.add_get('/btc/api/heatmap',api_for(btc_heat,None))
     app.cleanup_ctx.append(heat_life)
 
 def make_app(e,password='',run=True,*,eth=None):
@@ -9217,7 +9239,7 @@ def make_app(e,password='',run=True,*,eth=None):
             raise web.HTTPMovedPermanently(location='/eth/')
         app.router.add_get('/eth',eth_link)
         app.add_subapp('/eth',make_app(eth,password,run))
-        add_heatmap(app,run,eth=eth)
+        add_heatmap(app,run,eth=eth,btc=e)
     return app
 
 if __name__=='__main__':

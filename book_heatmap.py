@@ -1,4 +1,4 @@
-"""ETH order-book liquidity heatmap.
+"""Order-book liquidity heatmap (ETH by default, BTC through BTC_MARKET).
 
 Polls public REST order books (Bybit linear, OKX swap, Binance spot via the public
 market-data mirror) every ten seconds, bins resting liquidity in USD by price and keeps
@@ -31,6 +31,22 @@ CANDLES = 'https://www.okx.com/api/v5/market/candles?instId=ETH-USDT-SWAP&bar=1m
 NAMES = {'bybit': '바이비트 선물', 'okx': 'OKX 선물', 'spot': '바이낸스 현물'}
 
 
+class Market:
+    """What differs between coins: price row size, how far the rows reach, and the venue addresses."""
+
+    def __init__(self, coin, bin, half, okx_ct):
+        symbol, swap = coin + 'USDT', coin + '-USDT-SWAP'
+        self.coin, self.bin, self.half, self.okx_ct, self.fp_bin = coin, bin, half, okx_ct, bin
+        self.sources = {name: url.replace('ETHUSDT', symbol).replace('ETH-USDT-SWAP', swap) for name, url in SOURCES.items()}
+        self.book_topic, self.trade_topic = 'orderbook.1000.' + symbol, 'publicTrade.' + symbol
+        self.spot_klines = SPOT_KLINES.replace('ETHUSDT', symbol)
+        self.candles = CANDLES.replace('ETH-USDT-SWAP', swap)
+
+
+ETH_MARKET = Market('ETH', BIN, HALF, OKX_CT)
+BTC_MARKET = Market('BTC', 5.0, 200, 0.01)      # 5 USD rows, about +-1,000 USD; one OKX BTC-USDT-SWAP contract = 0.01 BTC
+
+
 def _levels(rows, mult=1.0):
     out = []
     for row in rows or ():
@@ -43,7 +59,7 @@ def _levels(rows, mult=1.0):
     return out
 
 
-def parse(venue, payload):
+def parse(venue, payload, okx_ct=OKX_CT):
     """Return (bids, asks) as lists of (price, ETH quantity) or None when the payload is not a book."""
     try:
         if venue == 'bybit':
@@ -55,7 +71,7 @@ def parse(venue, payload):
             if str(payload.get('code')) != '0':
                 return None
             r = payload['data'][0]
-            bids, asks = _levels(r.get('bids'), OKX_CT), _levels(r.get('asks'), OKX_CT)
+            bids, asks = _levels(r.get('bids'), okx_ct), _levels(r.get('asks'), okx_ct)
         elif venue == 'spot':
             bids, asks = _levels(payload.get('bids')), _levels(payload.get('asks'))
         else:
@@ -72,15 +88,15 @@ def mid_of(book):
     return (max(p for p, _ in bids) + min(p for p, _ in asks)) / 2
 
 
-def bin_book(book, center):
+def bin_book(book, center, bin=BIN, half=HALF):
     """ETH resting per price row for bids and asks, rows center-HALF .. center+HALF (row = round(price / BIN))."""
     out = []
-    lo = center - HALF
+    lo = center - half
     for side in book:
-        vals = array('f', bytes(4 * (2 * HALF + 1)))
+        vals = array('f', bytes(4 * (2 * half + 1)))
         for p, q in side:
-            k = int(round(p / BIN)) - lo
-            if 0 <= k <= 2 * HALF:
+            k = int(round(p / bin)) - lo
+            if 0 <= k <= 2 * half:
                 vals[k] += q
         out.append(vals)
     return tuple(out)
@@ -128,8 +144,9 @@ class _PlainUnpickler(pickle.Unpickler):
 
 
 class Heatmap:
-    def __init__(self, clock=time.time):
+    def __init__(self, clock=time.time, market=None):
         self.clock = clock
+        self.m = market or ETH_MARKET
         self.cols = deque(maxlen=KEEP)   # dict(t, c0, mid, venues={name: (bid array, ask array)})
         self.candles = {}                # minute ms -> [o, h, l, c, vol ETH]
         self.ok = {k: None for k in SOURCES}
@@ -149,13 +166,13 @@ class Heatmap:
         if not mids:
             return None
         mid = mids[0]
-        c0 = int(round(mid / BIN))
+        c0 = int(round(mid / self.m.bin))
         imb = {}
         for k, b in books.items():
             if b:
                 lo_p, hi_p = mid * (1 - IMB_BAND), mid * (1 + IMB_BAND)
                 imb[k] = (sum(q for p, q in b[0] if p >= lo_p), sum(q for p, q in b[1] if p <= hi_p))
-        col = dict(t=t, c0=c0, mid=mid, venues={k: bin_book(b, c0) for k, b in books.items() if b}, imb=imb)
+        col = dict(t=t, c0=c0, mid=mid, venues={k: bin_book(b, c0, self.m.bin, self.m.half) for k, b in books.items() if b}, imb=imb)
         self.cols.append(col)
         return col
 
@@ -174,7 +191,7 @@ class Heatmap:
         if not isinstance(snap, dict) or snap.get('v') != SNAP_VERSION:
             return 0
         cut = int(self.clock() * 1000) - KEEP * STEP_MS - 60_000
-        n = 2 * HALF + 1
+        n = 2 * self.m.half + 1
         cols = []
         for c in snap.get('cols', ()):
             if c['t'] < cut:
@@ -237,7 +254,7 @@ class Heatmap:
                 self.save_error = type(ex).__name__
 
     def apply_trades(self, msg, new_span=False):
-        if not isinstance(msg, dict) or msg.get('topic') != TRADE_TOPIC:
+        if not isinstance(msg, dict) or msg.get('topic') != self.m.trade_topic:
             return False
         last = None
         for t in msg.get('data') or ():
@@ -248,7 +265,7 @@ class Heatmap:
             m = ts // 60_000 * 60_000
             f = self.flow.setdefault(m, [0.0, 0.0, {}])
             f[0 if side == 'Buy' else 1] += v
-            row = int(round(p / FP_BIN)); f[2][row] = f[2].get(row, 0.0) + v
+            row = int(round(p / self.m.fp_bin)); f[2][row] = f[2].get(row, 0.0) + v
             last = ts if last is None else max(last, ts)
         if last is not None:
             if new_span or not self.rec:
@@ -273,7 +290,7 @@ class Heatmap:
         """(buy, sell, poc, source) for the minute m, or None."""
         f = self.flow.get(m)
         if f and self.recorded(m) and f[0] + f[1] > 0:
-            poc = max(f[2].items(), key=lambda kv: kv[1])[0] * FP_BIN if f[2] else None
+            poc = max(f[2].items(), key=lambda kv: kv[1])[0] * self.m.fp_bin if f[2] else None
             return f[0], f[1], poc, 'bybit'
         sd = self.spot_delta.get(m)
         if sd and sd[1] > 0:
@@ -383,7 +400,7 @@ class Heatmap:
         self.rec = [r for r in self.rec if r[1] >= cut]
 
     def _bucket(self, g, venues):
-        n = 2 * HALF + 1; c0 = g[-1]['c0']; B = [0.0] * n; A = [0.0] * n; cnt = 0; have = set(); ibB = ibA = 0.0
+        n = 2 * self.m.half + 1; c0 = g[-1]['c0']; B = [0.0] * n; A = [0.0] * n; cnt = 0; have = set(); ibB = ibA = 0.0
         for c in g:
             used = False
             for v in venues:
@@ -411,13 +428,13 @@ class Heatmap:
         col = self.cols[-1]
         if self.clock() * 1000 - col['t'] > max_age * 1000:
             return None
-        first = max(0, int(round(low / BIN)) - (col['c0'] - HALF))
-        last = min(2 * HALF, int(round(high / BIN)) - (col['c0'] - HALF))
+        first = max(0, int(round(low / self.m.bin)) - (col['c0'] - self.m.half))
+        last = min(2 * self.m.half, int(round(high / self.m.bin)) - (col['c0'] - self.m.half))
         if first > last:
             return None
         out = {}
         for name, k in (('bid', 0), ('ask', 1)):
-            rows = [sum(pair[k][i] for pair in col['venues'].values()) for i in range(2 * HALF + 1)]
+            rows = [sum(pair[k][i] for pair in col['venues'].values()) for i in range(2 * self.m.half + 1)]
             filled = [x for x in rows if x > 0]
             inside = sum(rows[first:last + 1])
             out[name] = inside
@@ -450,7 +467,7 @@ class Heatmap:
                 if done:
                     self._cache[key] = hit
             c0, B, A, have, imb = hit[1]
-            out.append(dict(t=t, lo=c0 - HALF, q=encode(B, A), v=have, ib=imb))
+            out.append(dict(t=t, lo=c0 - self.m.half, q=encode(B, A), v=have, ib=imb))
             if since is None:
                 tot.extend(x + y for x, y in zip(B, A) if x + y > 0)
         if self.cols:
@@ -461,13 +478,13 @@ class Heatmap:
         vmax = tot[int(len(tot) * 0.995)] if tot else None
         cs = sorted(list(self.candles.items()))
         cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
-        return dict(bin=BIN, rows=2 * HALF + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
+        return dict(coin=self.m.coin, bin=self.m.bin, rows=2 * self.m.half + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
                     cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, save_error=self.save_error),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 
     def apply_ws(self, msg):
         """Apply one Bybit public order-book message (snapshot or delta). Returns True when the book changed."""
-        if not isinstance(msg, dict) or msg.get('topic') != BYBIT_TOPIC:
+        if not isinstance(msg, dict) or msg.get('topic') != self.m.book_topic:
             return False
         d = msg.get('data') or {}
         if msg.get('type') == 'snapshot':
@@ -500,7 +517,7 @@ class Heatmap:
         while True:
             try:
                 async with session.ws_connect(BYBIT_WS, heartbeat=20) as ws:
-                    await ws.send_json({'op': 'subscribe', 'args': [BYBIT_TOPIC, TRADE_TOPIC]})
+                    await ws.send_json({'op': 'subscribe', 'args': [self.m.book_topic, self.m.trade_topic]})
                     first = True
                     async for m in ws:
                         if m.type.name != 'TEXT':
@@ -536,7 +553,7 @@ class Heatmap:
         except Exception as ex:  # network errors must not stop the loop
             self.errors[venue] = type(ex).__name__
             return venue, None
-        book = parse(venue, data)
+        book = parse(venue, data, self.m.okx_ct)
         if book is None:
             self.errors[venue] = '형식 오류'
         else:
@@ -555,7 +572,7 @@ class Heatmap:
 
     async def _run(self, session):
             try:
-                async with session.get(CANDLES.format(n=300)) as r:
+                async with session.get(self.m.candles.format(n=300)) as r:
                     self.add_candles(await r.json(content_type=None))
             except Exception:
                 pass
@@ -563,16 +580,16 @@ class Heatmap:
                 now = self.clock()
                 t = int(now * 1000) // STEP_MS * STEP_MS + STEP_MS
                 await asyncio.sleep(max(0.0, t / 1000 - now))
-                res = await asyncio.gather(*(self.fetch(session, v, u) for v, u in SOURCES.items()))
+                res = await asyncio.gather(*(self.fetch(session, v, u) for v, u in self.m.sources.items()))
                 self.add_column(t, {v: b for v, b in res if b})
                 try:
-                    async with session.get(CANDLES.format(n=3 if len(self.candles) >= 250 else 300)) as r:
+                    async with session.get(self.m.candles.format(n=3 if len(self.candles) >= 250 else 300)) as r:
                         self.add_candles(await r.json(content_type=None))
                 except Exception:
                     pass
                 try:
                     if len(self.spot_delta) < 300 or t % 30_000 == 0:   # backfill until it succeeds, then top up
-                        async with session.get(SPOT_KLINES.format(n=400 if len(self.spot_delta) < 300 else 3)) as r:
+                        async with session.get(self.m.spot_klines.format(n=400 if len(self.spot_delta) < 300 else 3)) as r:
                             self.spot_error = None if r.status == 200 else f'HTTP {r.status}'
                             self.add_spot_klines(await r.json(content_type=None))
                 except Exception as ex:
