@@ -25,7 +25,8 @@ RF_PLUS_PANEL='''<article id="rfPlusPanel"><h2>RF 강화 · 통계 (ETH 1분)</h
 <label for="rfPlusSide">방향</label> <select id="rfPlusSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
 <div id="rfPlusBoard"><small>신호 수집 중</small></div></article>
 '''
-HARMONIC_STATS_PANEL='''<article id="harmonicStatsPanel"><h2>AI 하모닉 · 성과표 (__COIN__ 1분)</h2>
+HARMONIC_STATS_PANEL='''<article id="harmonicStatsPanel"><h2>AI 하모닉 · 성과표 (__COIN__)</h2>
+<label for="harmonicStatsTf">분봉</label> <select id="harmonicStatsTf"><option value="all">전체</option><option value="1" selected>1분</option><option value="3">3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select>
 <label for="harmonicStatsPeriod">기간</label> <select id="harmonicStatsPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all">전체</option></select>
 <label for="harmonicStatsSide">방향</label> <select id="harmonicStatsSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
 <div id="harmonicStatsBoard"><small>패턴 수집 중</small></div></article>
@@ -3878,18 +3879,21 @@ async def harmonic_alert_loop(e):
         await asyncio.sleep(10)
 
 async def harmonic_stats_loop(e):
-    """Store every drawn AI harmonic pattern on the market's 1-minute candles and settle it for the results table."""
-    tf=HARMONIC_ALERT_TF;source='replay'
+    """Store every drawn AI harmonic pattern on each chart timeframe and settle it for the results table."""
+    done={}
     while True:
         try:
-            cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
-            rows=e.rows(tf,cutoff,5000)
-            if rows and rows[-1]['s']==expected:
-                report=await asyncio.to_thread(harmonic_detector.build,rows,tf,expected=expected)
-                with e.db:
-                    harmonic_stats.store(e.db,report.get('patterns') or [],source)
-                    harmonic_stats.settle(e.db,now())
-                source='live'
+            for tf in TFS:
+                cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
+                if done.get(tf)==expected:continue
+                rows=e.rows(tf,cutoff,5000)
+                if rows and rows[-1]['s']==expected:
+                    report=await asyncio.to_thread(harmonic_detector.build,rows,tf,expected=expected)
+                    with e.db:
+                        harmonic_stats.store(e.db,report.get('patterns') or [],'live' if tf in done else 'replay',tf)
+                    done[tf]=expected
+            with e.db:
+                harmonic_stats.settle(e.db,now())
         except (sqlite3.Error,ValueError,TypeError,KeyError):
             pass
         await asyncio.sleep(15)
@@ -7854,8 +7858,9 @@ function renderRfPlus(){
 }
 for(const id of ['rfPlusPeriod','rfPlusSide'])if($(id))$(id).onchange=renderRfPlus;
 function renderHarmonicStats(){
- const board=$('harmonicStatsBoard'),report=opsData?.harmonic_stats;
- if(!board||!report)return;
+ const board=$('harmonicStatsBoard'),full=opsData?.harmonic_stats;
+ if(!board||!full)return;
+ const report={...full,...(full.by_tf?.[$('harmonicStatsTf').value]||{})};
  const side=Number($('harmonicStatsSide').value),rows=(report.periods?.[$('harmonicStatsPeriod').value]?.rows||[]).filter(r=>r.side===side);
  const names={all:'전체',...(report.names||{})},all=rows.find(r=>r.group==='all');
  const rate=v=>v==null?'—':(v*100).toFixed(1)+'%',mean=v=>v==null?'—':(v>0?'+':'')+v.toFixed(3)+'%';
@@ -7866,10 +7871,10 @@ function renderHarmonicStats(){
  const roe=all&&all.sum_net!=null?' · 수수료 후 합계 '+(all.sum_net>0?'+':'')+all.sum_net.toFixed(2)+'% (50배 ROE '+(all.sum_net>0?'+':'')+(all.sum_net*50).toFixed(0)+'%)':'';
  board.innerHTML=(all&&all.n+all.open+all.unverified?'<table class="rfplus"><thead><tr><th></th><th>패턴</th><th>적중률</th><th>수수료 전</th><th>수수료 후</th></tr></thead><tbody>'+body+'</tbody></table>'+
   '<small>완료 '+all.n+' · 진행 중 '+all.open+' · 미확인 '+all.unverified+roe+'</small><br>':'<small>패턴 수집 중</small><br>')+
-  '<small>패턴 확정 봉 종가 진입 · ±1 ATR 먼저 닿는 쪽 · 최대 '+(report.horizon||12)+'분 · 수수료 왕복 0.064%</small>'+
-  (report.replayed?'<br><small>처음 '+report.replayed+'개는 배포 시점 직전 3일 재생으로 채운 기록</small>':'');
+  '<small>패턴 확정 봉 종가 진입 · ±1 ATR 먼저 닿는 쪽 · 최대 '+(report.horizon||12)+'봉 · 수수료 왕복 0.064%</small>'+
+  (report.replayed?'<br><small>이 중 '+report.replayed+'개는 과거 봉을 다시 돌려 채운 기록</small>':'');
 }
-for(const id of ['harmonicStatsPeriod','harmonicStatsSide'])if($(id))$(id).onchange=renderHarmonicStats;
+for(const id of ['harmonicStatsTf','harmonicStatsPeriod','harmonicStatsSide'])if($(id))$(id).onchange=renderHarmonicStats;
 function tvAll112(){return [...tv112.history,{trend_cloud:state.trend_cloud,overlays:state.overlays,chart_signals:state.chart_signals,reversal_ai:state.reversal_ai,xgb_reversal:state.xgb_reversal,xgb_burst:state.xgb_burst,chart_studies:state.chart_studies,external_consensus:state.external_consensus,rf_plus:state.rf_plus}]}
 function collectSignalMarks(sources,tf,rows){
  const marks=[], seen=new Set(), step=tf*60000;
@@ -8661,7 +8666,7 @@ def make_app(e,password='',run=True,*,eth=None):
                 data=await asyncio.to_thread(operations_snapshot,e.terminal20.path,t)
                 if not e.research_market:data['bybit_auto']=e.bybit_score.state(t)
                 data['rf_plus']=rf_plus.report(e.db,t) if e.rf_plus else None
-                data['harmonic_stats']=harmonic_stats.report(e.db,t)
+                data['harmonic_stats']=harmonic_stats.report(e.db,t,TFS)
                 ops_cache=(t,json.dumps(data,ensure_ascii=False,allow_nan=False))
         return frontend_response(req,ops_cache[1],'application/json')
     async def chart_history112(req):

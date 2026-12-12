@@ -68,5 +68,22 @@ class HarmonicStatsTests(unittest.TestCase):
         self.assertEqual(hs.store(con, [pattern(atr=None)], 'live'), 0)
 
 
+    def test_other_timeframes_use_their_own_bars(self):
+        con = db()
+        hs.store(con, [pattern(s=30 * M)], 'live', 5)
+        hs.store(con, [pattern(s=30 * M)], 'live')                 # same id on 1-minute bars: a separate record
+        self.assertEqual(len(hs.records(con)), 2)
+        con.execute('INSERT INTO candles VALUES(5,?,100,100.4,99.6,100.1,1)', (35 * M,))
+        con.execute('INSERT INTO candles VALUES(5,?,100,101.5,100.0,101.2,1)', (40 * M,))
+        hs.settle(con, 46 * M)
+        five = [r for r in hs.records(con) if r['tf'] == 5][0]
+        self.assertEqual((five['status'], five['exit_s']), ('tp', 40 * M))
+        rep = hs.report(con, 50 * M, (1, 5))
+        pick = lambda tf: [r for r in rep['by_tf'][tf]['periods']['all']['rows'] if r['group'] == 'all' and r['side'] == 0][0]
+        self.assertEqual(pick('5')['n'], 1)
+        self.assertEqual(pick('all')['n'] + pick('all')['open'] + pick('all')['unverified'], 2)
+        self.assertEqual(rep['periods'], rep['by_tf']['1']['periods'])
+
+
 if __name__ == '__main__':
     unittest.main()
