@@ -134,7 +134,7 @@ def _add_shifted(acc, arr, shift):
 
 SNAP_VERSION = 1
 SAVE_EVERY = 300     # seconds between snapshots on disk (one more is written at shutdown)
-MIN_FREE = 200 * 1024 * 1024
+MIN_FREE = 100 * 1024 * 1024   # the volume is 500 MB; the trading stores guard themselves at 48 MB
 
 
 class _PlainUnpickler(pickle.Unpickler):

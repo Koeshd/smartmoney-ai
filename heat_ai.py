@@ -22,7 +22,7 @@ RETRAIN = 3600         # seconds between trainings
 KEEP_DAYS = 60
 SAVE_EVERY = 300
 VERSION = 1
-MIN_FREE = 200 * 1024 * 1024
+MIN_FREE = 100 * 1024 * 1024
 BAND = 0.005           # walls are looked for within +-0.5% of the mid price
 FEATURES = ['r1', 'r5', 'r15', 'r60', 'pos60', 'atrp', 'volx', 'd1', 'd5', 'd15', 'ib', 'ib_chg',
             'wb', 'wb_d', 'wa', 'wa_d', 'db_chg', 'da_chg', 'gb_d', 'gb_s', 'ga_d', 'ga_s', 'hsin', 'hcos',
