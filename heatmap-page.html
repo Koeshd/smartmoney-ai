@@ -215,7 +215,7 @@ function draw(){
       ctx.strokeStyle='rgba('+col+',.95)';ctx.strokeRect(xa+.5,ya+.5,x1-xa-1,Math.max(2,yb-ya)-1);
       ctx.fillStyle='rgba('+col+',1)';ctx.textAlign='right';ctx.fillText(name+' Swing OB '+(up?'▲':'▼'),x1-6,Math.max(8,Math.min(y1-8,(ya+yb)/2)));}
     // 화면 밖 구역: 위·아래로 가장 가까운 것을 가장자리에 글로 알려 준다
-    {let upz=null,dnz=null;const pc=smc.close;
+    if(smc.close&&y(smc.close)>=0&&y(smc.close)<=y1){let upz=null,dnz=null;const pc=smc.close;
       for(const o of smc.blocks){if(o.kind!=='swing')continue;
         if(y(o.low)<0&&(!upz||o.low<upz.low))upz=o;if(y(o.high)>y1&&(!dnz||o.high>dnz.high))dnz=o;}
       for(const [o,top] of [[upz,true],[dnz,false]]){if(!o)continue;const up=o.bias===1,edge=top?o.low:o.high;

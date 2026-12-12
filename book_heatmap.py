@@ -160,6 +160,7 @@ class Heatmap:
         self.spot_error = None
         self.save_error = None
         self.restored = 0
+        self.saved = None            # when the last snapshot reached the disk
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -248,8 +249,10 @@ class Heatmap:
         while True:
             await asyncio.sleep(SAVE_EVERY)
             try:
-                await asyncio.to_thread(self.save, path)
-                self.save_error = None
+                done = await asyncio.to_thread(self.save, path)
+                self.save_error = None if done else 'disk nearly full'
+                if done:
+                    self.saved = int(self.clock() * 1000)
             except OSError as ex:
                 self.save_error = type(ex).__name__
 
@@ -479,7 +482,7 @@ class Heatmap:
         cs = sorted(list(self.candles.items()))
         cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
         return dict(coin=self.m.coin, bin=self.m.bin, rows=2 * self.m.half + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
-                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, save_error=self.save_error),
+                    cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, saved=self.saved, save_error=self.save_error),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 
     def apply_ws(self, msg):
