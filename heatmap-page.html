@@ -62,6 +62,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
   <button class="chip" data-v="spot" aria-pressed="true">바이낸스 현물</button>
+  <div class="seg" id="smc" aria-label="SMC 구역"><button data-m="0">SMC 끔</button><button data-m="5">5분</button><button data-m="15" aria-pressed="true">15분</button><button data-m="60">1시간</button></div>
   <div class="seg" id="pal"><button data-p="mono" aria-pressed="true">진할수록 노랑</button><button data-p="side">매수·매도 색</button></div>
   <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label>
   <div class="stat" id="stat">자료 불러오는 중…</div>
@@ -201,6 +202,21 @@ function draw(){
   const mpp=sm/colW/60000,tt=[1,2,5,10,15,30,60,120].find(m=>m/mpp>=64)||240;
   for(let t=Math.ceil(v.tAt(0)/(tt*60000))*tt*60000;t<=v.tAt(x1);t+=tt*60000){const xx=x(t);if(xx<20||xx>x1-(endT==null?62:30))continue;ctx.fillText(hm(t),xx,v.H-BX/2)}
   if(endT==null){ctx.textAlign='right';ctx.fillStyle='#dfe2ea';ctx.fillText('지금',x1-2,v.H-BX/2)}
+  // SMC 구역: Swing OB 박스와 강한·약한 고점·저점 선 (사이트 SMC 지표와 같은 계산)
+  if(smcTf&&smc&&smc.status==='ready'&&smc.tf===smcTf){
+    ctx.save();ctx.beginPath();ctx.rect(0,0,x1,y1);ctx.clip();ctx.font='11px ui-monospace,Menlo,monospace';ctx.textBaseline='middle';ctx.lineWidth=1;
+    const name=smcTf<60?smcTf+'분':'1시간';
+    for(const o of smc.blocks){if(o.kind!=='swing')continue;
+      const ya=y(o.high),yb=y(o.low);if(yb<0||ya>y1)continue;
+      const xa=Math.max(0,x(o.s)),up=o.bias===1,col=up?'90,160,255':'255,110,120';
+      ctx.fillStyle='rgba('+col+',.16)';ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));
+      ctx.strokeStyle='rgba('+col+',.95)';ctx.strokeRect(xa+.5,ya+.5,x1-xa-1,Math.max(2,yb-ya)-1);
+      ctx.fillStyle='rgba('+col+',1)';ctx.textAlign='right';ctx.fillText(name+' Swing OB '+(up?'▲':'▼'),x1-6,Math.max(8,Math.min(y1-8,(ya+yb)/2)));}
+    for(const [lv,hi] of [[smc.high,true],[smc.low,false]]){if(!lv)continue;const yy=y(lv.price);if(yy<0||yy>y1)continue;
+      ctx.strokeStyle=hi?'#ff6e78':'#4fd1b5';ctx.setLineDash([6,3]);ctx.beginPath();ctx.moveTo(Math.max(0,x(lv.s)),yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle=hi?'#ff6e78':'#4fd1b5';ctx.textAlign='left';ctx.fillText(name+' '+(lv.strong?'강한 ':'약한 ')+(hi?'고점 ':'저점 ')+lv.price.toFixed(2),6,yy+(hi?-8:8));}
+    ctx.restore();
+  }
   // 십자선: 칸에 딱 맞춰 가격·시간·잔량을 읽는다
   if(crossOn&&cross){
     const ct=Math.floor(cross.t/sm)*sm,row=Math.round(cross.p/b),cx=x(ct)+colW/2,cy=y(row*b);
@@ -223,7 +239,8 @@ function draw(){
 }
 
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
-const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null;
+const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null;
+async function loadSmc(){if(!smcTf){smc=null;draw();return}const tf=smcTf;try{const r=await fetch('/eth/api/smc-lux?tf='+tf,{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json();if(tf===smcTf){smc=d;draw()}}catch(_){}}
 const hms=t=>{const d=new Date(t),z=n=>String(n).padStart(2,'0');return z(d.getHours())+':'+z(d.getMinutes())+(step<60?':'+z(d.getSeconds()):'')};
 const spread=()=>{const a=[...pts.values()];return {dx:Math.abs(a[0].x-a[1].x),dy:Math.abs(a[0].y-a[1].y),mx:(a[0].x+a[1].x)/2,my:(a[0].y+a[1].y)/2}};
 function zoomAt(fx,fy,mx,my){const v=draw.v;if(!v)return;
@@ -250,6 +267,7 @@ function showTip(p){const v=draw.v;if(!v||p.x>v.x1||p.y>v.y1){tip.style.display=
 document.querySelectorAll('#steps button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#steps button').forEach(z=>z.setAttribute('aria-pressed',z===bt));const ns=+bt.dataset.s;colW=colW*ns/step;step=ns;endT=null;load(true)});
 document.querySelectorAll('.chip').forEach(bt=>bt.onclick=()=>{const on=bt.getAttribute('aria-pressed')!=='true';const nv=[...document.querySelectorAll('.chip')].filter(z=>z===bt?on:z.getAttribute('aria-pressed')==='true').map(z=>z.dataset.v);if(!nv.length)return;bt.setAttribute('aria-pressed',on);venues=nv;load(true)});
 document.querySelectorAll('#pal button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#pal button').forEach(z=>z.setAttribute('aria-pressed',z===bt));pal=bt.dataset.p;draw()});
+document.querySelectorAll('#smc button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#smc button').forEach(z=>z.setAttribute('aria-pressed',z===bt));smcTf=+bt.dataset.m;smc=null;loadSmc()});
 $('gam').oninput=e=>{gamma=+e.target.value;mkLut();draw()};
 $('zin').onclick=()=>{const v=draw.v;if(v)zoomAt(1.6,1.6,v.x1,v.y1/2)};
 $('zout').onclick=()=>{const v=draw.v;if(v)zoomAt(1/1.6,1/1.6,v.x1,v.y1/2)};
@@ -332,7 +350,7 @@ $('fvg').onclick=()=>{showFvg=!showFvg;$('fvg').setAttribute('aria-pressed',show
 $('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};
 new ResizeObserver(fit).observe(document.body);
-load(true).then(fit);setInterval(()=>load(false),10000);
+load(true).then(fit);setInterval(()=>load(false),10000);loadSmc();setInterval(loadSmc,30000);
 }
 </script>
 </body>

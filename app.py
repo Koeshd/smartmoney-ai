@@ -3880,7 +3880,7 @@ async def harmonic_alert_loop(e):
 
 SMC_NEAR=.0015             # an order block counts as near once price is within 0.15% of its closer edge
 
-def smc_alert_text(e,block,price,state,tf,stamp):
+def smc_alert_text(e,block,price,state,tf,stamp,book=None):
     """Telegram body: price came close to (or into) a swing order block of this timeframe."""
     side=block['bias'];near,far=(block['high'],block['low']) if side==1 else (block['low'],block['high'])
     gap=max(0.,side*(price-near))/price
@@ -3893,6 +3893,12 @@ def smc_alert_text(e,block,price,state,tf,stamp):
            f'현재가 {price:,.2f} · '+(f'구역까지 {gap:.2%}' if gap>0 else '구역 안에 들어옴'),
            f"구역 {block['low']:,.2f} ~ {block['high']:,.2f}",
            f"Swing {trend(state['trend']['swing'])} · Internal {trend(state['trend']['internal'])}"]
+    if book:
+        # The side that has to hold the zone: bids under a bullish block, asks over a bearish one.
+        name,key=('매수','bid') if side==1 else ('매도','ask');times=book.get(key+'_x')
+        lines.append(f'구역 안 {name} 잔량 {book[key]:,.0f} {e.symbol.removesuffix("USDT")}'
+                     +(f' · 호가창 평균의 {times:.1f}배' if times is not None else '')
+                     +(' · 벽 있음' if times is not None and times>=2 else ' · 벽 없음' if times is not None and times<.5 else ''))
     if state['trend']['swing']==-side:lines.append('⚠️ Swing 추세와 반대 방향 · 짧게, 비중 작게')
     lines+=['',f'📍 지정가 {near:,.2f}',f'🎯 목표가 {target:,.2f}',f'🛑 손절가 {stop:,.2f}',
             '지정가 = 구역 가까운 끝 · 손절 = 구역 바깥 · 참고용, 수익 검증 안 됨']
@@ -3928,7 +3934,10 @@ async def smc_alert_loop(e):
                         fresh=smc_alert_pick(smc_lux.swing_blocks(state),price,seen,tf)
                         if tf in primed:            # the first pass only remembers what is already near
                             with e.db:
-                                for block in fresh:e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute))
+                                for block in fresh:
+                                    heat=getattr(e,'heat',None)
+                                    book=heat.resting(block['low'],block['high']) if heat else None
+                                    e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute,book))
                         primed.add(tf)
                     checked=minute
             else:
@@ -8604,6 +8613,7 @@ def add_heatmap(app,run=True,heat=None,brain=None,eth=None):
     """Public ETH order-book heatmap page. State lives in its own snapshot files; no database writes."""
     heat=heat or book_heatmap.Heatmap()
     brain=brain or heat_ai.Brain()
+    if eth is not None:eth.heat=heat        # the SMC zone alert reads resting size from it
     async def page(req):
         return web.Response(text=HEATMAP_PAGE.read_text(encoding='utf-8'),content_type='text/html',headers={'Cache-Control':'no-store'})
     async def api(req):

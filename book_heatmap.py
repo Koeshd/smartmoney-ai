@@ -401,6 +401,29 @@ class Heatmap:
         imb = round((ibB - ibA) / (ibB + ibA), 4) if ibB + ibA > 0 else None
         return c0, [x / cnt for x in B], [x / cnt for x in A], sorted(have), imb
 
+    def resting(self, low, high, max_age=60.0):
+        """ETH resting between two prices in the newest column, all venues added: dict(bid, ask, bid_x, ask_x).
+
+        bid_x / ask_x compare the size per price row inside the range with that side's average row in the whole
+        column. None when the newest column is older than max_age seconds or the range is off the recorded rows."""
+        if not self.cols:
+            return None
+        col = self.cols[-1]
+        if self.clock() * 1000 - col['t'] > max_age * 1000:
+            return None
+        first = max(0, int(round(low / BIN)) - (col['c0'] - HALF))
+        last = min(2 * HALF, int(round(high / BIN)) - (col['c0'] - HALF))
+        if first > last:
+            return None
+        out = {}
+        for name, k in (('bid', 0), ('ask', 1)):
+            rows = [sum(pair[k][i] for pair in col['venues'].values()) for i in range(2 * HALF + 1)]
+            filled = [x for x in rows if x > 0]
+            inside = sum(rows[first:last + 1])
+            out[name] = inside
+            out[name + '_x'] = inside / (last - first + 1) / (sum(filled) / len(filled)) if filled else None
+        return out
+
     def payload(self, minutes=60, venues=('bybit', 'okx', 'spot'), since=None, step=None):
         """Columns averaged per step-second bucket. `since` is a bucket start: buckets from it on are rebuilt."""
         now = int(self.clock() * 1000)

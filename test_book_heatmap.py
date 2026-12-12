@@ -26,6 +26,21 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(bh.parse('spot', 'html'))
 
 
+class RestingTest(unittest.TestCase):
+    def test_size_inside_a_price_range(self):
+        clock = [1000.]
+        heat = bh.Heatmap(clock=lambda: clock[0])
+        self.assertIsNone(heat.resting(1990, 2000))
+        heat.add_column(1_000_000, dict(bybit=book(), okx=book()))
+        got = heat.resting(1994.5, 1995.5)                       # the 100 ETH bid of both venues sits at 1995
+        self.assertAlmostEqual(got['bid'], 200.)
+        self.assertAlmostEqual(got['ask'], 0.)
+        self.assertAlmostEqual(got['bid_x'], 200 / 3 / 110)      # three rows, against the average filled bid row
+        self.assertIsNone(heat.resting(2500, 2600))              # off the recorded rows
+        clock[0] += 120
+        self.assertIsNone(heat.resting(1994.5, 1995.5))          # the newest column is too old
+
+
 class BinTest(unittest.TestCase):
     def test_bins_sides(self):
         c0 = round(2000 / bh.BIN)
