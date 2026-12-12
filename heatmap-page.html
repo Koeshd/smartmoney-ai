@@ -220,7 +220,7 @@ function draw(){
         if(y(o.low)<0&&(!upz||o.low<upz.low))upz=o;if(y(o.high)>y1&&(!dnz||o.high>dnz.high))dnz=o;}
       for(const [o,top] of [[upz,true],[dnz,false]]){if(!o)continue;const up=o.bias===1,edge=top?o.low:o.high;
         const t=(top?'↑ 위 ':'↓ 아래 ')+name+' Swing OB '+(up?'▲':'▼')+' '+o.low.toFixed(1)+'–'+o.high.toFixed(1)+(pc?' · '+(top?'+':'−')+Math.abs((edge-pc)/pc*100).toFixed(2)+'%':'');
-        const w=ctx.measureText(t).width+12,yy=top?12:y1-12;ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(x1-w-4,yy-9,w,18);
+        const w=ctx.measureText(t).width+12,yy=top?y1-32:y1-12;ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(x1-w-4,yy-9,w,18);
         ctx.fillStyle=up?'rgb(90,160,255)':'rgb(255,110,120)';ctx.textAlign='right';ctx.fillText(t,x1-10,yy);}}
     for(const [lv,hi] of [[smc.high,true],[smc.low,false]]){if(!lv)continue;const yy=y(lv.price);if(yy<0||yy>y1)continue;
       ctx.strokeStyle=hi?'#ff6e78':'#4fd1b5';ctx.setLineDash([6,3]);ctx.beginPath();ctx.moveTo(Math.max(0,x(lv.s)),yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
