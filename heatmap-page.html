@@ -65,6 +65,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
   <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>
   <button class="chip" id="wallBtn" aria-pressed="true">큰 벽 숫자</button>
+  <button class="chip" id="smcAllBtn" aria-pressed="false">SMC 작은 자리</button>
   <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
@@ -227,11 +228,11 @@ function draw(){
   if(smcTf&&smc&&smc.status==='ready'&&smc.tf===smcTf){
     ctx.save();ctx.beginPath();ctx.rect(0,0,x1,y1);ctx.clip();ctx.font='11px ui-monospace,Menlo,monospace';ctx.textBaseline='middle';ctx.lineWidth=1;
     const name=smcTf<60?smcTf+'분':'1시간';
-    // 중요한 자리 전부: Swing OB · Internal OB · FVG · EQH/EQL (사이트 SMC 지표와 같은 계산)
+    // 기본은 Swing OB와 강한·약한 고저점만. 설정의 'SMC 작은 자리'를 켜면 Internal OB · FVG · EQH/EQL도 그린다
     const zs=[];
-    for(const o of smc.blocks)zs.push({lo:o.low,hi:o.high,s:o.s,up:o.bias===1,nm:o.kind==='swing'?'Swing OB':'Internal OB',a:o.kind==='swing'?.16:.07,dash:false});
-    for(const g of smc.gaps||[])zs.push({lo:g.bottom,hi:g.top,s:g.s,up:g.bias===1,nm:'FVG',a:.1,dash:true});
-    for(const q of (smc.equals||[]).slice(-4))if(!smc.close||(q.side===1?q.price<=smc.close:q.price>=smc.close))zs.push({lo:q.price,hi:q.price,s:q.from_s,up:q.side===1,nm:q.kind,a:0,dash:true});
+    for(const o of smc.blocks)if(smcAll||o.kind==='swing')zs.push({lo:o.low,hi:o.high,s:o.s,up:o.bias===1,nm:o.kind==='swing'?'Swing OB':'Internal OB',a:o.kind==='swing'?.16:.07,dash:false});
+    if(smcAll)for(const g of smc.gaps||[])zs.push({lo:g.bottom,hi:g.top,s:g.s,up:g.bias===1,nm:'FVG',a:.1,dash:true});
+    if(smcAll)for(const q of (smc.equals||[]).slice(-4))if(!smc.close||(q.side===1?q.price<=smc.close:q.price>=smc.close))zs.push({lo:q.price,hi:q.price,s:q.from_s,up:q.side===1,nm:q.kind,a:0,dash:true});
     for(const z of zs){const ya=y(z.hi),yb=y(z.lo);if(yb<0||ya>y1)continue;
       const xa=Math.max(0,x(z.s)),col=z.nm==='FVG'?(z.up?'80,200,170':'230,150,90'):z.up?'90,160,255':'255,110,120';
       ctx.setLineDash(z.dash?[4,3]:[]);ctx.strokeStyle='rgba('+col+','+(z.a>.1?.95:.7)+')';
@@ -272,7 +273,7 @@ function draw(){
 }
 
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
-const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null,showWalls=true;
+const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null,showWalls=true,smcAll=false;
 async function loadSmc(){if(!smcTf){smc=null;draw();return}const tf=smcTf;try{const r=await fetch('/eth/api/smc-lux?tf='+tf,{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json();if(tf===smcTf){smc=d;draw()}}catch(_){}}
 const hms=t=>{const d=new Date(t),z=n=>String(n).padStart(2,'0');return z(d.getHours())+':'+z(d.getMinutes())+(step<60?':'+z(d.getSeconds()):'')};
 const spread=()=>{const a=[...pts.values()];return {dx:Math.abs(a[0].x-a[1].x),dy:Math.abs(a[0].y-a[1].y),mx:(a[0].x+a[1].x)/2,my:(a[0].y+a[1].y)/2}};
@@ -381,6 +382,7 @@ document.querySelectorAll('#tabs button').forEach(bt=>bt.onclick=()=>setTab(bt.d
 $('flowBtn').onclick=()=>{showFlow=!showFlow;$('flowBtn').setAttribute('aria-pressed',showFlow);summarize();draw()};
 $('fvg').onclick=()=>{showFvg=!showFvg;$('fvg').setAttribute('aria-pressed',showFvg);draw()};
 $('wallBtn').onclick=()=>{showWalls=!showWalls;$('wallBtn').setAttribute('aria-pressed',showWalls);draw()};
+$('smcAllBtn').onclick=()=>{smcAll=!smcAll;$('smcAllBtn').setAttribute('aria-pressed',smcAll);draw()};
 $('moreBtn').onclick=()=>{const m=$('more');m.hidden=!m.hidden;$('moreBtn').setAttribute('aria-pressed',!m.hidden);fit()};
 $('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};
