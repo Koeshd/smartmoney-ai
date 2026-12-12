@@ -24,7 +24,8 @@ RF_PLUS_PANEL='''<article id="rfPlusPanel"><h2>RF 강화 · 통계 (ETH 1분)</h
 <label for="rfPlusPeriod">기간</label> <select id="rfPlusPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all">전체</option></select>
 <label for="rfPlusSide">방향</label> <select id="rfPlusSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
 <div id="rfPlusBoard"><small>신호 수집 중</small></div></article>
-<article id="harmonicStatsPanel"><h2>AI 하모닉 · 성과표 (ETH 1분)</h2>
+'''
+HARMONIC_STATS_PANEL='''<article id="harmonicStatsPanel"><h2>AI 하모닉 · 성과표 (__COIN__ 1분)</h2>
 <label for="harmonicStatsPeriod">기간</label> <select id="harmonicStatsPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all">전체</option></select>
 <label for="harmonicStatsSide">방향</label> <select id="harmonicStatsSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
 <div id="harmonicStatsBoard"><small>패턴 수집 중</small></div></article>
@@ -3877,7 +3878,7 @@ async def harmonic_alert_loop(e):
         await asyncio.sleep(10)
 
 async def harmonic_stats_loop(e):
-    """Store every drawn AI harmonic pattern on ETH 1-minute candles and settle it for the results table."""
+    """Store every drawn AI harmonic pattern on the market's 1-minute candles and settle it for the results table."""
     tf=HARMONIC_ALERT_TF;source='replay'
     while True:
         try:
@@ -8596,7 +8597,7 @@ def make_app(e,password='',run=True,*,eth=None):
           .replace('__MARKET_VERDICT__','ETH 연구 판정' if e.research_market else '최종 신호')
           .replace('__BTC_CURRENT__','' if e.research_market else current)
           .replace('__ETH_CURRENT__',current if e.research_market else '')
-          .replace('__RF_PLUS_PANEL__',RF_PLUS_PANEL if e.research_market else ''))
+          .replace('__RF_PLUS_PANEL__',(RF_PLUS_PANEL if e.research_market else '')+HARMONIC_STATS_PANEL.replace('__COIN__','ETH' if e.research_market else 'BTC')))
     if e.research_market:
         page=page.replace('/api/','/eth/api/')
 
@@ -8660,7 +8661,7 @@ def make_app(e,password='',run=True,*,eth=None):
                 data=await asyncio.to_thread(operations_snapshot,e.terminal20.path,t)
                 if not e.research_market:data['bybit_auto']=e.bybit_score.state(t)
                 data['rf_plus']=rf_plus.report(e.db,t) if e.rf_plus else None
-                data['harmonic_stats']=harmonic_stats.report(e.db,t) if e.research_market else None
+                data['harmonic_stats']=harmonic_stats.report(e.db,t)
                 ops_cache=(t,json.dumps(data,ensure_ascii=False,allow_nan=False))
         return frontend_response(req,ops_cache[1],'application/json')
     async def chart_history112(req):
@@ -9093,6 +9094,7 @@ def make_app(e,password='',run=True,*,eth=None):
             tasks.append(asyncio.create_task(e.terminal20.ensemble.loop()))
             tasks.append(asyncio.create_task(confluence_alert_loop(e)))
             tasks.append(asyncio.create_task(harmonic_alert_loop(e)))
+            tasks.append(asyncio.create_task(harmonic_stats_loop(e)))
             tasks.append(asyncio.create_task(smc_learning_loop(e)))
             tasks.append(asyncio.create_task(toobit_paper_loop(e)))
             tasks.append(asyncio.create_task(bybit_score_loop(e)))
