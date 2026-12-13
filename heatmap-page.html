@@ -182,7 +182,7 @@ function draw(){
     ctx.font='600 10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.textBaseline='middle';
     pr.hvn.forEach((p,i)=>{const yy=y(p);if(yy<8||yy>y1-8)return;ctx.strokeStyle='rgba(255,255,255,.35)';ctx.setLineDash([1,4]);ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
       const t=(i?'HVN ':'POC ')+p.toFixed(b<1?1:0),w=ctx.measureText(t).width+8;ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(2,yy-8,w,16);ctx.fillStyle='#e8eaf0';ctx.fillText(t,6,yy)})}
-  // 쏠림 가격: 1분 안에 3칸 넘게 한쪽 시장가가 3배 이상 많았던 자리. 하늘 = 매수 쏠림(지지 후보), 분홍 = 매도 쏠림(저항 후보)
+  // 쏠림 가격: 1분 안에 2칸 넘게 한쪽 시장가가 3배 이상 많았던 자리. 하늘 = 매수 쏠림(지지 후보), 분홍 = 매도 쏠림(저항 후보)
   if(showImb)for(const g of meta.imbalances||[]){const xa=Math.max(0,x(g.t)),ya=y(g.hi),yb=y(g.lo);if(xa>x1||yb<0||ya>y1)continue;
     const col=g.side===1?'56,189,248':'251,113,133';ctx.fillStyle='rgba('+col+',.14)';ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));
     ctx.strokeStyle='rgba('+col+',.9)';ctx.setLineDash([2,2]);ctx.strokeRect(xa+.5,ya+.5,x1-xa-1,Math.max(2,yb-ya)-1);ctx.setLineDash([]);
