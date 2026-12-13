@@ -28,6 +28,9 @@ FP_BIN = 0.5         # footprint price row for the bar POC
 GAP_MIN_ATR = 0.3    # smallest gap kept, in ATR(14) of the displacement bar
 IMB_BAND = 0.005     # order-book imbalance counts resting size within +-0.5% of the mid price
 CANDLES = 'https://www.okx.com/api/v5/market/candles?instId=ETH-USDT-SWAP&bar=1m&limit={n}'
+OKX_WS = 'wss://ws.okx.com/ws/v5/public'                       # liquidation-orders channel (all swaps, filtered here)
+BINANCE_LIQ_WS = 'wss://fstream.binance.com/ws/{}@forceOrder'   # may be closed to some server regions
+LIQ_VENUES = {'bybit': '바이비트', 'okx': 'OKX', 'binance': '바이낸스'}
 OI_HISTORY = 'https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=ETH-USDT-SWAP&period=15m&limit=100'
 OI_CANDLES = 'https://www.okx.com/api/v5/market/candles?instId=ETH-USDT-SWAP&bar=15m&limit=100'
 OI_NOW = 'https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=ETH-USDT-SWAP'
@@ -60,6 +63,8 @@ class Market:
         self.book_topic, self.trade_topic = 'orderbook.1000.' + symbol, 'publicTrade.' + symbol
         self.spot_klines = SPOT_KLINES.replace('ETHUSDT', symbol)
         self.candles = CANDLES.replace('ETH-USDT-SWAP', swap)
+        self.symbol, self.swap = symbol, swap
+        self.binance_liq = BINANCE_LIQ_WS.format(symbol.lower())
         self.ticker_topic, self.liq_topic = 'tickers.' + symbol, 'allLiquidation.' + symbol
         self.oi_history, self.oi_candles, self.oi_now = (u.replace('ETH-USDT-SWAP', swap) for u in (OI_HISTORY, OI_CANDLES, OI_NOW))
         self.big_usd = 100_000 if coin == 'BTC' else 40_000   # smallest one-second taker burst kept as a 'big trade'
@@ -187,6 +192,8 @@ class Heatmap:
         self.tape = {}       # 10-second bucket ms -> [taker buy, taker sell, high, low] from Bybit trades
         self.bursts = {}     # (second, side) -> [quantity, quantity * price]: taker volume of one side within one second
         self.liqs = deque(maxlen=5000)    # [ms, price, quantity, side]: side 1 = a long was liquidated, -1 = a short
+        self.liq_ok = {k: None for k in LIQ_VENUES}      # ms when each liquidation feed last connected or sent data
+        self.liq_error = {k: None for k in LIQ_VENUES}
         self.oi = {'bybit': {}, 'okx': {}}   # venue -> minute ms -> [open interest in coins, price, high, low]
         self.oi_now = {}     # venue -> (open interest in coins, clock seconds when it was read)
         self.oi_error = None
@@ -266,7 +273,8 @@ class Heatmap:
             if sec * 1000 >= cut:
                 self.bursts.setdefault((int(sec), int(side)), [float(q), float(pv)])
         seen = {tuple(x) for x in self.liqs}
-        old = [[int(x[0]), float(x[1]), float(x[2]), int(x[3])] for x in snap.get('liqs', ()) if x[0] >= cut]
+        old = [[int(x[0]), float(x[1]), float(x[2]), int(x[3]), str(x[4]) if len(x) > 4 else 'bybit']
+               for x in snap.get('liqs', ()) if x[0] >= cut]
         self.liqs = deque(sorted([x for x in old if tuple(x) not in seen] + list(self.liqs)), maxlen=5000)
         have = {x['t'] for x in self.absorbs}
         self.absorbs = deque(sorted([dict(x) for x in snap.get('absorbs', ()) if x['t'] >= cut and x['t'] not in have]
@@ -351,8 +359,65 @@ class Heatmap:
             except (KeyError, TypeError, ValueError):
                 continue
             if q > 0 and p > 0 and side in ('Buy', 'Sell'):
-                self.liqs.append([ts, p, q, 1 if side == 'Buy' else -1])
+                self.liqs.append([ts, p, q, 1 if side == 'Buy' else -1, 'bybit'])
+        self.liq_ok['bybit'] = int(self.clock() * 1000)
         return True
+
+    def apply_okx_liquidations(self, msg):
+        """OKX liquidation-orders: every swap arrives on one channel; posSide says which position was liquidated
+        (in net mode the order side does: a sell closes a long). Size is in contracts, price is the bankruptcy price."""
+        if not isinstance(msg, dict) or (msg.get('arg') or {}).get('channel') != 'liquidation-orders':
+            return False
+        self.liq_ok['okx'] = int(self.clock() * 1000)
+        for item in msg.get('data') or ():
+            if not isinstance(item, dict) or item.get('instId') != self.m.swap:
+                continue
+            for d in item.get('details') or ():
+                try:
+                    ts, q, p = int(d['ts']), float(d['sz']) * self.m.okx_ct, float(d['bkPx'])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                side = {'long': 1, 'short': -1}.get(d.get('posSide')) or {'sell': 1, 'buy': -1}.get(d.get('side'))
+                if q > 0 and p > 0 and side:
+                    self.liqs.append([ts, p, q, side, 'okx'])
+        return True
+
+    def apply_binance_liquidations(self, msg):
+        """Binance forceOrder: a SELL order closes a liquidated long."""
+        if not isinstance(msg, dict) or msg.get('e') != 'forceOrder':
+            return False
+        self.liq_ok['binance'] = int(self.clock() * 1000)
+        o = msg.get('o') or {}
+        try:
+            ts, q, p = int(o['T']), float(o['q']), float(o.get('ap') or 0) or float(o['p'])
+        except (KeyError, TypeError, ValueError):
+            return True
+        side = {'SELL': 1, 'BUY': -1}.get(o.get('S'))
+        if o.get('s') == self.m.symbol and q > 0 and p > 0 and side:
+            self.liqs.append([ts, p, q, side, 'binance'])
+        return True
+
+    async def liq_ws(self, session, venue, url, subscribe, apply):
+        """One extra liquidation feed. A feed that cannot be reached is retried every 20 seconds and never stops the page."""
+        while True:
+            try:
+                async with session.ws_connect(url, heartbeat=20) as ws:
+                    if subscribe:
+                        await ws.send_json(subscribe)
+                    self.liq_ok[venue] = int(self.clock() * 1000); self.liq_error[venue] = None
+                    async for m in ws:
+                        if m.type.name != 'TEXT':
+                            break
+                        try:
+                            apply(m.json())
+                        except ValueError:
+                            continue
+                    self.liq_error[venue] = '연결 끊김'
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:
+                self.liq_error[venue] = type(ex).__name__
+            await asyncio.sleep(20)
 
     def apply_ticker(self, msg):
         if not isinstance(msg, dict) or msg.get('topic') != self.m.ticker_topic:
@@ -781,7 +846,8 @@ class Heatmap:
         foot = [[m, [[r, round(b, 3), round(a, 3)] for r, (b, a) in sorted(rows.items())]]
                 for m, rows in sorted(self.foot.items()) if m >= foot_from]
         scored = [a['ret'] for a in self.absorptions(0) if a['ret'] is not None]
-        extra = dict(trades=self.big_trades(start), liqs=[x for x in list(self.liqs) if x[0] >= start], absorbs=absorbs,
+        extra = dict(trades=self.big_trades(start), liqs=sorted(x for x in list(self.liqs) if x[0] >= start), absorbs=absorbs,
+                     liq_sources={k: dict(name=LIQ_VENUES[k], ok=self.liq_ok[k], error=self.liq_error[k]) for k in LIQ_VENUES},
                      absorb_score=dict(n=len(scored), win=sum(r > 0 for r in scored), minutes=ABSORB_AFTER_MS // 60_000),
                      liqmap=self.liq_map(), oi_error=self.oi_error, profile=self.profile(start), imbalances=self.imbalance_levels(),
                      foot=foot, imb_ratio=IMB_RATIO)
@@ -871,12 +937,16 @@ class Heatmap:
 
     async def loop(self, session_factory):
         async with session_factory() as session:
-            ws_task = asyncio.create_task(self.bybit_ws(session))
+            tasks = [asyncio.create_task(self.bybit_ws(session)),
+                     asyncio.create_task(self.liq_ws(session, 'okx', OKX_WS, {'op': 'subscribe', 'args': [
+                         {'channel': 'liquidation-orders', 'instType': 'SWAP'}]}, self.apply_okx_liquidations)),
+                     asyncio.create_task(self.liq_ws(session, 'binance', self.m.binance_liq, None, self.apply_binance_liquidations))]
             try:
                 await self._run(session)
             finally:
-                ws_task.cancel()
-                await asyncio.gather(ws_task, return_exceptions=True)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run(self, session):
             try:

@@ -58,7 +58,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <h1>ETH 호가 히트맵</h1>
   __HEAT_NAV__
   <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button><button data-t="ai">AI <span id="an"></span></button></div>
-  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button><button id="footBtn" aria-pressed="false">풋프린트</button></div>
+  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button><button id="footBtn" aria-pressed="false">풋프린트</button><button id="plainBtn" aria-pressed="false">일반 차트</button></div>
   <div class="seg" id="smc" aria-label="SMC 구역"><button data-m="0">SMC 끔</button><button data-m="5">5분</button><button data-m="15" aria-pressed="true">15분</button><button data-m="60">1시간</button></div>
   <button class="chip" id="moreBtn" aria-pressed="false" aria-controls="more">설정</button>
   <div id="more" hidden>
@@ -91,7 +91,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d'), tip=$('tip');
 const MIN={10:60,30:180,60:360}, AX=66, BX=34;
 let step=60, venues=['bybit','okx','spot'], meta=null, cols=[], candles=new Map(), gamma=1, pal='mono';
-let foot=new Map(), footOn=false;
+let foot=new Map(), footOn=false, plain=false;
 let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0, gaps=[], showFvg=true, tab='chart', showFlow=true, bars=new Map(), ai=null;
 // 색표: 값이 클수록 밝음. 기본 = 남색→파랑→청록→초록→노랑(가장 큰 벽은 연노랑), 매수 = 청록→파랑, 매도 = 빨강→주황
 const KEYS={bid:[[0,[14,17,20]],[.25,[16,46,43]],[.5,[24,88,78]],[.75,[44,152,130]],[.92,[90,212,188]],[1,[86,176,255]]],
@@ -163,8 +163,8 @@ function draw(){
     if(colW>=18&&rowH>=10){ctx.fillStyle='rgba(14,15,18,.55)';
       for(let i=0;i<=nC;i++)ctx.fillRect(Math.round(x(t0+i*sm))-.5,0,1,y1);
       for(let j=0;j<=nR;j++)ctx.fillRect(0,Math.round(ya+j*rowH)-.5,x1,1)}
-    if(footOn){ctx.fillStyle='rgba(14,15,18,.72)';ctx.fillRect(0,0,x1,y1)}
-    if(!footOn&&colW>=34&&rowH>=14&&vis.length*nR<8000){
+    if(footOn||plain){ctx.fillStyle=plain?'#0e0f12':'rgba(14,15,18,.72)';ctx.fillRect(0,0,x1,y1)}
+    if(!footOn&&!plain&&colW>=34&&rowH>=14&&vis.length*nR<8000){
       ctx.font=Math.min(14,Math.floor(rowH*.62))+'px ui-monospace,Menlo,monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='rgba(235,238,245,.85)';
       for(const c of vis){const cx=x(c.t)+colW/2;if(cx<-colW||cx>x1+colW)continue;for(let r=rBot;r<=rTop;r++){const k=r-c.lo;const code=k>=0&&k<c.c.length?c.c[k]:0;if(!code)continue;const f=((code&32767)-lo)/(hi-lo);ctx.fillStyle=pal==='mono'&&f>.8?'rgba(10,12,20,.9)':'rgba(235,238,245,.85)';ctx.fillText(fq(qty(code)),cx,y(r*b))}}}
   }
@@ -278,7 +278,7 @@ function draw(){
   // 큰 벽: 화면에 보이는 가장 오른쪽 칸에서 평균의 4배가 넘는 잔량에 수량과 가격을 적는다 (매수·매도 각 2곳)
   const used=[],free=yy=>{if(used.some(u=>Math.abs(u-yy)<14))return false;used.push(yy);return true};
   let lastC=null;for(let i=cols.length-1;i>=0;i--){const xx=x(cols[i].t);if(xx<=x1){if(xx>=0)lastC=cols[i];break}}   // 화면에 보이는 가장 오른쪽 칸
-  if(showWalls&&!footOn&&lastC){
+  if(showWalls&&!footOn&&!plain&&lastC){
     let sum=0,n=0;for(const code of lastC.c)if(code){sum+=qty(code);n++}
     const avg=n?sum/n:0,walls=[];
     for(let k=0;k<lastC.c.length;k++){const code=lastC.c[k];if(!code)continue;const q=qty(code);
@@ -360,7 +360,7 @@ function legend(){if(!meta)return;const sc=meta.absorb_score||{n:0},lm=meta.liqm
   const hrs=lm?Math.round((meta.now-lm.since)/3600000):0;
   $('legend').innerHTML='<b style="color:#8ff0d6">●</b><b style="color:#ffa0a8">●</b> 큰 체결 (시장가 매수·매도) · <b>▬ 흡수</b> = 벽에 시장가가 몰렸는데 못 뚫음'
     +(sc.n?' ('+sc.minutes+'분 뒤 예상 방향 '+sc.win+'/'+sc.n+'번)':' (채점 기록 모으는 중)')
-    +' · <b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 (바이비트 실제 기록)'
+    +' · <b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 (실제 기록: '+Object.values(meta.liq_sources||{}).map(v=>v.name+(v.ok&&meta.now-v.ok<180000?' 연결됨':' 연결 안 됨')).join(' · ')+')'
     +' · 오른쪽 막대 = 예상 청산 구역 (<b style="color:#f5a524">주황</b> 롱 · <b style="color:#c084fc">보라</b> 숏, '
     +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 왼쪽 막대 = 거래량 프로파일 (밝은 곳 = 거래 몰린 가격 HVN, 가장 큰 곳 POC)'
     +' · <b style="color:#38bdf8">쏠림 ▲</b> <b style="color:#fb7185">쏠림 ▼</b> = 한쪽 시장가가 3배 넘게 많았던 자리'
@@ -483,6 +483,8 @@ for(const [id,flip] of [['tradeBtn',()=>showTrades=!showTrades],['absBtn',()=>sh
 // 풋프린트: 켜면 숫자가 읽히게 1분 칸으로 바꾸고 확대한다
 $('footBtn').onclick=()=>{footOn=!footOn;$('footBtn').setAttribute('aria-pressed',footOn);
   if(footOn){if(step!==60){document.querySelector('#steps button[data-s="60"]').click()}colW=Math.max(colW,78);rowH=Math.max(rowH,15)}else{colW=0;rowH=5}summarize();draw()};
+// 일반 차트: 호가 색을 지우고 1분봉과 표시(자리·흡수·체결·청산)만 남긴다
+$('plainBtn').onclick=()=>{plain=!plain;$('plainBtn').setAttribute('aria-pressed',plain);draw()};
 $('moreBtn').onclick=()=>{const m=$('more');m.hidden=!m.hidden;$('moreBtn').setAttribute('aria-pressed',!m.hidden);fit()};
 $('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};

@@ -285,7 +285,13 @@ class OrderFlowExtrasTest(unittest.TestCase):
         heat = self.heat(); t = int(self.now[0] * 1000)
         self.assertTrue(heat.apply_liquidations({'topic': 'allLiquidation.BTCUSDT', 'data': [
             {'T': t, 's': 'BTCUSDT', 'S': 'Buy', 'v': '0.5', 'p': '50000'}, {'T': t, 'S': 'Sell', 'v': 'x', 'p': '1'}]}))
-        self.assertEqual(list(heat.liqs), [[t, 50000.0, 0.5, 1]])
+        self.assertEqual(list(heat.liqs), [[t, 50000.0, 0.5, 1, 'bybit']])
+        heat.apply_okx_liquidations({'arg': {'channel': 'liquidation-orders'}, 'data': [
+            {'instId': 'BTC-USDT-SWAP', 'details': [{'bkPx': '49000', 'posSide': 'short', 'side': 'buy', 'sz': '300', 'ts': str(t + 1)}]},
+            {'instId': 'ETH-USDT-SWAP', 'details': [{'bkPx': '1500', 'posSide': 'long', 'side': 'sell', 'sz': '5', 'ts': str(t + 2)}]}]})
+        heat.apply_binance_liquidations({'e': 'forceOrder', 'o': {'s': 'BTCUSDT', 'S': 'SELL', 'q': '0.2', 'p': '48000', 'ap': '48100', 'T': t + 3}})
+        self.assertEqual(list(heat.liqs)[1:], [[t + 1, 49000.0, 3.0, -1, 'okx'], [t + 3, 48100.0, 0.2, 1, 'binance']])
+        self.assertTrue(heat.liq_ok['okx'] and heat.liq_ok['binance'])
         self.assertTrue(heat.apply_ticker({'topic': 'tickers.BTCUSDT', 'data': {'lastPrice': '50000'}}))
         self.assertNotIn('bybit', heat.oi_now)
         heat.apply_ticker({'topic': 'tickers.BTCUSDT', 'data': {'openInterest': '70000'}})
@@ -341,7 +347,7 @@ class OrderFlowExtrasTest(unittest.TestCase):
     def test_snapshot_keeps_the_extras(self):
         heat = self.heat(); t = int(self.now[0] * 1000)
         self.trade(heat, t - 5000, 50_000, 3, 'Buy')
-        heat.liqs.append([t - 1000, 50_000.0, 1.0, -1])
+        heat.liqs.append([t - 1000, 50_000.0, 1.0, -1, 'okx'])
         heat.oi['bybit'][t // 60_000 * 60_000] = [7.0, 1.0, 1.0, 1.0]
         heat.absorbs.append(dict(t=t - 2000, price=1.0, side=1, vol=1.0, wall=2.0, x=3.0, mid=1.0))
         other = self.heat(); other.restore(heat.snapshot())
