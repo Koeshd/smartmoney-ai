@@ -441,7 +441,7 @@ function absStats(){const st=meta&&meta.absorb_stats;if(!st||!st.all)return;
   $('absStats').innerHTML='<p>흡수가 난 뒤 <b>다음 1분봉 델타가 '+st.delta+'% 넘게 같은 방향</b>일 때만 진입한 것으로 셉니다. 15분 추세 방향이면 목표가 손절의 '+st.r_with+'배('+st.hold_with+'분), 반대면 '+st.r_against+'배('+st.hold_against+'분)예요. 손절은 벽 바깥, 수수료 '+st.fee+'% 포함.'
     +(st.all.open||st.waiting?' 지금 진행 중 '+st.all.open+'건, 델타 기다리는 중 '+st.waiting+'건.':'')+'</p>'
     +'<table><tr class="hd"><td></td><td>횟수</td><td>승률</td><td>익절/손절/시간</td><td>합계</td></tr>'
-    +row('전체 (델타 확인)',st.all)+row('추세 방향',st.with_trend,'sub')+row('추세 반대',st.against,'sub')+row('★ 자리 + 흡수',st.level)+(st.kinds['IV Wall']?row('IV Wall',st.kinds['IV Wall'],'sub'):'')+row('HVN',st.kinds['HVN'],'sub')+row('쏠림',st.kinds['쏠림 가격'],'sub')+row('SMC',st.kinds['SMC'],'sub')+row('자리 없는 흡수',st.plain)
+    +row('전체 (델타 확인)',st.all)+row('추세 방향',st.with_trend,'sub')+row('추세 반대',st.against,'sub')+(st.alt&&st.alt.alt.n?row('비교: 목표 '+st.alt.r+'배였다면',st.alt.alt,'dim')+row('ㄴ 같은 거래 '+st.r_with+'배',st.alt.now,'dim'):'')+row('★ 자리 + 흡수',st.level)+(st.kinds['IV Wall']?row('IV Wall',st.kinds['IV Wall'],'sub'):'')+row('HVN',st.kinds['HVN'],'sub')+row('쏠림',st.kinds['쏠림 가격'],'sub')+row('SMC',st.kinds['SMC'],'sub')+row('자리 없는 흡수',st.plain)
     +row('델타 확인 없음 (비교용)',st.unconfirmed,'dim')+'</table><p style="margin-top:10px;color:#868b98">모두 참고용이고, 수익이 검증된 것은 아니에요.</p>'}
 function legend(){if(!meta)return;absStats();const lm=meta.liqmap,w=meta.ivwall;
   const hrs=lm?Math.round((meta.now-lm.since)/3600000):0;

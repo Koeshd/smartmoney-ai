@@ -54,6 +54,7 @@ ABSORB_STOP = 0.0005            # the stop sits this share of price (at least tw
 ABSORB_RULE = 2                 # trades scored under an older rule are dropped on restore (rule 1: 2R, no delta check)
 ABSORB_R_WITH = 3.0             # target in stop distances for an absorption in the direction of the 15-minute Swing trend
 ABSORB_R_AGAINST = 1.0          # and against it (or with no trend yet): take the quick move only
+ABSORB_R_ALT = 2.0              # with-trend trades are also scored with this nearer target, for comparison only
 ABSORB_HOLD_WITH = 60 * 60_000  # a trade still open after this is closed at the price of that moment
 ABSORB_HOLD_AGAINST = 30 * 60_000
 DELTA_CONFIRM = 0.15            # the next 1-minute bar's taker delta must be this share of its volume in the trade's direction
@@ -692,6 +693,8 @@ class Heatmap:
                 r = ABSORB_R_WITH if tr['with_trend'] else ABSORB_R_AGAINST
                 tr.update(status='open', entry=price, entered=t, checked=t,
                           target=price + tr['side'] * r * abs(price - tr['stop']))
+                if tr['with_trend']:
+                    tr.update(alt_target=price + tr['side'] * ABSORB_R_ALT * abs(price - tr['stop']), alt_status=None, alt_pnl=None)
                 continue
             if tr['status'] != 'open':
                 continue
@@ -705,6 +708,9 @@ class Heatmap:
                         done = ('stop', tr['stop'])
                     elif (hi >= tr['target']) if tr['side'] == 1 else (lo <= tr['target']):
                         done = ('target', tr['target'])
+                    if tr.get('alt_target') is not None and tr.get('alt_status') is None and done is None \
+                            and ((hi >= tr['alt_target']) if tr['side'] == 1 else (lo <= tr['alt_target'])):
+                        self._alt(tr, 'target', tr['alt_target'])
                 if done is None and k + TAPE_MS - tr['entered'] >= hold:
                     done = ('time', price)
                 if done:
@@ -713,6 +719,13 @@ class Heatmap:
             if done:
                 tr['status'], tr['exit'] = done
                 tr['pnl'] = round((done[1] - tr['entry']) / tr['entry'] * 100 * tr['side'] - ABSORB_FEE, 4)
+                if tr.get('alt_target') is not None and tr.get('alt_status') is None:
+                    self._alt(tr, 'target' if done[0] == 'target' else done[0], tr['alt_target'] if done[0] == 'target' else done[1])
+
+    @staticmethod
+    def _alt(tr, status, price):
+        tr['alt_status'] = status
+        tr['alt_pnl'] = round((price - tr['entry']) / tr['entry'] * 100 * tr['side'] - ABSORB_FEE, 4)
 
     def trade_stats(self):
         """Results of the confirmed absorption trades, split by trend and by place, and of the unconfirmed ones."""
@@ -728,6 +741,10 @@ class Heatmap:
         kind = lambda x: 'SMC' if x['level'] and x['level'] not in ('HVN', '쏠림 가격', 'IV Wall') else x['level']
         out = dict(all=board(rows), with_trend=board([x for x in rows if x['with_trend']]),
                    against=board([x for x in rows if not x['with_trend']]),
+                   alt=dict(r=ABSORB_R_ALT,
+                            now=board([x for x in rows if x['with_trend'] and x.get('alt_status') and x['pnl'] is not None]),
+                            alt=board([dict(x, pnl=x['alt_pnl'], status=x['alt_status'])
+                                       for x in rows if x['with_trend'] and x.get('alt_status') and x['pnl'] is not None])),
                    level=board([x for x in rows if x['level']]), plain=board([x for x in rows if not x['level']]),
                    kinds={k: board([x for x in rows if kind(x) == k]) for k in ('IV Wall', 'HVN', '쏠림 가격', 'SMC')},
                    unconfirmed=board([x for x in every if x['confirmed'] is False]),

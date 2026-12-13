@@ -430,6 +430,20 @@ class AbsorbTrendTest(OrderFlowExtrasTest):
         self.assertTrue(tr['confirmed'])
         self.assertAlmostEqual(tr['target'], 50_150.0)
 
+    def test_nearer_target_is_scored_beside_the_3r_one(self):
+        heat, tr = self.make(1, 3, 1)
+        self.assertAlmostEqual(tr['alt_target'], 50_100.0)
+        t = tr['entered']
+        self.trade(heat, t + 20_000, 50_110, 1, 'Buy')          # 2R reached, 3R not
+        heat.settle_trades(t + 40_000, 50_105.0)
+        self.assertEqual((tr['status'], tr['alt_status']), ('open', 'target'))
+        self.trade(heat, t + 50_000, 49_940, 1, 'Sell')          # then the stop
+        heat.settle_trades(t + 70_000, 49_945.0)
+        self.assertEqual((tr['status'], tr['alt_status']), ('stop', 'target'))
+        alt = heat.trade_stats()['alt']
+        self.assertEqual((alt['now']['win'], alt['alt']['win'], alt['alt']['n']), (0, 1, 1))
+        self.assertGreater(alt['alt']['sum'], 0)
+
     def test_weak_delta_is_scored_apart(self):
         heat, tr = self.make(1, 1.1, 1)
         self.assertIs(tr['confirmed'], False)
