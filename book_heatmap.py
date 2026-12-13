@@ -28,6 +28,19 @@ FP_BIN = 0.5         # footprint price row for the bar POC
 GAP_MIN_ATR = 0.3    # smallest gap kept, in ATR(14) of the displacement bar
 IMB_BAND = 0.005     # order-book imbalance counts resting size within +-0.5% of the mid price
 CANDLES = 'https://www.okx.com/api/v5/market/candles?instId=ETH-USDT-SWAP&bar=1m&limit={n}'
+OI_HISTORY = 'https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=ETH-USDT-SWAP&period=15m&limit=100'
+OI_CANDLES = 'https://www.okx.com/api/v5/market/candles?instId=ETH-USDT-SWAP&bar=15m&limit=100'
+OI_NOW = 'https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=ETH-USDT-SWAP'
+OI_KEEP_MS = 72 * 3_600_000     # open-interest minutes kept for the estimated liquidation map
+LEVERAGES = (10, 25, 50, 100)   # assumed, in equal shares: nobody outside the exchange knows the real mix
+MMR = 0.005                     # maintenance margin kept back before a position is liquidated
+LIQ_REACH = 0.12                # estimated levels are reported within +-12% of the price
+TAPE_MS = 10_000                # taker volume is kept per 10 seconds for the absorption check
+ABSORB_WINDOW = 3               # tape buckets (30 s) of taker flow that must fail to move the wall
+ABSORB_X = 3.0                  # taker volume against the wall, in multiples of a normal 30 s of one-sided flow
+ABSORB_WALL_X = 4.0             # a wall is a row holding at least this many average rows (as on the page)
+ABSORB_SHARE = 0.1              # taker volume must be at least this share of the wall
+ABSORB_AFTER_MS = 300_000       # an absorption is scored on the price five minutes later
 NAMES = {'bybit': '바이비트 선물', 'okx': 'OKX 선물', 'spot': '바이낸스 현물'}
 
 
@@ -41,6 +54,9 @@ class Market:
         self.book_topic, self.trade_topic = 'orderbook.1000.' + symbol, 'publicTrade.' + symbol
         self.spot_klines = SPOT_KLINES.replace('ETHUSDT', symbol)
         self.candles = CANDLES.replace('ETH-USDT-SWAP', swap)
+        self.ticker_topic, self.liq_topic = 'tickers.' + symbol, 'allLiquidation.' + symbol
+        self.oi_history, self.oi_candles, self.oi_now = (u.replace('ETH-USDT-SWAP', swap) for u in (OI_HISTORY, OI_CANDLES, OI_NOW))
+        self.big_usd = 100_000 if coin == 'BTC' else 40_000   # smallest one-second taker burst kept as a 'big trade'
 
 
 ETH_MARKET = Market('ETH', BIN, HALF, OKX_CT)
@@ -161,6 +177,13 @@ class Heatmap:
         self.save_error = None
         self.restored = 0
         self.saved = None            # when the last snapshot reached the disk
+        self.tape = {}       # 10-second bucket ms -> [taker buy, taker sell, high, low] from Bybit trades
+        self.bursts = {}     # (second, side) -> [quantity, quantity * price]: taker volume of one side within one second
+        self.liqs = deque(maxlen=5000)    # [ms, price, quantity, side]: side 1 = a long was liquidated, -1 = a short
+        self.oi = {'bybit': {}, 'okx': {}}   # venue -> minute ms -> [open interest in coins, price, high, low]
+        self.oi_now = {}     # venue -> (open interest in coins, clock seconds when it was read)
+        self.oi_error = None
+        self.absorbs = deque(maxlen=300)  # dict(t, price, side, vol, wall, x, mid)
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -175,6 +198,8 @@ class Heatmap:
                 imb[k] = (sum(q for p, q in b[0] if p >= lo_p), sum(q for p, q in b[1] if p <= hi_p))
         col = dict(t=t, c0=c0, mid=mid, venues={k: bin_book(b, c0, self.m.bin, self.m.half) for k, b in books.items() if b}, imb=imb)
         self.cols.append(col)
+        self.note_oi(t, mid)
+        self.detect_absorption()
         return col
 
     def snapshot(self):
@@ -185,7 +210,11 @@ class Heatmap:
                        venues={k: (b.tobytes(), a.tobytes()) for k, (b, a) in c['venues'].items()})
                   for c in list(self.cols)],
             candles=dict(self.candles), spot=dict(self.spot_delta), rec=[list(r) for r in self.rec],
-            flow={m: [f[0], f[1], dict(f[2])] for m, f in list(self.flow.items())})
+            flow={m: [f[0], f[1], dict(f[2])] for m, f in list(self.flow.items())},
+            tape={k: list(v) for k, v in list(self.tape.items())},
+            bursts=[[k[0], k[1], v[0], v[1]] for k, v in list(self.bursts.items()) if v[1] >= self.m.big_usd],
+            liqs=[list(x) for x in list(self.liqs)], absorbs=[dict(x) for x in list(self.absorbs)],
+            oi={venue: {m: list(v) for m, v in list(rows.items())} for venue, rows in self.oi.items()})
 
     def restore(self, snap):
         """Load a snapshot, keeping only what is still inside the six-hour window. Returns the columns restored."""
@@ -219,6 +248,24 @@ class Heatmap:
             if ts >= cut and ts not in self.flow:
                 self.flow[int(ts)] = [float(f[0]), float(f[1]), {int(r): float(q) for r, q in f[2].items()}]
         self.rec = sorted([list(map(int, r)) for r in snap.get('rec', ()) if r[1] >= cut] + self.rec)
+        for ts, v in snap.get('tape', {}).items():
+            if ts >= cut and ts not in self.tape:
+                self.tape[int(ts)] = [float(x) for x in v]
+        for sec, side, q, pv in snap.get('bursts', ()):
+            if sec * 1000 >= cut:
+                self.bursts.setdefault((int(sec), int(side)), [float(q), float(pv)])
+        seen = {tuple(x) for x in self.liqs}
+        old = [[int(x[0]), float(x[1]), float(x[2]), int(x[3])] for x in snap.get('liqs', ()) if x[0] >= cut]
+        self.liqs = deque(sorted([x for x in old if tuple(x) not in seen] + list(self.liqs)), maxlen=5000)
+        have = {x['t'] for x in self.absorbs}
+        self.absorbs = deque(sorted([dict(x) for x in snap.get('absorbs', ()) if x['t'] >= cut and x['t'] not in have]
+                                    + list(self.absorbs), key=lambda x: x['t']), maxlen=300)
+        oi_cut = int(self.clock() * 1000) - OI_KEEP_MS
+        for venue, rows in snap.get('oi', {}).items():
+            if venue in self.oi:
+                for m, v in rows.items():
+                    if m >= oi_cut and m not in self.oi[venue]:
+                        self.oi[venue][int(m)] = [float(x) for x in v]
         self._cache.clear()
         return len(cols)
 
@@ -269,6 +316,11 @@ class Heatmap:
             f = self.flow.setdefault(m, [0.0, 0.0, {}])
             f[0 if side == 'Buy' else 1] += v
             row = int(round(p / self.m.fp_bin)); f[2][row] = f[2].get(row, 0.0) + v
+            buy = side == 'Buy'
+            tape = self.tape.setdefault(ts // TAPE_MS * TAPE_MS, [0.0, 0.0, p, p])
+            tape[0 if buy else 1] += v; tape[2] = max(tape[2], p); tape[3] = min(tape[3], p)
+            burst = self.bursts.setdefault((ts // 1000, 1 if buy else -1), [0.0, 0.0])
+            burst[0] += v; burst[1] += v * p
             last = ts if last is None else max(last, ts)
         if last is not None:
             if new_span or not self.rec:
@@ -276,6 +328,181 @@ class Heatmap:
             else:
                 self.rec[-1][1] = max(self.rec[-1][1], last)
         return last is not None
+
+    def apply_liquidations(self, msg):
+        """Bybit allLiquidation: S = 'Buy' means a long position was liquidated, 'Sell' a short one."""
+        if not isinstance(msg, dict) or msg.get('topic') != self.m.liq_topic:
+            return False
+        for row in msg.get('data') or ():
+            try:
+                ts, q, p, side = int(row['T']), float(row['v']), float(row['p']), row['S']
+            except (KeyError, TypeError, ValueError):
+                continue
+            if q > 0 and p > 0 and side in ('Buy', 'Sell'):
+                self.liqs.append([ts, p, q, 1 if side == 'Buy' else -1])
+        return True
+
+    def apply_ticker(self, msg):
+        if not isinstance(msg, dict) or msg.get('topic') != self.m.ticker_topic:
+            return False
+        try:
+            oi = float((msg.get('data') or {}).get('openInterest'))
+        except (TypeError, ValueError):
+            return True                       # a delta without open interest
+        if oi > 0 and math.isfinite(oi):
+            self.oi_now['bybit'] = (oi, self.clock())
+        return True
+
+    def add_okx_oi(self, payload):
+        try:
+            row = payload['data'][0] if str(payload.get('code')) == '0' else None
+            oi = float(row['oiCcy'])
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            return False
+        if oi > 0 and math.isfinite(oi):
+            self.oi_now['okx'] = (oi, self.clock())
+            return True
+        return False
+
+    def add_oi_history(self, history, candles):
+        """Backfill OKX open interest (15-minute points) with the candle that ends at each point. Returns the points added."""
+        try:
+            bars = {int(r[0]): (float(r[4]), float(r[2]), float(r[3])) for r in candles['data']}
+            points = [(int(r[0]), float(r[2])) for r in history['data']]
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            return 0
+        rows = self.oi['okx']
+        first_live = min(rows) if rows else None
+        added = 0
+        for ts, oi in points:
+            bar = bars.get(ts - 900_000)
+            key = ts - 60_000
+            if bar and oi > 0 and key not in rows and (first_live is None or key < first_live):
+                rows[key] = [oi, bar[0], bar[1], bar[2]]; added += 1
+        return added
+
+    def note_oi(self, t, price, max_age=90.0):
+        """Stamp the newest open interest of each venue on the minute of t, with the price range seen in that minute."""
+        m = t // 60_000 * 60_000
+        for venue, (oi, at) in list(self.oi_now.items()):
+            if self.clock() - at > max_age:
+                continue
+            row = self.oi[venue].setdefault(m, [oi, price, price, price])
+            row[0], row[1], row[2], row[3] = oi, price, max(row[2], price), min(row[3], price)
+        cut = t - OI_KEEP_MS
+        for rows in self.oi.values():
+            for k in [k for k in rows if k < cut]:
+                del rows[k]
+
+    def liq_map(self):
+        """Estimated liquidation levels: every rise in open interest is taken as new longs and new shorts opened at
+        that minute's price, spread equally over LEVERAGES. A level is dropped once price has traded through it,
+        and everything opened earlier shrinks when open interest falls later. An estimate, not exchange data."""
+        price = self.cols[-1]['mid'] if self.cols else None
+        if price is None:
+            return None
+        acc = {}; first = None
+        for rows in self.oi.values():
+            ms = sorted(rows)
+            if len(ms) < 2:
+                continue
+            first = ms[0] if first is None else min(first, ms[0])
+            lo_after = hi_after = None; keep = 1.0
+            for i in range(len(ms) - 1, 0, -1):
+                oi, p, hi, lo = rows[ms[i]]
+                prev = rows[ms[i - 1]][0]
+                if oi > prev:
+                    usd = (oi - prev) * p * keep / len(LEVERAGES)
+                    for lev in LEVERAGES:
+                        down, up = p * (1 - 1 / lev + MMR), p * (1 + 1 / lev - MMR)
+                        if lo_after is None or down < lo_after:
+                            acc.setdefault(int(round(down / self.m.bin)), [0.0, 0.0])[0] += usd
+                        if hi_after is None or up > hi_after:
+                            acc.setdefault(int(round(up / self.m.bin)), [0.0, 0.0])[1] += usd
+                elif prev > 0:
+                    keep *= oi / prev
+                lo_after = lo if lo_after is None else min(lo, lo_after)
+                hi_after = hi if hi_after is None else max(hi, hi_after)
+        if first is None:
+            return None
+        rows = [[r * self.m.bin, round(v[0]), round(v[1])] for r, v in sorted(acc.items())
+                if abs(r * self.m.bin / price - 1) <= LIQ_REACH and (v[0] >= 1 or v[1] >= 1)]
+        return dict(rows=rows, since=first, venues=[k for k, v in self.oi.items() if len(v) >= 2])
+
+    def big_trades(self, start, limit=200):
+        """[ms, average price, USD, side] for the largest one-second taker bursts since start."""
+        found = [(v[1], k) for k, v in list(self.bursts.items()) if v[1] >= self.m.big_usd and k[0] * 1000 >= start]
+        found.sort(reverse=True)
+        return sorted([k[0] * 1000, round(self.bursts[k][1] / self.bursts[k][0], 2), round(usd), k[1]] for usd, k in found[:limit])
+
+    def _side_rows(self, col, k):
+        return [sum(pair[k][i] for pair in col['venues'].values()) for i in range(2 * self.m.half + 1)]
+
+    def detect_absorption(self):
+        """Called after a column is added. Taker volume far above normal ran into a wall for 30 seconds, price did not
+        get through and the wall is still there: recorded as an absorption (side -1 = a sell wall absorbed buying)."""
+        if len(self.cols) < ABSORB_WINDOW + 1:
+            return None
+        col, before = self.cols[-1], self.cols[-1 - ABSORB_WINDOW]
+        t = col['t']
+        if t - before['t'] != ABSORB_WINDOW * STEP_MS:
+            return None
+        window = [self.tape.get(t - k * TAPE_MS) for k in range(1, ABSORB_WINDOW + 1)]
+        window = [w for w in window if w]
+        base_keys = [k for k in self.tape if t - 1_800_000 <= k < t - ABSORB_WINDOW * TAPE_MS]
+        if not window or len(base_keys) < 60:
+            return None
+        normal = sum(self.tape[k][0] + self.tape[k][1] for k in base_keys) / 2 / 180 * ABSORB_WINDOW   # one side, 30 s
+        buy, sell = sum(w[0] for w in window), sum(w[1] for w in window)
+        hi, lo = max(w[2] for w in window), min(w[3] for w in window)
+        found = None
+        for side, taker, other, edge, k in ((-1, buy, sell, hi, 1), (1, sell, buy, lo, 0)):
+            if normal <= 0 or taker < ABSORB_X * normal or taker < 1.5 * other:
+                continue
+            rows = self._side_rows(before, k)
+            filled = [x for x in rows if x > 0]
+            if not filled:
+                continue
+            avg = sum(filled) / len(filled)
+            at = int(round(edge / self.m.bin)) - (before['c0'] - self.m.half)
+            near = [i for i in (range(at, at + 3) if side == -1 else range(at - 2, at + 1)) if 0 <= i < len(rows)]
+            if not near:
+                continue
+            i = max(near, key=lambda j: rows[j])
+            wall = rows[i]
+            wall_row = i + before['c0'] - self.m.half
+            wall_price = wall_row * self.m.bin
+            if wall < ABSORB_WALL_X * avg or taker < ABSORB_SHARE * wall:
+                continue
+            now_rows = self._side_rows(col, k)
+            j = wall_row - (col['c0'] - self.m.half)
+            left = max((now_rows[x] for x in (j - 1, j, j + 1) if 0 <= x < len(now_rows)), default=0.0)
+            through = (edge > wall_price + self.m.bin or col['mid'] > wall_price) if side == -1 else \
+                      (edge < wall_price - self.m.bin or col['mid'] < wall_price)
+            if left < 0.5 * wall or through:
+                continue
+            last = next((a for a in reversed(self.absorbs) if a['side'] == side), None)
+            if last and t - last['t'] <= 120_000 and abs(last['price'] - wall_price) <= 2 * self.m.bin:
+                last['vol'] = max(last['vol'], taker); last['x'] = max(last['x'], taker / normal)
+                continue
+            found = dict(t=t, price=wall_price, side=side, vol=taker, wall=wall, x=taker / normal, mid=col['mid'])
+            self.absorbs.append(found)
+        return found
+
+    def absorptions(self, start):
+        """Absorptions since start, each with `ret`: the move five minutes later in the expected direction (%, None while open)."""
+        now = int(self.clock() * 1000)
+        out = []
+        for a in list(self.absorbs):
+            if a['t'] < start:
+                continue
+            ret = None
+            bar = self.candles.get((a['t'] + ABSORB_AFTER_MS) // 60_000 * 60_000)
+            if bar and a['t'] + ABSORB_AFTER_MS <= now:
+                ret = round((bar[0] - a['mid']) / a['mid'] * 100 * a['side'], 3)
+            out.append(dict(t=a['t'], price=a['price'], side=a['side'], vol=round(a['vol'], 3), wall=round(a['wall'], 3),
+                            x=round(a['x'], 1), ret=ret))
+        return out
 
     def recorded(self, m):
         """True when the whole minute starting at m lies inside one uninterrupted trade recording."""
@@ -397,9 +624,11 @@ class Heatmap:
             except (TypeError, ValueError, IndexError):
                 continue
         cut = int(self.clock() * 1000) - KEEP * STEP_MS - 60_000
-        for store in (self.candles, self.flow, self.spot_delta):
+        for store in (self.candles, self.flow, self.spot_delta, self.tape):
             for ts in [k for k in store if k < cut]:
                 del store[ts]
+        for key in [k for k in self.bursts if k[0] * 1000 < cut or (k[0] * 1000 < cut + KEEP * STEP_MS - 120_000 and self.bursts[k][1] < self.m.big_usd)]:
+            del self.bursts[key]             # small bursts are dropped after two minutes
         self.rec = [r for r in self.rec if r[1] >= cut]
 
     def _bucket(self, g, venues):
@@ -481,7 +710,12 @@ class Heatmap:
         vmax = tot[int(len(tot) * 0.995)] if tot else None
         cs = sorted(list(self.candles.items()))
         cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
-        return dict(coin=self.m.coin, bin=self.m.bin, rows=2 * self.m.half + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
+        absorbs = self.absorptions(start)
+        scored = [a['ret'] for a in self.absorptions(0) if a['ret'] is not None]
+        extra = dict(trades=self.big_trades(start), liqs=[x for x in list(self.liqs) if x[0] >= start], absorbs=absorbs,
+                     absorb_score=dict(n=len(scored), win=sum(r > 0 for r in scored), minutes=ABSORB_AFTER_MS // 60_000),
+                     liqmap=self.liq_map(), oi_error=self.oi_error)
+        return dict(extra, coin=self.m.coin, bin=self.m.bin, rows=2 * self.m.half + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
                     cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, saved=self.saved, save_error=self.save_error),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
 
@@ -520,7 +754,8 @@ class Heatmap:
         while True:
             try:
                 async with session.ws_connect(BYBIT_WS, heartbeat=20) as ws:
-                    await ws.send_json({'op': 'subscribe', 'args': [self.m.book_topic, self.m.trade_topic]})
+                    await ws.send_json({'op': 'subscribe', 'args': [self.m.book_topic, self.m.trade_topic,
+                                                                    self.m.ticker_topic, self.m.liq_topic]})
                     first = True
                     async for m in ws:
                         if m.type.name != 'TEXT':
@@ -529,8 +764,8 @@ class Heatmap:
                             msg = m.json()
                             if self.apply_trades(msg, new_span=first):
                                 first = False
-                            else:
-                                self.apply_ws(msg)
+                            elif not self.apply_ws(msg) and not self.apply_ticker(msg):
+                                self.apply_liquidations(msg)
                         except ValueError:
                             continue
             except asyncio.CancelledError:
@@ -579,9 +814,20 @@ class Heatmap:
                     self.add_candles(await r.json(content_type=None))
             except Exception:
                 pass
+            backfilled = False
             while True:
                 now = self.clock()
                 t = int(now * 1000) // STEP_MS * STEP_MS + STEP_MS
+                try:
+                    if not backfilled:
+                        async with session.get(self.m.oi_history) as r1, session.get(self.m.oi_candles) as r2:
+                            self.add_oi_history(await r1.json(content_type=None), await r2.json(content_type=None))
+                            backfilled = True
+                    if t % 30_000 == 0 or 'okx' not in self.oi_now:
+                        async with session.get(self.m.oi_now) as r:
+                            self.oi_error = None if self.add_okx_oi(await r.json(content_type=None)) else '형식 오류'
+                except Exception as ex:
+                    self.oi_error = type(ex).__name__
                 await asyncio.sleep(max(0.0, t / 1000 - now))
                 res = await asyncio.gather(*(self.fetch(session, v, u) for v, u in self.m.sources.items()))
                 self.add_column(t, {v: b for v, b in res if b})

@@ -66,12 +66,17 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>
   <button class="chip" id="wallBtn" aria-pressed="true">큰 벽 숫자</button>
   <button class="chip" id="smcAllBtn" aria-pressed="false">SMC 작은 자리</button>
+  <button class="chip" id="tradeBtn" aria-pressed="true">큰 체결</button>
+  <button class="chip" id="absBtn" aria-pressed="true">흡수</button>
+  <button class="chip" id="liqBtn" aria-pressed="true">실제 청산</button>
+  <button class="chip" id="liqMapBtn" aria-pressed="true">예상 청산</button>
   <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
   <button class="chip" data-v="spot" aria-pressed="true">바이낸스 현물</button>
   <div class="seg" id="pal"><button data-p="mono" aria-pressed="true">진할수록 노랑</button><button data-p="side">매수·매도 색</button></div>
   <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label>
+  <div class="stat" id="legend" style="white-space:normal"></div>
   </div>
   <div class="stat" id="stat">자료 불러오는 중…</div>
 </div>
@@ -111,7 +116,7 @@ async function load(full){
     const cut=d.now-MIN[step]*60000;cols=cols.filter(c=>c.t>=cut);
     for(const k of d.candles)candles.set(k[0],k);for(const k of [...candles.keys()])if(k<cut-60000)candles.delete(k);
     for(const k of [...bars.keys()])if(k<cut-60000)bars.delete(k);
-    summarize();
+    summarize();legend();
     const ok=v=>v.ok&&d.now-v.ok<60000;
     const span=cols.length?Math.round((cols[cols.length-1].t-cols[0].t)/60000):0;
     $('stat').innerHTML=Object.values(d.sources).map(v=>'<b style="color:'+(ok(v)?'#6fd6a8':'#ff8a96')+'">'+v.name+'</b> '+(ok(v)?'정상':(v.error||'대기'))).join(' · ')+' · 기록 '+span+'분 · 칸 숫자 = 걸린 잔량(ETH) · 배포·재시작해도 최근 6시간 유지';
@@ -158,6 +163,11 @@ function draw(){
       ctx.font=Math.min(14,Math.floor(rowH*.62))+'px ui-monospace,Menlo,monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='rgba(235,238,245,.85)';
       for(const c of vis){const cx=x(c.t)+colW/2;if(cx<-colW||cx>x1+colW)continue;for(let r=rBot;r<=rTop;r++){const k=r-c.lo;const code=k>=0&&k<c.c.length?c.c[k]:0;if(!code)continue;const f=((code&32767)-lo)/(hi-lo);ctx.fillStyle=pal==='mono'&&f>.8?'rgba(10,12,20,.9)':'rgba(235,238,245,.85)';ctx.fillText(fq(qty(code)),cx,y(r*b))}}}
   }
+  // 예상 청산 구역: 오른쪽에서 왼쪽으로 뻗는 막대. 주황 = 롱이 청산될 자리(현재가 아래), 보라 = 숏이 청산될 자리(위)
+  if(showLiqMap&&meta.liqmap){const rows=meta.liqmap.rows.filter(r=>{const yy=y(r[0]);return yy>=0&&yy<=y1});
+    let mx=0;for(const r of rows)mx=Math.max(mx,r[1],r[2]);const full=Math.min(150,x1*.3),h=Math.max(2,rowH-1);
+    if(mx)for(const r of rows)for(const [usd,col] of [[r[1],'245,165,36'],[r[2],'192,132,252']]){if(!usd)continue;
+      const w=Math.max(1,usd/mx*full);ctx.fillStyle='rgba('+col+',.5)';ctx.fillRect(x1-w,y(r[0])-h/2,w,h)}}
   // FVG 상자: 생긴 봉부터 깨진 봉(없으면 지금)까지, 가운데 점선 = 50%
   if(showFvg)for(const g of gaps){if(g.status==='broken'&&!$('showBroken').checked)continue;
     const xa=Math.max(-5,x(g.t)),xb=Math.min(x1,g.broken?x(g.broken+60000):x1);if(xb<0||xa>x1)continue;
@@ -183,6 +193,23 @@ function draw(){
     ctx.beginPath();ctx.moveTo(cx,y(k[2]));ctx.lineTo(cx,yt);ctx.moveTo(cx,yb);ctx.lineTo(cx,y(k[3]));ctx.stroke();
     if(big){ctx.fillStyle=up?'rgba(63,207,174,.22)':'rgba(229,72,77,.22)';ctx.fillRect(cx-bw/2,yt,bw,Math.max(1,yb-yt));ctx.strokeRect(cx-bw/2,yt,bw,Math.max(1,yb-yt))}
     else{ctx.fillStyle=col;ctx.fillRect(cx-bw/2,yt,bw,Math.max(1,yb-yt))}}
+  // 큰 체결: 1초 동안 한쪽으로 쏟아진 시장가 주문. 원이 클수록 큰 금액 (초록 = 시장가 매수, 빨강 = 시장가 매도)
+  if(showTrades){const tr=(meta.trades||[]).filter(q=>{const X=x(q[0]),Y=y(q[1]);return X>=0&&X<=x1&&Y>=0&&Y<=y1}).sort((a,c)=>c[2]-a[2]).slice(0,60);
+    const mx=tr.length?tr[0][2]:0;
+    for(const q of tr.reverse()){const r=3+9*Math.sqrt(q[2]/mx),X=x(q[0]),Y=y(q[1]);
+      ctx.beginPath();ctx.arc(X,Y,r,0,Math.PI*2);ctx.fillStyle=q[3]===1?'rgba(63,207,174,.5)':'rgba(229,72,77,.5)';ctx.fill();
+      ctx.strokeStyle=q[3]===1?'#8ff0d6':'#ffa0a8';ctx.lineWidth=1;ctx.stroke()}}
+  // 실제 청산: 마름모. 주황 = 롱 청산(강제 매도), 보라 = 숏 청산(강제 매수)
+  if(showLiqs){const ls=(meta.liqs||[]).filter(q=>{const X=x(q[0]),Y=y(q[1]);return X>=0&&X<=x1&&Y>=0&&Y<=y1});
+    let mx=0;for(const q of ls)mx=Math.max(mx,q[1]*q[2]);
+    for(const q of ls){const r=4+9*Math.sqrt(q[1]*q[2]/mx),X=x(q[0]),Y=y(q[1]);
+      ctx.beginPath();ctx.moveTo(X,Y-r);ctx.lineTo(X+r,Y);ctx.lineTo(X,Y+r);ctx.lineTo(X-r,Y);ctx.closePath();
+      ctx.fillStyle=q[3]===1?'rgba(245,165,36,.85)':'rgba(192,132,252,.85)';ctx.fill();ctx.strokeStyle='#0e0f12';ctx.lineWidth=1;ctx.stroke()}}
+  // 흡수: 벽에 시장가가 몰렸는데 못 뚫은 자리. 흰 굵은 선 + 예상 방향
+  if(showAbs)for(const a of meta.absorbs||[]){const xa=x(a.t-30000),xb=x(a.t),yy=y(a.price);if(xb<0||xa>x1||yy<0||yy>y1)continue;
+    ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(xa,yy);ctx.lineTo(Math.max(xb,xa+8),yy);ctx.stroke();ctx.lineWidth=1;
+    ctx.font='600 11px sans-serif';ctx.textAlign='center';ctx.textBaseline=a.side===1?'top':'bottom';ctx.fillStyle='#fff';
+    ctx.fillText(a.side===1?'흡수 ▲':'흡수 ▼',(xa+Math.max(xb,xa+8))/2,yy+(a.side===1?5:-5))}
   ctx.restore();
   // 아래 패널: 위 띠 = 호가 불균형(초록 매수 두꺼움 · 빨강 매도 두꺼움), 선 = 체결 CVD
   if(v.PH){const p0=y1,p1=y1+v.PH,ST=9;ctx.fillStyle='#101115';ctx.fillRect(0,p0,x1,v.PH);ctx.fillStyle='#2a2d36';ctx.fillRect(0,p0,v.W,1);
@@ -284,6 +311,14 @@ function draw(){
   draw.v=v;
 }
 
+let showTrades=true,showAbs=true,showLiqs=true,showLiqMap=true;
+function legend(){if(!meta)return;const sc=meta.absorb_score||{n:0},lm=meta.liqmap;
+  const hrs=lm?Math.round((meta.now-lm.since)/3600000):0;
+  $('legend').innerHTML='<b style="color:#8ff0d6">●</b><b style="color:#ffa0a8">●</b> 큰 체결 (시장가 매수·매도) · <b>▬ 흡수</b> = 벽에 시장가가 몰렸는데 못 뚫음'
+    +(sc.n?' ('+sc.minutes+'분 뒤 예상 방향 '+sc.win+'/'+sc.n+'번)':' (채점 기록 모으는 중)')
+    +' · <b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 (바이비트 실제 기록)'
+    +' · 오른쪽 막대 = 예상 청산 구역 (<b style="color:#f5a524">주황</b> 롱 · <b style="color:#c084fc">보라</b> 숏, '
+    +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 모두 참고용, 검증 전'}
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
 const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null,showWalls=true,smcAll=false;
 async function loadSmc(){if(!smcTf){smc=null;draw();return}const tf=smcTf;try{const r=await fetch('/eth/api/smc-lux?tf='+tf,{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json();if(tf===smcTf){smc=d;draw()}}catch(_){}}
@@ -311,7 +346,7 @@ function showTip(p){const v=draw.v;if(!v||p.x>v.x1||p.y>v.y1){tip.style.display=
   tip.style.display='block';tip.style.left=Math.max(0,Math.min(p.x+12,v.x1-210))+'px';tip.style.top=Math.max(0,p.y-34)+'px'}
 
 document.querySelectorAll('#steps button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#steps button').forEach(z=>z.setAttribute('aria-pressed',z===bt));const ns=+bt.dataset.s;colW=colW*ns/step;step=ns;endT=null;load(true)});
-document.querySelectorAll('.chip').forEach(bt=>bt.onclick=()=>{const on=bt.getAttribute('aria-pressed')!=='true';const nv=[...document.querySelectorAll('.chip')].filter(z=>z===bt?on:z.getAttribute('aria-pressed')==='true').map(z=>z.dataset.v);if(!nv.length)return;bt.setAttribute('aria-pressed',on);venues=nv;load(true)});
+document.querySelectorAll('.chip[data-v]').forEach(bt=>bt.onclick=()=>{const on=bt.getAttribute('aria-pressed')!=='true';const nv=[...document.querySelectorAll('.chip[data-v]')].filter(z=>z===bt?on:z.getAttribute('aria-pressed')==='true').map(z=>z.dataset.v);if(!nv.length)return;bt.setAttribute('aria-pressed',on);venues=nv;load(true)});
 document.querySelectorAll('#pal button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#pal button').forEach(z=>z.setAttribute('aria-pressed',z===bt));pal=bt.dataset.p;draw()});
 document.querySelectorAll('#smc button').forEach(bt=>bt.onclick=()=>{document.querySelectorAll('#smc button').forEach(z=>z.setAttribute('aria-pressed',z===bt));smcTf=+bt.dataset.m;smc=null;loadSmc()});
 $('gam').oninput=e=>{gamma=+e.target.value;mkLut();draw()};
@@ -395,6 +430,8 @@ $('flowBtn').onclick=()=>{showFlow=!showFlow;$('flowBtn').setAttribute('aria-pre
 $('fvg').onclick=()=>{showFvg=!showFvg;$('fvg').setAttribute('aria-pressed',showFvg);draw()};
 $('wallBtn').onclick=()=>{showWalls=!showWalls;$('wallBtn').setAttribute('aria-pressed',showWalls);draw()};
 $('smcAllBtn').onclick=()=>{smcAll=!smcAll;$('smcAllBtn').setAttribute('aria-pressed',smcAll);draw()};
+for(const [id,flip] of [['tradeBtn',()=>showTrades=!showTrades],['absBtn',()=>showAbs=!showAbs],['liqBtn',()=>showLiqs=!showLiqs],['liqMapBtn',()=>showLiqMap=!showLiqMap]])
+  $(id).onclick=()=>{$(id).setAttribute('aria-pressed',flip());draw()};
 $('moreBtn').onclick=()=>{const m=$('more');m.hidden=!m.hidden;$('moreBtn').setAttribute('aria-pressed',!m.hidden);fit()};
 $('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};

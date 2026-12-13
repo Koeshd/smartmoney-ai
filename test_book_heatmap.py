@@ -1,5 +1,7 @@
 import asyncio, base64, unittest
 import book_heatmap as bh
+import book_heatmap
+from array import array
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import web
 
@@ -261,3 +263,89 @@ class SnapshotBinTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OrderFlowExtrasTest(unittest.TestCase):
+    def heat(self, now=1_800_000_000.0):
+        self.now = [now]
+        return book_heatmap.Heatmap(clock=lambda: self.now[0], market=book_heatmap.BTC_MARKET)
+
+    def trade(self, heat, ts, price, qty, side):
+        heat.apply_trades({'topic': 'publicTrade.BTCUSDT', 'data': [{'T': ts, 'v': str(qty), 'p': str(price), 'S': side}]})
+
+    def test_big_trades_are_one_second_bursts(self):
+        heat = self.heat(); t = int(self.now[0] * 1000)
+        self.trade(heat, t - 5000, 50_000, 1.5, 'Buy'); self.trade(heat, t - 4900, 50_010, 1.5, 'Buy')   # same second
+        self.trade(heat, t - 3000, 50_000, 0.1, 'Sell')                                                  # too small
+        big = heat.big_trades(t - 60_000)
+        self.assertEqual(len(big), 1)
+        self.assertEqual(big[0][2:], [150_015, 1])
+
+    def test_liquidations_and_ticker(self):
+        heat = self.heat(); t = int(self.now[0] * 1000)
+        self.assertTrue(heat.apply_liquidations({'topic': 'allLiquidation.BTCUSDT', 'data': [
+            {'T': t, 's': 'BTCUSDT', 'S': 'Buy', 'v': '0.5', 'p': '50000'}, {'T': t, 'S': 'Sell', 'v': 'x', 'p': '1'}]}))
+        self.assertEqual(list(heat.liqs), [[t, 50000.0, 0.5, 1]])
+        self.assertTrue(heat.apply_ticker({'topic': 'tickers.BTCUSDT', 'data': {'lastPrice': '50000'}}))
+        self.assertNotIn('bybit', heat.oi_now)
+        heat.apply_ticker({'topic': 'tickers.BTCUSDT', 'data': {'openInterest': '70000'}})
+        self.assertEqual(heat.oi_now['bybit'][0], 70000.0)
+
+    def test_liq_map_levels_and_sweep(self):
+        heat = self.heat(); m = int(self.now[0] * 1000) // 60_000 * 60_000
+        heat.cols.append(dict(t=m, c0=5000, mid=50_000.0, venues={}, imb={}))
+        heat.oi['okx'] = {m - 180_000: [1000.0, 50_000, 50_000, 50_000],
+                          m - 120_000: [1100.0, 50_000, 50_000, 50_000],     # +100 coins opened at 50,000
+                          m - 60_000: [1100.0, 49_800, 50_000, 49_700]}      # later low 49,700 sweeps the 100x longs (49,750)
+        rows = {r[0]: r for r in heat.liq_map()['rows']}
+        each = 100 * 50_000 / 4
+        self.assertNotIn(49_750.0, rows)                       # 100x long level was traded through
+        self.assertEqual(rows[49_250.0][1], each)              # 50x long: 50,000 * (1 - 0.02 + 0.005)
+        self.assertEqual(rows[50_250.0][2], each)              # 100x short: 50,000 * (1 + 0.01 - 0.005)
+        heat.oi['okx'][m] = [550.0, 49_800, 49_800, 49_800]    # half of the open interest closed afterwards
+        rows = {r[0]: r for r in heat.liq_map()['rows']}
+        self.assertEqual(rows[49_250.0][1], each / 2)
+
+    def test_oi_history_backfill(self):
+        heat = self.heat(); t = 1_799_999_100_000
+        added = heat.add_oi_history({'data': [[str(t), '1', '32000', '1']]},
+                                    {'data': [[str(t - 900_000), '1', '50100', '49900', '50000', '0', '0', '0', '1']]})
+        self.assertEqual(added, 1)
+        self.assertEqual(heat.oi['okx'][t - 60_000], [32000.0, 50000.0, 50100.0, 49900.0])
+
+    def test_absorption_at_a_sell_wall(self):
+        heat = self.heat(); step = book_heatmap.STEP_MS
+        t0 = int(self.now[0] * 1000) // step * step
+        n = 2 * heat.m.half + 1
+        def column(t, wall):
+            bids, asks = array('f', [1.0] * n), array('f', [1.0] * n)
+            asks[heat.m.half + 2] = wall                        # row c0 + 2 = 50,020
+            return dict(t=t, c0=5000, mid=50_005.0, venues={'bybit': (bids, asks)}, imb={})
+        for k in range(200):                                    # 33 minutes of quiet two-sided flow
+            ts = t0 - (200 - k) * step
+            self.trade(heat, ts + 1, 50_000, 0.5, 'Buy'); self.trade(heat, ts + 2, 50_000, 0.5, 'Sell')
+        for k in range(3, 0, -1):
+            heat.cols.append(column(t0 - k * step, 60.0))
+        for k in (1, 2, 3):                                     # heavy buying into the wall, price stays below it
+            self.trade(heat, t0 - k * step + 5, 50_015, 5.0, 'Buy')
+        heat.cols.append(column(t0, 50.0))
+        self.now[0] = t0 / 1000
+        found = heat.detect_absorption()
+        self.assertEqual((found['side'], found['price']), (-1, 50_020.0))
+        heat.cols.append(column(t0 + step, 50.0))
+        self.assertIsNone(heat.detect_absorption())             # nothing new in the next column
+        heat.candles[(t0 + 300_000) // 60_000 * 60_000] = [49_900.0, 0, 0, 0, 0]
+        self.now[0] = t0 / 1000 + 400
+        self.assertGreater(heat.absorptions(0)[0]['ret'], 0)    # price fell: the expected direction
+
+    def test_snapshot_keeps_the_extras(self):
+        heat = self.heat(); t = int(self.now[0] * 1000)
+        self.trade(heat, t - 5000, 50_000, 3, 'Buy')
+        heat.liqs.append([t - 1000, 50_000.0, 1.0, -1])
+        heat.oi['bybit'][t // 60_000 * 60_000] = [7.0, 1.0, 1.0, 1.0]
+        heat.absorbs.append(dict(t=t - 2000, price=1.0, side=1, vol=1.0, wall=2.0, x=3.0, mid=1.0))
+        other = self.heat(); other.restore(heat.snapshot())
+        self.assertEqual(other.big_trades(0), heat.big_trades(0))
+        self.assertEqual(list(other.liqs), list(heat.liqs))
+        self.assertEqual(other.oi['bybit'], heat.oi['bybit'])
+        self.assertEqual(len(other.absorbs), 1)
