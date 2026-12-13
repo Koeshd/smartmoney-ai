@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>IV Wall 계산기</title>
+<style>
+/* 히트맵 화면과 같은 색·글꼴·조각(.seg, .chip)을 쓴다. 상단 Wall = 빨강(저항), 하단 Wall = 초록(지지), 범위 = 하늘색. */
+:root{color-scheme:dark;--bg:#0e0f12;--ink:#dfe2ea;--sub:#868b98;--line:#23252c;--card:#15171c;--up:#ff7a85;--dn:#5fe0b4;--band:127,200,255;--warn:#f5c451}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+main{max-width:760px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 28px)}
+.top{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:12px}
+h1{font-size:15px;margin:0 4px 0 0;font-weight:700}
+h2{font-size:12px;letter-spacing:.04em;color:var(--sub);font-weight:600;margin:0 0 10px}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg a,.seg label span{color:var(--sub);padding:6px 11px;font-size:13px;min-height:34px;display:flex;align-items:center;justify-content:center;text-decoration:none;cursor:pointer}
+.seg a[aria-current]{background:#262a35;color:var(--ink)}
+.seg label{flex:1;position:relative;display:flex}
+.seg label span{flex:1;white-space:nowrap}
+.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg input:checked+span{background:#262a35;color:var(--ink)}
+.chip{background:transparent;color:var(--sub);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit;font-size:13px;min-height:34px;cursor:pointer}
+.chip[aria-pressed=true]{color:var(--ink);border-color:#4a5063}
+.chip:disabled{opacity:.5;cursor:default}
+a:focus-visible,button:focus-visible,input[type=text]:focus-visible,.seg input:focus-visible+span{outline:2px solid #7fc8ff;outline-offset:-2px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.f{display:flex;flex-direction:column;gap:5px}
+.f.wide{grid-column:1/-1}
+.f>label,.f legend{color:var(--sub);font-size:12px;padding:0}
+fieldset{border:0;margin:0;padding:0}
+fieldset.f legend{margin-bottom:5px}
+input[type=text]{background:#101115;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:15px ui-monospace,Menlo,monospace;min-height:38px;width:100%}
+input[type=text][aria-invalid=true]{border-color:#e5484d}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.row input[type=text]{flex:1 1 90px}
+.err{color:#ff7a85;font-size:12px;min-height:0}
+.hint{color:var(--sub);font-size:12px}
+.out{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.out div{background:#101115;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.out dt{color:var(--sub);font-size:12px}
+.out dd{margin:2px 0 0;font:600 16px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.out dd small{display:block;font:12px ui-monospace,Menlo,monospace;color:var(--sub);font-weight:400}
+dl{margin:0}
+.up{color:var(--up)}.dn{color:var(--dn)}
+#bar{margin:34px 0 4px;position:relative}
+.track{position:relative;height:40px;background:#101115;border:1px solid var(--line);border-radius:8px}
+.band{position:absolute;top:0;bottom:0}
+.band.sel{background:rgba(var(--band),.2);border-left:3px solid var(--dn);border-right:3px solid var(--up)}
+.band.s1{background:rgba(var(--band),.45)}
+.base{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:#e8eaf0}
+.cur{position:absolute;top:-30px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;color:#ffd84a;font:600 11px ui-monospace,Menlo,monospace;white-space:nowrap;pointer-events:none}
+.cur i{width:0;height:0;border:6px solid transparent;border-top:8px solid #ffd84a;border-bottom:0;margin-top:2px}
+.cur.l{transform:none}.cur.l{align-items:flex-start}.cur.r{transform:translateX(-100%);align-items:flex-end}
+.cur b{position:absolute;top:30px;width:2px;height:40px;background:#ffd84a;left:50%;margin-left:-1px}
+.cur.l b{left:0;margin-left:0}.cur.r b{left:auto;right:0}
+.ticks{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:8px;font:12px ui-monospace,Menlo,monospace}
+.ticks span{display:block;color:var(--sub);font:11px -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",sans-serif}
+.ticks div:nth-child(2){text-align:center}.ticks div:nth-child(3){text-align:right}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:10px;color:var(--sub);font-size:12px}
+.key i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+#state{color:var(--sub)}#state.bad{color:#ff7a85}
+.note{color:var(--sub);font-size:12px;line-height:1.6;margin:0}
+.warn{color:var(--warn);font-size:12px;margin:8px 0 0}
+@media (max-width:520px){.out{grid-template-columns:repeat(2,minmax(0,1fr))}.out dd{font-size:15px}}
+@media (max-width:340px){.grid,.out{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<div class="top">
+  <h1>IV Wall 계산기</h1>
+  <nav class="seg" aria-label="다른 화면"><a href="/btc/heatmap">BTC 히트맵</a><a href="/heatmap">ETH 히트맵</a><a href="/iv-wall" aria-current="page">IV Wall</a></nav>
+</div>
+
+<form class="card" id="form" autocomplete="off" novalidate onsubmit="return false">
+  <h2>입력</h2>
+  <div class="grid">
+    <div class="f wide">
+      <label for="symbol">종목명</label>
+      <div class="row">
+        <input type="text" id="symbol" maxlength="20" autocapitalize="characters" spellcheck="false" aria-describedby="quoteNote">
+        <button type="button" class="chip" id="quoteBtn">가격 불러오기</button>
+      </div>
+      <div class="row" id="presets" role="group" aria-label="종목 프리셋">
+        <button type="button" class="chip" data-s="NQ" data-b="252">NQ</button>
+        <button type="button" class="chip" data-s="ES" data-b="252">ES</button>
+        <button type="button" class="chip" data-s="BTCUSDT" data-b="365">BTCUSDT</button>
+        <button type="button" class="chip" data-s="ETHUSDT" data-b="365">ETHUSDT</button>
+      </div>
+      <div class="hint" id="quoteNote" role="status">BTCUSDT·ETHUSDT는 사이트 실시간 가격을 불러올 수 있어요. 그 밖의 종목과 IV는 직접 입력하세요.</div>
+    </div>
+    <div class="f">
+      <label for="price">기준 가격 S</label>
+      <input type="text" id="price" inputmode="decimal" aria-describedby="priceErr">
+      <div class="err" id="priceErr" role="alert"></div>
+    </div>
+    <div class="f">
+      <label for="vol">연율화 IV 또는 HV (%)</label>
+      <input type="text" id="vol" inputmode="decimal" aria-describedby="volErr">
+      <div class="err" id="volErr" role="alert"></div>
+    </div>
+    <div class="f">
+      <label for="period">계산 기간</label>
+      <div class="row">
+        <input type="text" id="period" inputmode="decimal" aria-describedby="periodErr">
+        <div class="seg" role="radiogroup" aria-label="기간 단위">
+          <label><input type="radio" name="unit" value="hour"><span>시간</span></label>
+          <label><input type="radio" name="unit" value="day" checked><span>일</span></label>
+        </div>
+      </div>
+      <div class="err" id="periodErr" role="alert"></div>
+    </div>
+    <div class="f">
+      <label for="current">현재 가격 (선택)</label>
+      <input type="text" id="current" inputmode="decimal" aria-describedby="currentErr">
+      <div class="err" id="currentErr" role="alert"></div>
+    </div>
+    <fieldset class="f">
+      <legend>신뢰구간</legend>
+      <div class="seg">
+        <label><input type="radio" name="confidence" value="68"><span>68%</span></label>
+        <label><input type="radio" name="confidence" value="80"><span>80%</span></label>
+        <label><input type="radio" name="confidence" value="90" checked><span>90%</span></label>
+        <label><input type="radio" name="confidence" value="95"><span>95%</span></label>
+      </div>
+    </fieldset>
+    <fieldset class="f">
+      <legend>연간 일수 기준</legend>
+      <div class="seg">
+        <label><input type="radio" name="basis" value="365" checked><span>365일</span></label>
+        <label><input type="radio" name="basis" value="252"><span>252거래일</span></label>
+      </div>
+    </fieldset>
+  </div>
+</form>
+
+<section class="card" aria-labelledby="resTitle">
+  <h2 id="resTitle">결과</h2>
+  <p id="state" role="status" aria-live="polite">기준 가격, IV, 기간을 입력하면 바로 계산돼요.</p>
+  <div id="result" hidden>
+    <dl class="out" aria-live="polite">
+      <div><dt>상단 IV Wall</dt><dd class="up" id="oUpper"></dd></div>
+      <div><dt>하단 IV Wall</dt><dd class="dn" id="oLower"></dd></div>
+      <div><dt>1σ 예상 움직임</dt><dd id="oSigma"></dd></div>
+      <div><dt><span id="oConf"></span>% 예상 범위</dt><dd id="oRange"></dd></div>
+      <div><dt>Wall까지 거리</dt><dd id="oDist"></dd></div>
+      <div><dt>기준 가격 대비</dt><dd id="oPct"></dd></div>
+    </dl>
+    <div id="bar" role="img">
+      <div class="track">
+        <div class="band sel" id="bSel"></div>
+        <div class="band s1" id="bS1"></div>
+        <div class="base" id="bBase"></div>
+        <div class="cur" id="bCur" hidden><span id="bCurText"></span><i></i><b></b></div>
+      </div>
+      <div class="ticks" aria-hidden="true">
+        <div><span>하단 Wall</span><b class="dn" id="tLower"></b></div>
+        <div><span>기준 가격</span><b id="tBase"></b></div>
+        <div><span>상단 Wall</span><b class="up" id="tUpper"></b></div>
+      </div>
+    </div>
+    <div class="key">
+      <span><i style="background:rgba(127,200,255,.45)"></i><span id="k68"></span></span>
+      <span id="kSelWrap"><i style="background:rgba(127,200,255,.2)"></i><span id="kSel"></span></span>
+      <span id="kCurWrap" hidden><i style="background:#ffd84a"></i><span id="kCur"></span></span>
+    </div>
+    <p class="warn" id="oWarn" hidden></p>
+  </div>
+</section>
+
+<p class="note">IV Wall은 변동성을 이용한 통계적 예상 범위이며, 실제 가격 움직임이나 매매 승률을 보장하지 않습니다. 표시된 확률은 기간 종료 시점의 가격 위치에 대한 모델 추정치로, 장중 고점·저점이 구간을 벗어나지 않을 확률과는 다릅니다.</p>
+</main>
+
+<script src="/assets/iv-wall-calc.js?v=1"></script>
+<script>
+const $=id=>document.getElementById(id),IV=window.IVWall,F=IV.formatNumber,KEY='ivWall:v1';
+const radio=n=>document.querySelector('input[name='+n+']:checked').value;
+const setRadio=(n,v)=>{const el=document.querySelector('input[name='+n+'][value="'+v+'"]');if(el)el.checked=true};
+
+// ── 데이터 조회: 가격·IV 를 가져오는 곳은 여기 한 군데. 서버(/api/iv-wall/quote)에만 묻고, API 키는 서버 환경변수에 둔다.
+const quoteService={async fetchQuote(symbol){
+  const r=await fetch('/api/iv-wall/quote?symbol='+encodeURIComponent(symbol),{cache:'no-store'});
+  if(!r.ok)throw new Error(r.status===400?'종목명을 확인하세요.':'가격을 불러오지 못했습니다. 잠시 뒤 다시 시도하세요.');
+  return r.json()}};
+
+// ── 화면 → 입력값
+function readInput(){return {price:IV.parseNumber($('price').value),vol:IV.parseNumber($('vol').value),period:IV.parseNumber($('period').value),
+  current:IV.parseNumber($('current').value),unit:radio('unit'),confidence:Number(radio('confidence')),basis:Number(radio('basis'))}}
+
+function showErrors(errors,touched){for(const k of ['price','vol','period','current']){
+  // 아직 아무것도 안 친 빈칸에는 빨간 글씨를 띄우지 않는다
+  const msg=errors[k]&&(touched||$(k).value.trim()!=='')?errors[k]:'';
+  $(k+'Err').textContent=msg;$(k).setAttribute('aria-invalid',msg?'true':'false')}}
+
+function render(){const input=readInput(),r=IV.compute(input);save();
+  for(const b of document.querySelectorAll('#presets .chip'))b.setAttribute('aria-pressed',String(b.dataset.s===$('symbol').value.trim().toUpperCase()));
+  if(!r.ok){const typed=['price','vol','period'].filter(k=>$(k).value.trim()!==''),bad=typed.filter(k=>r.errors[k]);
+    showErrors(r.errors,false);$('result').hidden=true;
+    $('state').className=bad.length?'bad':'';
+    $('state').textContent=bad.length?'계산할 수 없어요: '+r.errors[bad[0]]:'기준 가격, IV, 기간을 입력하면 바로 계산돼요.';return}
+  showErrors(r.errors,true);$('result').hidden=false;$('state').className='';
+  const sym=$('symbol').value.trim().toUpperCase(),per=F(input.period,input.period%1?2:0)+(input.unit==='hour'?'시간':'일');
+  $('state').textContent=(sym?sym+' · ':'')+'IV/HV '+F(r.vol,r.vol%1?2:0)+'% · '+per+' · '+r.basis+'일 기준 · z '+r.z.toFixed(3);
+  const d=IV.priceDecimals(r.price),pct=v=>F(v,2)+'%';
+  $('oUpper').innerHTML=F(r.upper,d)+'<small>기준 +'+F(r.distance,d)+'</small>';
+  $('oLower').innerHTML=F(r.lower,d)+'<small>기준 −'+F(r.distance,d)+'</small>';
+  $('oSigma').innerHTML='±'+F(r.sigma1,d)+'<small>±'+pct(r.sigma1Pct)+'</small>';
+  $('oConf').textContent=r.confidence;
+  $('oRange').innerHTML=F(r.lower,d)+' ~ '+F(r.upper,d)+'<small>폭 '+F(r.upper-r.lower,d)+'</small>';
+  $('oDist').innerHTML='±'+F(r.distance,d)+'<small>상단 +'+F(r.distance,d)+' · 하단 −'+F(r.distance,d)+'</small>';
+  $('oPct').innerHTML='±'+pct(r.distancePct)+'<small>'+r.z.toFixed(3)+' × 1σ</small>';
+  // 범위 바
+  const lay=IV.barLayout(r),put=(el,a,b)=>{el.style.left=a+'%';el.style.width=(b-a)+'%'};
+  put($('bSel'),lay.lower,lay.upper);put($('bS1'),lay.lower68,lay.upper68);$('bBase').style.left=lay.base+'%';
+  $('tLower').textContent=F(r.lower,d);$('tBase').textContent=F(r.price,d);$('tUpper').textContent=F(r.upper,d);
+  $('k68').textContent='68% 구간 (±1σ) '+F(r.lower68,d)+' ~ '+F(r.upper68,d);
+  $('kSelWrap').hidden=r.confidence===68;$('kSel').textContent=r.confidence+'% 구간 '+F(r.lower,d)+' ~ '+F(r.upper,d);
+  let label='예상 범위 막대. 하단 Wall '+F(r.lower,d)+', 기준 가격 '+F(r.price,d)+', 상단 Wall '+F(r.upper,d)+'.';
+  const cur=$('bCur');cur.hidden=r.current===null;$('kCurWrap').hidden=r.current===null;
+  if(r.current!==null){cur.style.left=lay.current+'%';cur.className='cur'+(lay.current<12?' l':lay.current>88?' r':'');
+    $('bCurText').textContent=(lay.clipped==='left'?'◀ ':'')+'현재 '+F(r.current,d)+(lay.clipped==='right'?' ▶':'');
+    const where=r.currentZone==='above'?'상단 Wall 위 (범위 밖)':r.currentZone==='below'?'하단 Wall 아래 (범위 밖)':'범위 안';
+    const s=r.currentSigma,txt='현재 가격 '+F(r.current,d)+' · 기준 가격에서 '+(s>=0?'+':'−')+Math.abs(s).toFixed(2)+'σ · '+where;
+    $('kCur').textContent=txt;label+=' '+txt+'.'}
+  $('bar').setAttribute('aria-label',label);
+  $('oWarn').hidden=!r.lowerBelowZero;
+  $('oWarn').textContent=r.lowerBelowZero?'변동성과 기간이 커서 하단 Wall이 0 이하로 계산됐어요. 이 구간에서는 이 단순 모델이 맞지 않으니 기간이나 신뢰구간을 줄여 보세요.':''}
+
+// ── 입력 저장·복원 (이 기기에만)
+const FIELDS=['symbol','price','vol','period','current'],RADIOS=['unit','confidence','basis'];
+function save(){try{const o={};for(const k of FIELDS)o[k]=$(k).value;for(const k of RADIOS)o[k]=radio(k);localStorage.setItem(KEY,JSON.stringify(o))}catch(e){}}
+function restore(){let o=null;try{o=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+  if(!o||typeof o!=='object')o={symbol:'BTCUSDT',period:'1'};
+  for(const k of FIELDS)if(typeof o[k]==='string')$(k).value=o[k].slice(0,24);
+  for(const k of RADIOS)if(o[k]!=null)setRadio(k,String(o[k]))}
+
+async function loadQuote(){const sym=$('symbol').value.trim().toUpperCase(),note=$('quoteNote'),btn=$('quoteBtn');
+  if(!sym){note.textContent='종목명을 먼저 입력하세요.';$('symbol').focus();return}
+  btn.disabled=true;note.textContent='불러오는 중…';
+  try{const q=await quoteService.fetchQuote(sym),msg=[];
+    if(q.price!=null){const d=IV.priceDecimals(q.price),txt=F(q.price,d);$('price').value=txt;$('current').value=txt;msg.push('가격 '+txt+' 불러옴 ('+q.price_source+')')}
+    else msg.push(q.price_note);
+    if(q.iv!=null){$('vol').value=String(q.iv);msg.push('IV '+q.iv+'% 불러옴 ('+q.iv_source+')')}else msg.push(q.iv_note);
+    note.textContent=msg.filter(Boolean).join(' · ');render()}
+  catch(e){note.textContent=e.message||'가격을 불러오지 못했습니다.'}
+  finally{btn.disabled=false}}
+
+restore();
+$('form').addEventListener('input',render);$('form').addEventListener('change',render);
+$('symbol').addEventListener('blur',()=>{$('symbol').value=$('symbol').value.trim().toUpperCase();render()});
+$('symbol').addEventListener('keydown',e=>{if(e.key==='Enter')loadQuote()});
+$('quoteBtn').addEventListener('click',loadQuote);
+for(const b of document.querySelectorAll('#presets .chip'))b.addEventListener('click',()=>{$('symbol').value=b.dataset.s;setRadio('basis',b.dataset.b);render()});
+render();
+</script>
+</body>
+</html>

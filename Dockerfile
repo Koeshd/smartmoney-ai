@@ -12,5 +12,6 @@ COPY harmonic_detector.py harmonic_stats.py harmonic-detector-ui.js ./
 COPY smc_lux.py smc_stats.py smc-lux-ui.js ./
 COPY knn_navigator.py knn-navigator-ui.js ./
 COPY book_heatmap.py heat_ai.py heat_ai_base.txt heat_ai_base.json heatmap-page.html ./
+COPY iv_wall.py iv-wall-page.html iv-wall-calc.js ./
 COPY terminal_trials.py xgb_first_hit.py bybit_demo.py bybit_performance.py bybit_live.py recovery_audit.py flow_cloud.py xgb_bonus.py toobit_paper.py smc_learning.py ./
 CMD ["python","app.py"]

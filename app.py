@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from aiohttp import web, ClientError, ClientResponseError, ClientSession, ClientTimeout, WSMsgType
 import bybit_demo, bybit_live, bybit_performance, chart_research, external_ensemble, flow_cloud, operations, recovery_audit, terminal_trials, toobit_paper, xgb_bonus, xgb_burst, xgb_first_hit, xgb_reversal, xgb_selection
-import book_heatmap, heat_ai, harmonic_detector, harmonic_stats, knn_navigator, rf_plus, smc_learning, smc_lux, smc_stats, trend_detector
+import book_heatmap, heat_ai, iv_wall, harmonic_detector, harmonic_stats, knn_navigator, rf_plus, smc_learning, smc_lux, smc_stats, trend_detector
 VERSION='V50.1.35-REAL-CVD'; SYMBOL='BTCUSDT'; ETH_SYMBOL='ETHUSDT'; STEP=180000; TFS=(1,3,5,15,60,240)
 RESEARCH_ALERT_PREFIX={'reversal':'반전 AI | 연구 후보 | ','multi':'다중 SMC | 연구 후보 | ',
                        'xgb':'XGBoost 반전 | 연구 후보 | ',
@@ -8839,7 +8839,7 @@ def heatmap_page(coin):
         page=(page.replace('ETH','BTC').replace("'/eth/api/smc-lux","'/api/smc-lux")
               .replace('<button data-t="ai">','<button data-t="ai" hidden>'))
     here=' aria-current="page"'
-    nav=('<nav class="seg" aria-label="종목"><a href="/btc/heatmap"%s>BTC</a><a href="/heatmap"%s>ETH</a></nav>'
+    nav=('<nav class="seg" aria-label="종목"><a href="/btc/heatmap"%s>BTC</a><a href="/heatmap"%s>ETH</a><a href="/iv-wall">IV</a></nav>'
          %((here,'') if coin=='BTC' else ('',here)))
     return page.replace('__HEAT_NAV__',nav)
 
@@ -9472,6 +9472,7 @@ def make_app(e,password='',run=True,*,eth=None):
         app.router.add_get('/eth',eth_link)
         app.add_subapp('/eth',make_app(eth,password,run))
         add_heatmap(app,run,eth=eth,btc=e)
+        iv_wall.add_iv_wall(app,{e.symbol:e,eth.symbol:eth})
     return app
 
 if __name__=='__main__':
