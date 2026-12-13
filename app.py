@@ -4027,24 +4027,27 @@ async def smc_alert_loop(e):
 
 ABSORB_SMC_TFS=(15,60,240)   # an absorption counts as 'on a place' for the SMC places of these timeframes
 
-def absorb_level(e,heat,event):
-    """Name of the place an absorption happened on (SMC place first, then volume node, then imbalance level), or None."""
-    price=event['price'];tol=max(2*heat.m.bin,price*.0005)
+def absorb_place(e,heat,price):
+    """Name of the strong SMC place of ABSORB_SMC_TFS the price sits on, or None."""
+    tol=max(2*heat.m.bin,price*.0005)
     for tf in ABSORB_SMC_TFS:
         for block in getattr(e,'smc_standing',{}).get(tf,()):
             if block['low']-tol<=price<=block['high']+tol and not block.get('weak'):
                 return f"{smc_tf_name(tf)} {block['name']}"
-    return heat.level_at(price,event['t'])
+    return None
 
-def absorb_alert_text(e,heat,event,level,score):
-    side=event['side'];coin=heat.m.coin
+def absorb_alert_text(e,heat,event,stats):
+    side=event['side'];coin=heat.m.coin;level=event.get('level')
     title=(f'★ 자리 + 흡수 · {level}' if level else '흡수')+' · '+('매수벽이 시장가 매도를 받아냄' if side==1 else '매도벽이 시장가 매수를 받아냄')
     lines=[f'{ALERT_SIDE[side]} · {e.symbol} · 히트맵',title,alert_time(event['t'],0),
-           f"벽 가격 {event['price']:,.2f} · 현재가 {event['mid']:,.2f}",
+           f"벽 가격 {event['price']:,.2f}",
            f"30초 시장가 {'매도' if side==1 else '매수'} {event['vol']:,.1f} {coin} · 평소의 {event['x']:.1f}배",
            f"벽 잔량 {event['wall']:,.0f} {coin} (거래소 3곳 합)"]
-    if score['n']:lines.append(f"최근 6시간 흡수 {score['n']}번 중 {score['win']}번이 5분 뒤 예상 방향")
-    return '\n'.join(lines+['','참고용, 수익 검증 안 됨 · 진입가·손절가 없음'])
+    board=stats['level' if level else 'plain']
+    if board['n']:lines.append(f"{'자리 + 흡수' if level else '자리 없는 흡수'} 성적: {board['n']}번 중 {board['win']}번 이익 · 합계 {board['sum']:+.2f}% (수수료 포함)")
+    lines+=['',f"📍 기준가 {event['mid']:,.2f}",f"🎯 목표가 {event['target']:,.2f}",f"🛑 손절가 {event['stop']:,.2f}",
+            f"손절 = 벽 바깥 · 목표 = 손절 거리의 {stats['r']:g}배 · {stats['hold']}분 안에 안 닿으면 종료 · 참고용, 수익 검증 안 됨"]
+    return '\n'.join(lines)
 
 async def absorb_alert_loop(e):
     """Send each new heatmap absorption to Telegram. Absorptions already recorded at start are not sent."""
@@ -4053,16 +4056,16 @@ async def absorb_alert_loop(e):
         try:
             heat=getattr(e,'heat',None)
             if heat is not None:
+                if heat.place_at is None:heat.place_at=lambda price,t:absorb_place(e,heat,price)
                 events=list(heat.absorbs)
                 if seen is None:seen=events[-1]['t'] if events else 0
                 fresh=[a for a in events if a['t']>seen]
                 if fresh:
                     seen=fresh[-1]['t']
-                    scored=[a['ret'] for a in heat.absorptions(0) if a['ret'] is not None]
-                    score=dict(n=len(scored),win=sum(r>0 for r in scored))
+                    stats=heat.trade_stats()
                     with e.db:
                         for event in fresh:
-                            e.queue_research('absorb',absorb_alert_text(e,heat,event,absorb_level(e,heat,event),score))
+                            e.queue_research('absorb',absorb_alert_text(e,heat,event,stats))
         except (sqlite3.Error,ValueError,TypeError,KeyError,ArithmeticError):
             pass
         await asyncio.sleep(5)

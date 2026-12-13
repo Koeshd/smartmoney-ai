@@ -343,6 +343,17 @@ class OrderFlowExtrasTest(unittest.TestCase):
         heat.candles[(t0 + 300_000) // 60_000 * 60_000] = [49_900.0, 0, 0, 0, 0]
         self.now[0] = t0 / 1000 + 400
         self.assertGreater(heat.absorptions(0)[0]['ret'], 0)    # price fell: the expected direction
+        trade = heat.trades[0]
+        self.assertEqual((trade['entry'], trade['status']), (50_005.0, 'open'))
+        self.assertAlmostEqual(trade['stop'], 50_045.01); self.assertAlmostEqual(trade['target'], 49_924.98)
+        self.trade(heat, t0 + 25_000, 49_920, 0.1, 'Sell')      # trades through the target
+        heat.settle_trades(t0 + 40_000, 49_920.0)
+        self.assertEqual(trade['status'], 'target')
+        self.assertAlmostEqual(trade['pnl'], (50_005 - 49_924.98) / 50_005 * 100 - 0.064, places=3)
+        stats = heat.trade_stats()
+        self.assertEqual((stats['all']['n'], stats['all']['win'], stats['plain']['n'], stats['level']['n']), (1, 1, 1, 0))
+        other = self.heat(); other.restore(heat.snapshot())
+        self.assertEqual(other.trade_stats()['all']['n'], 1)
 
     def test_snapshot_keeps_the_extras(self):
         heat = self.heat(); t = int(self.now[0] * 1000)

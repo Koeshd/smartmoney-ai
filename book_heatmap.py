@@ -49,6 +49,11 @@ IMB_STACK = 3                   # rows in a row that must be imbalanced within o
 IMB_SHOWN = 12                  # unbroken imbalance levels reported
 HVN_X = 1.5                     # a high-volume node holds at least this many average profile rows
 HVN_SPAN = 3                    # and is the largest row within this many rows on each side
+ABSORB_STOP = 0.0005            # the stop sits this share of price (at least two rows) beyond the wall
+ABSORB_R = 2.0                  # target = this many times the stop distance
+ABSORB_HOLD_MS = 30 * 60_000    # a trade still open after this is closed at the price of that moment
+ABSORB_FEE = 0.064              # % round trip, taker both sides
+ABSORB_TRADES = 3000            # scored absorptions kept (they outlive the six-hour chart window)
 ABSORB_AFTER_MS = 300_000       # an absorption is scored on the price five minutes later
 NAMES = {'bybit': '바이비트 선물', 'okx': 'OKX 선물', 'spot': '바이낸스 현물'}
 
@@ -198,7 +203,9 @@ class Heatmap:
         self.oi = {'bybit': {}, 'okx': {}}   # venue -> minute ms -> [open interest in coins, price, high, low]
         self.oi_now = {}     # venue -> (open interest in coins, clock seconds when it was read)
         self.oi_error = None
-        self.absorbs = deque(maxlen=300)  # dict(t, price, side, vol, wall, x, mid)
+        self.absorbs = deque(maxlen=300)  # dict(t, price, side, vol, wall, x, mid, level, stop, target)
+        self.trades = deque(maxlen=ABSORB_TRADES)   # dict(t, side, entry, stop, target, level, status, exit, pnl, checked)
+        self.place_at = None              # optional callable(price, t) -> name of an SMC place there, set by the site
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -215,6 +222,7 @@ class Heatmap:
         self.cols.append(col)
         self.note_oi(t, mid)
         self.detect_absorption()
+        self.settle_trades(t, mid)
         return col
 
     def snapshot(self):
@@ -230,7 +238,8 @@ class Heatmap:
             foot={m: {r: list(v) for r, v in rows.items()} for m, rows in list(self.foot.items())},
             bursts=[[k[0], k[1], v[0], v[1]] for k, v in list(self.bursts.items()) if v[1] >= self.m.big_usd],
             liqs=[list(x) for x in list(self.liqs)], absorbs=[dict(x) for x in list(self.absorbs)],
-            oi={venue: {m: list(v) for m, v in list(rows.items())} for venue, rows in self.oi.items()})
+            oi={venue: {m: list(v) for m, v in list(rows.items())} for venue, rows in self.oi.items()},
+            trades=[dict(x) for x in list(self.trades)])
 
     def restore(self, snap):
         """Load a snapshot, keeping only what is still inside the six-hour window. Returns the columns restored."""
@@ -280,6 +289,9 @@ class Heatmap:
         have = {x['t'] for x in self.absorbs}
         self.absorbs = deque(sorted([dict(x) for x in snap.get('absorbs', ()) if x['t'] >= cut and x['t'] not in have]
                                     + list(self.absorbs), key=lambda x: x['t']), maxlen=300)
+        mine = {(x['t'], x['side']) for x in self.trades}
+        self.trades = deque(sorted([dict(x) for x in snap.get('trades', ()) if (x['t'], x['side']) not in mine]
+                                   + list(self.trades), key=lambda x: x['t']), maxlen=ABSORB_TRADES)
         oi_cut = int(self.clock() * 1000) - OI_KEEP_MS
         for venue, rows in snap.get('oi', {}).items():
             if venue in self.oi:
@@ -509,12 +521,12 @@ class Heatmap:
                 if abs(r * self.m.bin / price - 1) <= LIQ_REACH and (v[0] >= 1 or v[1] >= 1)]
         return dict(rows=rows, since=first, venues=[k for k, v in self.oi.items() if len(v) >= 2])
 
-    def profile(self, start):
+    def profile(self, start, until=None):
         """Volume profile of the Bybit trades since start: rows [price, volume, buy - sell] and the high-volume nodes
         (largest first; the first one is the point of control)."""
         acc = {}
         for m, rows in list(self.foot.items()):
-            if m + 60_000 > start:
+            if m + 60_000 > start and (until is None or m + 60_000 <= until):
                 for r, (b, s) in rows.items():
                     a = acc.setdefault(r, [0.0, 0.0]); a[0] += b + s; a[1] += b - s
         if not acc:
@@ -610,18 +622,69 @@ class Heatmap:
             if last and t - last['t'] <= 120_000 and abs(last['price'] - wall_price) <= 2 * self.m.bin:
                 last['vol'] = max(last['vol'], taker); last['x'] = max(last['x'], taker / normal)
                 continue
-            found = dict(t=t, price=wall_price, side=side, vol=taker, wall=wall, x=taker / normal, mid=col['mid'])
+            level = (self.place_at(wall_price, t) if self.place_at else None) or self.level_at(wall_price, t)
+            gap = max(2 * self.m.bin, wall_price * ABSORB_STOP)
+            stop = wall_price - side * gap                      # beyond the wall that absorbed the flow
+            entry = col['mid']
+            target = entry + side * ABSORB_R * abs(entry - stop)
+            found = dict(t=t, price=wall_price, side=side, vol=taker, wall=wall, x=taker / normal, mid=entry,
+                         level=level, stop=stop, target=target)
             self.absorbs.append(found)
+            self.trades.append(dict(t=t, side=side, entry=entry, stop=stop, target=target, level=level, status='open',
+                                    exit=None, pnl=None, checked=t))
         return found
 
     def level_at(self, price, t):
         """'HVN' or '쏠림 가격' when the price sits on a high-volume node or on an imbalance level that formed before t."""
         tol = max(2 * self.m.bin, price * 0.0005)
-        if any(abs(h - price) <= tol for h in self.profile(t - KEEP * STEP_MS)['hvn']):
+        # Only minutes that ended before the absorption began: its own volume must not make the node it is said to sit on.
+        if any(abs(h - price) <= tol for h in self.profile(t - KEEP * STEP_MS, t - ABSORB_WINDOW * TAPE_MS)['hvn']):
             return 'HVN'
         if any(g['t'] < t and g['lo'] - tol <= price <= g['hi'] + tol for g in self.imbalance_levels()):
             return '쏠림 가격'
         return None
+
+    def settle_trades(self, t, price):
+        """Score the open absorption trades on the Bybit trade range of every 10 seconds since they were last checked.
+        A stop and a target inside the same 10 seconds count as the stop; after ABSORB_HOLD_MS the trade ends at price."""
+        for tr in self.trades:
+            if tr['status'] != 'open':
+                continue
+            done = None
+            for k in range(tr['checked'], t, TAPE_MS):
+                tape = self.tape.get(k)
+                if tape:
+                    hi, lo = tape[2], tape[3]
+                    if (lo <= tr['stop']) if tr['side'] == 1 else (hi >= tr['stop']):
+                        done = ('stop', tr['stop'])
+                    elif (hi >= tr['target']) if tr['side'] == 1 else (lo <= tr['target']):
+                        done = ('target', tr['target'])
+                if done is None and k + TAPE_MS - tr['t'] >= ABSORB_HOLD_MS:
+                    done = ('time', price)
+                if done:
+                    break
+            tr['checked'] = t
+            if done:
+                tr['status'], tr['exit'] = done
+                tr['pnl'] = round((done[1] - tr['entry']) / tr['entry'] * 100 * tr['side'] - ABSORB_FEE, 4)
+
+    def trade_stats(self):
+        """Results of the scored absorptions: all, those on a place, those on none, and each kind of place."""
+        def board(rows):
+            done = [x for x in rows if x['pnl'] is not None]
+            n = len(done)
+            return dict(n=n, open=len(rows) - n, target=sum(x['status'] == 'target' for x in done),
+                        stop=sum(x['status'] == 'stop' for x in done), time=sum(x['status'] == 'time' for x in done),
+                        win=sum(x['pnl'] > 0 for x in done), sum=round(sum(x['pnl'] for x in done), 3),
+                        mean=round(sum(x['pnl'] for x in done) / n, 4) if n else None)
+        rows = list(self.trades)
+        kind = lambda x: 'SMC' if x['level'] and x['level'] not in ('HVN', '쏠림 가격') else x['level']
+        out = dict(all=board(rows), level=board([x for x in rows if x['level']]), plain=board([x for x in rows if not x['level']]),
+                   kinds={k: board([x for x in rows if kind(x) == k]) for k in ('HVN', '쏠림 가격', 'SMC')},
+                   since=rows[0]['t'] if rows else None, fee=ABSORB_FEE, r=ABSORB_R, hold=ABSORB_HOLD_MS // 60_000)
+        out['recent'] = [dict(t=x['t'], side=x['side'], level=x['level'], status=x['status'], pnl=x['pnl'], entry=x['entry'])
+                         for x in rows[-12:]][::-1]
+        return out
 
     def absorptions(self, start):
         """Absorptions since start, each with `ret`: the move five minutes later in the expected direction (%, None while open)."""
@@ -635,7 +698,8 @@ class Heatmap:
             if bar and a['t'] + ABSORB_AFTER_MS <= now:
                 ret = round((bar[0] - a['mid']) / a['mid'] * 100 * a['side'], 3)
             out.append(dict(t=a['t'], price=a['price'], side=a['side'], vol=round(a['vol'], 3), wall=round(a['wall'], 3),
-                            x=round(a['x'], 1), ret=ret))
+                            x=round(a['x'], 1), ret=ret, level=a.get('level'), stop=a.get('stop'), target=a.get('target'),
+                            mid=a['mid']))
         return out
 
     def recorded(self, m):
@@ -855,7 +919,7 @@ class Heatmap:
                                   for k in LIQ_VENUES},
                      absorb_score=dict(n=len(scored), win=sum(r > 0 for r in scored), minutes=ABSORB_AFTER_MS // 60_000),
                      liqmap=self.liq_map(), oi_error=self.oi_error, profile=self.profile(start), imbalances=self.imbalance_levels(),
-                     foot=foot, imb_ratio=IMB_RATIO)
+                     foot=foot, imb_ratio=IMB_RATIO, absorb_stats=self.trade_stats())
         return dict(extra, coin=self.m.coin, bin=self.m.bin, rows=2 * self.m.half + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
                     cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, saved=self.saved, save_error=self.save_error),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
