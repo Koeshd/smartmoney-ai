@@ -6765,7 +6765,7 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
 }
 .terminal-header .nav a {
   position:relative; display:flex; flex:none; align-items:center; justify-content:center; gap:6px;
-  min-width:78px; padding:0 12px; font-size:13px; font-weight:650; white-space:nowrap; text-decoration:none; color:inherit;
+  min-width:78px; padding:0 12px; font-size:13px; font-weight:650; white-space:nowrap; text-decoration:none; color:var(--mut);
 }
 .terminal-header .nav button[aria-selected=true] { color:var(--accent); background:#24211e; }
 .terminal-header .nav button[aria-selected=true]::after { content:""; position:absolute; inset:auto 12px 0; height:2px; background:var(--accent); }
