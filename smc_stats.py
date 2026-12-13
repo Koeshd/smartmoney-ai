@@ -39,7 +39,7 @@ def drop_before_start(db):
     return db.execute('DELETE FROM meta922 WHERE k>=? AND k<?', (KEY, f'{KEY}{START:013d}')).rowcount
 
 
-def store(db, *, tf, block, stamp, price, near, stop, target, grade, merged=()):
+def store(db, *, tf, block, stamp, price, near, stop, target, grade, merged=(), outbox=0):
     """Remember one alert. Returns True when it was new."""
     side = int(block['bias'])
     entry = near if side * (price - near) > 0 else price
@@ -47,7 +47,7 @@ def store(db, *, tf, block, stamp, price, near, stop, target, grade, merged=()):
         return False
     rec = dict(tf=tf, kind=block['kind'], name=block['name'], side=side, zone_s=int(block['s']), s=int(stamp),
                price=float(price), entry=float(entry), stop=float(stop), target=float(target), grade=int(grade),
-               merged=list(merged), status='open', fill_s=None, exit=None, exit_s=None, pnl=None)
+               merged=list(merged), outbox=int(outbox or 0), status='open', fill_s=None, exit=None, exit_s=None, pnl=None)
     cur = db.execute('INSERT OR IGNORE INTO meta922(k,v) VALUES(?,?)', (_key(rec), json.dumps(rec, ensure_ascii=False)))
     return cur.rowcount > 0
 
@@ -82,6 +82,40 @@ def resolve(rec, later_rows):
         if j == last:
             return done('time', float(r['c']), s) if filled else done('missed', None, s)
     return None
+
+
+def progress(rec, later_rows):
+    """While a record is open: whether its limit order has filled yet, from 1-minute rows after the alert bar."""
+    if rec['price'] == rec['entry']:
+        return True
+    side, entry = rec['side'], rec['entry']
+    return any(((float(r['l']) <= entry) if side > 0 else (float(r['h']) >= entry))
+               for r in later_rows if int(r['s']) > rec['s'])
+
+
+def live_text(rec, price, now, filled, leverage=50):
+    """Lines appended to the Telegram alert: where the trade stands now, or how it ended."""
+    side, entry = rec['side'], rec['entry']
+    roe = lambda px: side * (px - entry) / entry * 100 * leverage
+    stamp = lambda ms: __import__('time').strftime('%H:%M', __import__('time').gmtime(ms / 1000 + 9 * 3600))
+    head = f'━━ 실시간 상태 · {stamp(now)} KST'
+    status = rec['status']
+    if status == 'tp':
+        return [head, f'✅ 목표가 도달 · {stamp(rec["exit_s"])} · ROE {roe(rec["exit"]):+.1f}% (수수료 전)']
+    if status == 'sl':
+        return [head, f'❌ 손절가 도달 · {stamp(rec["exit_s"])} · ROE {roe(rec["exit"]):+.1f}% (수수료 전)']
+    if status == 'time':
+        return [head, f'⏱ 시간 종료 · 종가 {rec["exit"]:,.2f} · ROE {roe(rec["exit"]):+.1f}% (수수료 전)']
+    if status == 'missed':
+        return [head, '⚪ 지정가에 안 닿고 종료 · 주문 취소 권장']
+    if status == 'unverified':
+        return [head, '— 봉 기록이 빠져 결과 확인 불가']
+    if price is None:
+        return [head, '현재가 받는 중']
+    if filled:
+        return [head, f'🟡 체결됨 · 현재가 {price:,.2f} · 지금 ROE {roe(price):+.1f}%',
+                f'목표가까지 {side * (rec["target"] - price) / price:+.2%} · 손절가까지 {side * (price - rec["stop"]) / price:.2%}']
+    return [head, f'⏳ 체결 대기 · 현재가 {price:,.2f} · 지정가까지 {abs(price - entry) / price:.2%}']
 
 
 def settle(db, now):

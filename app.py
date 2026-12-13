@@ -4014,15 +4014,62 @@ async def smc_alert_loop(e):
                         state=states[tf][1];heat=getattr(e,'heat',None)
                         book=heat.resting(block['low'],block['high']) if heat and block['high']>block['low'] else None
                         grade=smc_grade(block,tf,state,overlaps,book)
+                        outbox=e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute,book,grade,others,standing)) if send else 0
                         if not block.get('weak'):
                             near,stop,target=smc_plan(block,price,state,standing)
-                            smc_stats.store(e.db,tf=tf,block=block,stamp=minute,price=price,near=near,stop=stop,target=target,grade=grade,merged=others)
-                        if send:e.queue_research('smc',smc_alert_text(e,block,price,state,tf,minute,book,grade,others,standing))
+                            smc_stats.store(e.db,tf=tf,block=block,stamp=minute,price=price,near=near,stop=stop,target=target,grade=grade,merged=others,outbox=outbox)
                     smc_stats.settle(e.db,now())
                 checked=minute
         except (sqlite3.Error,ValueError,TypeError,KeyError,ArithmeticError):
             pass
         await asyncio.sleep(10)
+
+SMC_LIVE_EVERY=60          # seconds between edits of one alert (Telegram limits edits per chat)
+SMC_LIVE_DAYS=2            # alerts older than this are left as they are
+
+async def smc_live_loop(e):
+    """Edit each sent SMC alert in Telegram with its live state: waiting for the limit, filled with the current price
+    and ROE, or how it ended. Each message is edited only when its text changes, and once more when it ends."""
+    if not e.telegram:return
+    shown={}
+    async with ClientSession(timeout=ClientTimeout(total=12)) as sess:
+        while True:
+            try:
+                t=now();price=e.live.get('price') if e.connected and 0<=t-e.live.get('ts',0)<15000 else None
+                for rec in smc_stats.records(e.db):
+                    box=rec.get('outbox')
+                    if not box or t-rec['s']>SMC_LIVE_DAYS*86400000:continue
+                    sent=e.db.execute('SELECT v FROM meta922 WHERE k=?',(f'tgmsg:{box}',)).fetchone()
+                    row=e.db.execute('SELECT msg FROM outbox WHERE id=?',(box,)).fetchone()
+                    if not sent or not row:continue
+                    info=json.loads(sent[0])
+                    if info.get('final'):continue
+                    filled=rec['status']!='open' or smc_stats.progress(rec,[dict(zip(('s','h','l'),r)) for r in e.db.execute(
+                        'SELECT s,h,l FROM candles WHERE tf=1 AND s>? AND s+60000<=? ORDER BY s',(rec['s'],t))])
+                    if not filled and price is not None and (price<=rec['entry'] if rec['side']>0 else price>=rec['entry']):
+                        filled=True          # touched since the last closed bar: do not show it a minute late
+                    extra=smc_stats.live_text(rec,price,t,filled,_TELEGRAM_ROE_LEVERAGE)
+                    text=row[0]+'\n\n'+'\n'.join(extra)
+                    if shown.get(box)==extra[1:]:continue
+                    payload=telegram_payload(e.chat,text);payload['message_id']=info['mid']
+                    async with sess.post('https://api.telegram.org/bot'+e.token+'/editMessageText',json=payload) as res:
+                        j=await res.json()
+                    desc=str(j.get('description','')).lower()
+                    if j.get('ok') or 'not modified' in desc:
+                        shown[box]=extra[1:]
+                        if rec['status']!='open':
+                            info['final']=True
+                            with e.db:e.db.execute('UPDATE meta922 SET v=? WHERE k=?',(json.dumps(info),f'tgmsg:{box}'))
+                    elif 'not found' in desc or "can't be edited" in desc:
+                        info['final']=True
+                        with e.db:e.db.execute('UPDATE meta922 SET v=? WHERE k=?',(json.dumps(info),f'tgmsg:{box}'))
+                    else:
+                        await asyncio.sleep(max(3,min(60,int(j.get('parameters',{}).get('retry_after',3)))))
+                    await asyncio.sleep(1.2)
+            except asyncio.CancelledError:raise
+            except Exception:
+                pass
+            await asyncio.sleep(SMC_LIVE_EVERY)
 
 async def harmonic_stats_loop(e):
     """Store every drawn AI harmonic pattern on each chart timeframe and settle it for the results table."""
@@ -5514,10 +5561,9 @@ CREATE TABLE IF NOT EXISTS meta903(k TEXT PRIMARY KEY,v TEXT);""")
             self.telegram_ready.set()
     def queue_research(self,kind,body):
         if not self.telegram or not self.research_alerts.get(kind):return 0
-        queued=self.db.execute('INSERT INTO outbox(at,msg) VALUES(?,?)',
-                               (now(),RESEARCH_ALERT_PREFIX[kind]+body)).rowcount
-        if queued:self.telegram_ready.set()
-        return queued
+        cur=self.db.execute('INSERT INTO outbox(at,msg) VALUES(?,?)',(now(),RESEARCH_ALERT_PREFIX[kind]+body))
+        if cur.rowcount:self.telegram_ready.set()
+        return cur.lastrowid if cur.rowcount else 0
     def rows(self,tf=3,cut=None,n=160):
         cut=now() if cut is None else cut
         return [dict(r) for r in reversed(self.db.execute('SELECT * FROM candles WHERE tf=? AND s+?<=? ORDER BY s DESC LIMIT ?',(tf,tf*60000,cut,n)).fetchall())]
@@ -6555,6 +6601,9 @@ async def notify(e):
                 with e.db:
                     updated=e.db.execute("UPDATE outbox SET status=?,attempt=attempt+1,next=? WHERE id=? AND (status='pending' OR (? AND status='expired'))",
                                          ('sent' if ok else 'failed' if r['attempt']>=2 else 'pending',finished+wait*1000,r['id'],ok)).rowcount
+                    if ok and r['msg'].startswith(RESEARCH_ALERT_PREFIX['smc']) and isinstance(j.get('result'),dict):
+                        # The SMC alert is edited later with its live state (smc_live_loop).
+                        e.db.execute('INSERT OR REPLACE INTO meta922(k,v) VALUES(?,?)',(f'tgmsg:{r["id"]}',json.dumps(dict(mid=j['result'].get('message_id'),at=finished))))
                     if updated and '\n신호 ID ' in r['msg']:
                         receipt=dict(started=started,finished=finished,ack=finished if ok else None)
                         e.db.execute('INSERT OR REPLACE INTO meta922(k,v) VALUES(?,?)',
@@ -9306,6 +9355,7 @@ def make_app(e,password='',run=True,*,eth=None):
             tasks.append(asyncio.create_task(harmonic_alert_loop(e)))
             tasks.append(asyncio.create_task(harmonic_stats_loop(e)))
             tasks.append(asyncio.create_task(smc_alert_loop(e)))
+            tasks.append(asyncio.create_task(smc_live_loop(e)))
             tasks.append(asyncio.create_task(smc_learning_loop(e)))
             tasks.append(asyncio.create_task(toobit_paper_loop(e)))
             tasks.append(asyncio.create_task(bybit_score_loop(e)))

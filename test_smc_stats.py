@@ -112,6 +112,28 @@ class SmcStatsTests(unittest.TestCase):
         self.assertIn('★★★ Swing OB ▲', text)
         self.assertIn('겹친 자리 2곳: 5분 FVG · 15분 EQL\n', text)
 
+    def test_live_state_lines(self):
+        r = rec(status='open')
+        self.assertFalse(smc_stats.progress(r, bars((100.5, 100.1, 100.3))))
+        self.assertTrue(smc_stats.progress(r, bars((100.5, 99.9, 100.3))))
+        self.assertTrue(smc_stats.progress(rec(price=99.8, entry=99.8), []))
+        t = 1_800_000_000_000                                                  # 2027-01-15 08:00 UTC = 17:00 KST
+        wait = smc_stats.live_text(r, 100.3, t, False)
+        self.assertEqual(wait, ['━━ 실시간 상태 · 17:00 KST', '⏳ 체결 대기 · 현재가 100.30 · 지정가까지 0.30%'])
+        held = smc_stats.live_text(r, 101., t, True)
+        self.assertEqual(held[1], '🟡 체결됨 · 현재가 101.00 · 지금 ROE +50.0%')
+        self.assertEqual(held[2], '목표가까지 +0.99% · 손절가까지 1.98%')
+        self.assertIn('✅ 목표가 도달 · 17:00 · ROE +100.0%', smc_stats.live_text(dict(r, status='tp', exit=102., exit_s=t), None, t, True)[1])
+        self.assertIn('❌ 손절가 도달', smc_stats.live_text(dict(r, status='sl', exit=99., exit_s=t), None, t, True)[1])
+        self.assertIn('⚪ 지정가에 안 닿고 종료', smc_stats.live_text(dict(r, status='missed'), None, t, False)[1])
+        self.assertEqual(smc_stats.live_text(r, None, t, False)[1], '현재가 받는 중')
+
+    def test_record_keeps_its_telegram_message(self):
+        d = db()
+        block = dict(bias=1, kind='swing', name='Swing OB', s=5, low=99., high=100.)
+        smc_stats.store(d, tf=15, block=block, stamp=smc_stats.START, price=100.2, near=100., stop=99., target=102., grade=2, outbox=7)
+        self.assertEqual(smc_stats.records(d)[0]['outbox'], 7)
+
 
 if __name__ == '__main__':
     unittest.main()
