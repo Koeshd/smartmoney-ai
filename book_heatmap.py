@@ -40,6 +40,7 @@ ABSORB_WINDOW = 3               # tape buckets (30 s) of taker flow that must fa
 ABSORB_X = 3.0                  # taker volume against the wall, in multiples of a normal 30 s of one-sided flow
 ABSORB_WALL_X = 4.0             # a wall is a row holding at least this many average rows (as on the page)
 ABSORB_SHARE = 0.1              # taker volume must be at least this share of the wall
+FOOT_SENT_MS = 180 * 60_000     # the footprint (buy and sell volume per price in each minute) is sent for three hours
 IMB_RATIO = 3.0                 # taker buys at a price against taker sells one row lower (and the reverse)
 IMB_STACK = 3                   # rows in a row that must be imbalanced within one minute to make a level
 IMB_SHOWN = 12                  # unbroken imbalance levels reported
@@ -776,10 +777,14 @@ class Heatmap:
         cs = sorted(list(self.candles.items()))
         cs = [x for x in cs if x[0] >= (lo_t - 120_000 if since is not None else start - 60_000)]
         absorbs = self.absorptions(start)
+        foot_from = max(lo_t - 120_000 if since is not None else start - 60_000, now - FOOT_SENT_MS)
+        foot = [[m, [[r, round(b, 3), round(a, 3)] for r, (b, a) in sorted(rows.items())]]
+                for m, rows in sorted(self.foot.items()) if m >= foot_from]
         scored = [a['ret'] for a in self.absorptions(0) if a['ret'] is not None]
         extra = dict(trades=self.big_trades(start), liqs=[x for x in list(self.liqs) if x[0] >= start], absorbs=absorbs,
                      absorb_score=dict(n=len(scored), win=sum(r > 0 for r in scored), minutes=ABSORB_AFTER_MS // 60_000),
-                     liqmap=self.liq_map(), oi_error=self.oi_error, profile=self.profile(start), imbalances=self.imbalance_levels())
+                     liqmap=self.liq_map(), oi_error=self.oi_error, profile=self.profile(start), imbalances=self.imbalance_levels(),
+                     foot=foot, imb_ratio=IMB_RATIO)
         return dict(extra, coin=self.m.coin, bin=self.m.bin, rows=2 * self.m.half + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
                     cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, saved=self.saved, save_error=self.save_error),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})

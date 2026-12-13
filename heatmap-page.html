@@ -58,7 +58,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <h1>ETH 호가 히트맵</h1>
   __HEAT_NAV__
   <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button><button data-t="ai">AI <span id="an"></span></button></div>
-  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button></div>
+  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button><button id="footBtn" aria-pressed="false">풋프린트</button></div>
   <div class="seg" id="smc" aria-label="SMC 구역"><button data-m="0">SMC 끔</button><button data-m="5">5분</button><button data-m="15" aria-pressed="true">15분</button><button data-m="60">1시간</button></div>
   <button class="chip" id="moreBtn" aria-pressed="false" aria-controls="more">설정</button>
   <div id="more" hidden>
@@ -91,6 +91,7 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 const $=id=>document.getElementById(id), cv=$('cv'), ctx=cv.getContext('2d'), tip=$('tip');
 const MIN={10:60,30:180,60:360}, AX=66, BX=34;
 let step=60, venues=['bybit','okx','spot'], meta=null, cols=[], candles=new Map(), gamma=1, pal='mono';
+let foot=new Map(), footOn=false;
 let colW=0, rowH=5, endT=null, centerP=null, busy=false, seq=0, gaps=[], showFvg=true, tab='chart', showFlow=true, bars=new Map(), ai=null;
 // 색표: 값이 클수록 밝음. 기본 = 남색→파랑→청록→초록→노랑(가장 큰 벽은 연노랑), 매수 = 청록→파랑, 매도 = 빨강→주황
 const KEYS={bid:[[0,[14,17,20]],[.25,[16,46,43]],[.5,[24,88,78]],[.75,[44,152,130]],[.92,[90,212,188]],[1,[86,176,255]]],
@@ -114,6 +115,7 @@ async function load(full){
     meta=d;gaps=d.gaps||[];renderGaps();if(d.ai){ai=d.ai;renderAi()}
     const add=d.cols.map(c=>({t:c.t,lo:c.lo,c:dec(c.q),ib:c.ib}));
     if(since==null)bars=new Map();for(const r of d.bars||[])bars.set(r[0],r);
+    if(since==null)foot=new Map();for(const f of d.foot||[])foot.set(f[0],f[1]);for(const k of [...foot.keys()])if(k<d.now-MIN[step]*60000-60000)foot.delete(k);
     if(since==null){cols=add;candles=new Map()}else{cols=cols.filter(c=>c.t<since).concat(add)}
     const cut=d.now-MIN[step]*60000;cols=cols.filter(c=>c.t>=cut);
     for(const k of d.candles)candles.set(k[0],k);for(const k of [...candles.keys()])if(k<cut-60000)candles.delete(k);
@@ -161,17 +163,18 @@ function draw(){
     if(colW>=18&&rowH>=10){ctx.fillStyle='rgba(14,15,18,.55)';
       for(let i=0;i<=nC;i++)ctx.fillRect(Math.round(x(t0+i*sm))-.5,0,1,y1);
       for(let j=0;j<=nR;j++)ctx.fillRect(0,Math.round(ya+j*rowH)-.5,x1,1)}
-    if(colW>=34&&rowH>=14&&vis.length*nR<8000){
+    if(footOn){ctx.fillStyle='rgba(14,15,18,.72)';ctx.fillRect(0,0,x1,y1)}
+    if(!footOn&&colW>=34&&rowH>=14&&vis.length*nR<8000){
       ctx.font=Math.min(14,Math.floor(rowH*.62))+'px ui-monospace,Menlo,monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='rgba(235,238,245,.85)';
       for(const c of vis){const cx=x(c.t)+colW/2;if(cx<-colW||cx>x1+colW)continue;for(let r=rBot;r<=rTop;r++){const k=r-c.lo;const code=k>=0&&k<c.c.length?c.c[k]:0;if(!code)continue;const f=((code&32767)-lo)/(hi-lo);ctx.fillStyle=pal==='mono'&&f>.8?'rgba(10,12,20,.9)':'rgba(235,238,245,.85)';ctx.fillText(fq(qty(code)),cx,y(r*b))}}}
   }
   // 예상 청산 구역: 오른쪽에서 왼쪽으로 뻗는 막대. 주황 = 롱이 청산될 자리(현재가 아래), 보라 = 숏이 청산될 자리(위)
-  if(showLiqMap&&meta.liqmap){const rows=meta.liqmap.rows.filter(r=>{const yy=y(r[0]);return yy>=0&&yy<=y1});
+  if(showLiqMap&&!footOn&&meta.liqmap){const rows=meta.liqmap.rows.filter(r=>{const yy=y(r[0]);return yy>=0&&yy<=y1});
     let mx=0;for(const r of rows)mx=Math.max(mx,r[1],r[2]);const full=Math.min(150,x1*.3),h=Math.max(2,rowH-1);
     if(mx)for(const r of rows)for(const [usd,col] of [[r[1],'245,165,36'],[r[2],'192,132,252']]){if(!usd)continue;
       const w=Math.max(1,usd/mx*full);ctx.fillStyle='rgba('+col+',.5)';ctx.fillRect(x1-w,y(r[0])-h/2,w,h)}}
   // 거래량 프로파일: 왼쪽에서 뻗는 막대 = 그 가격에서 체결된 양 (초록 = 시장가 매수가 더 많음). 밝은 막대 = 거래가 몰린 가격(HVN), 가장 큰 곳 = POC
-  if(showProf&&meta.profile){const pr=meta.profile,rows=pr.rows.filter(r=>{const yy=y(r[0]);return yy>=0&&yy<=y1});
+  if(showProf&&!footOn&&meta.profile){const pr=meta.profile,rows=pr.rows.filter(r=>{const yy=y(r[0]);return yy>=0&&yy<=y1});
     let mx=0;for(const r of rows)mx=Math.max(mx,r[1]);const full=Math.min(130,x1*.26),h=Math.max(1,rowH-1),hv=new Set(pr.hvn);
     if(mx)for(const r of rows){const w=Math.max(1,r[1]/mx*full),on=hv.has(r[0]);
       ctx.fillStyle=(r[2]>=0?'rgba(63,207,174,':'rgba(229,72,77,')+(on?.8:.3)+')';ctx.fillRect(0,y(r[0])-h/2,w,h)}
@@ -184,7 +187,7 @@ function draw(){
     ctx.strokeStyle='rgba('+col+',.9)';ctx.setLineDash([2,2]);ctx.strokeRect(xa+.5,ya+.5,x1-xa-1,Math.max(2,yb-ya)-1);ctx.setLineDash([]);
     ctx.font='10px sans-serif';ctx.textAlign='left';ctx.textBaseline='bottom';ctx.fillStyle='rgba('+col+',1)';ctx.fillText(g.side===1?'쏠림 ▲':'쏠림 ▼',xa+3,ya-1)}
   // FVG 상자: 생긴 봉부터 깨진 봉(없으면 지금)까지, 가운데 점선 = 50%
-  if(showFvg)for(const g of gaps){if(g.status==='broken'&&!$('showBroken').checked)continue;
+  if(showFvg&&!footOn)for(const g of gaps){if(g.status==='broken'&&!$('showBroken').checked)continue;
     const xa=Math.max(-5,x(g.t)),xb=Math.min(x1,g.broken?x(g.broken+60000):x1);if(xb<0||xa>x1)continue;
     const ya=y(g.hi),yb=y(g.lo);if(yb<0||ya>y1)continue;const bear=g.kind==='bear',faint=g.status==='broken';
     ctx.fillStyle=bear?`rgba(229,72,77,${faint?.06:.16})`:`rgba(63,207,174,${faint?.06:.16})`;ctx.fillRect(xa,ya,xb-xa,yb-ya);
@@ -199,21 +202,39 @@ function draw(){
     if(tn){ctx.font='600 10px sans-serif';ctx.textAlign='center';ctx.textBaseline=up?'top':'bottom';ctx.fillStyle=ctx.fillStyle;ctx.fillText(up?'변곡 ▲':'변곡 ▼',X,up?Y+r+2:Y-r-2)}}
   // 1분봉과 거래량
   const ks=[...candles.values()].filter(k=>x(k[0]+60000)>0&&x(k[0])<x1).sort((a,b)=>a[0]-b[0]);
-  const span=60000/sm*colW,big=span>=22,bw=Math.max(1,span*(big?.62:.7));
+  const span=60000/sm*colW,big=span>=22,thin=footOn&&span>=64&&rowH>=10,bw=thin?3:Math.max(1,span*(big?.62:.7));
   const VH=Math.min(90,y1*.14);let vmx=0;for(const k of ks)vmx=Math.max(vmx,k[5]);
-  for(const k of ks){const cx=x(k[0])+span/2,up=k[4]>=k[1],col=up?'#3fcfae':'#e5484d';
+  for(const k of ks){const cx=thin?x(k[0])+3:x(k[0])+span/2,up=k[4]>=k[1],col=up?'#3fcfae':'#e5484d';
     if(vmx){const h=k[5]/vmx*VH;ctx.fillStyle=up?'rgba(63,207,174,.7)':'rgba(229,72,77,.7)';ctx.fillRect(cx-bw/2,y1-h,bw,h)}
     ctx.strokeStyle=col;ctx.lineWidth=big?1.5:1;
     const yo=y(k[1]),yc=y(k[4]),yt=Math.min(yo,yc),yb=Math.max(yo,yc);
     ctx.beginPath();ctx.moveTo(cx,y(k[2]));ctx.lineTo(cx,yt);ctx.moveTo(cx,yb);ctx.lineTo(cx,y(k[3]));ctx.stroke();
     if(big){ctx.fillStyle=up?'rgba(63,207,174,.22)':'rgba(229,72,77,.22)';ctx.fillRect(cx-bw/2,yt,bw,Math.max(1,yb-yt));ctx.strokeRect(cx-bw/2,yt,bw,Math.max(1,yb-yt))}
     else{ctx.fillStyle=col;ctx.fillRect(cx-bw/2,yt,bw,Math.max(1,yb-yt))}}
+  // 풋프린트: 1분봉마다 가격별 '시장가 매도 × 시장가 매수' 수량. 한쪽이 대각선 반대쪽의 3배 넘으면 진하게 (파랑 = 매수 쏠림, 분홍 = 매도 쏠림)
+  if(footOn){const cellW=span,ratio=meta.imb_ratio||3,tiny=cellW<64||rowH<10;
+    ctx.font=Math.max(8,Math.min(12,Math.floor(rowH*.72)))+'px ui-monospace,Menlo,monospace';ctx.textBaseline='middle';
+    for(const k of ks){const rows=foot.get(k[0]);if(!rows)continue;const x0=x(k[0]),cx=x0+cellW/2;
+      const by=new Map(rows.map(r=>[r[0],r]));let mx=0,poc=null,dl=0,vol=0;for(const r of rows){const t=r[1]+r[2];if(t>mx){mx=t;poc=r[0]}dl+=r[1]-r[2];vol+=t}
+      for(const r of rows){const yy=y(r[0]*b);if(yy<-rowH||yy>y1+rowH)continue;const buy=r[1],sell=r[2];
+        const upI=buy>0&&buy>=ratio*((by.get(r[0]-1)||[0,0,0])[2])&&buy>=mx*.1,dnI=sell>0&&sell>=ratio*((by.get(r[0]+1)||[0,0,0])[1])&&sell>=mx*.1;
+        const d=(buy-sell)/(buy+sell||1),a=.12+.38*Math.min(1,(buy+sell)/mx);
+        ctx.fillStyle=d>=0?`rgba(63,207,174,${a})`:`rgba(229,72,77,${a})`;
+        if(tiny){const w=(buy+sell)/mx*cellW*.9;ctx.fillRect(x0+1,yy-rowH/2+.5,Math.max(1,w),Math.max(1,rowH-1));continue}
+        ctx.fillRect(x0+1,yy-rowH/2+.5,cellW-2,rowH-1);
+        if(r[0]===poc){ctx.strokeStyle='rgba(255,255,255,.7)';ctx.lineWidth=1;ctx.strokeRect(x0+1.5,yy-rowH/2+1,cellW-3,rowH-2)}
+        ctx.textAlign='right';ctx.fillStyle=dnI?'#fb7185':'#c9ccd6';ctx.fillText(fq(sell),cx-5,yy);
+        ctx.textAlign='left';ctx.fillStyle=upI?'#38bdf8':'#c9ccd6';ctx.fillText(fq(buy),cx+5,yy);
+        ctx.textAlign='center';ctx.fillStyle='#5b6070';ctx.fillText('×',cx,yy)}
+      if(!tiny){ctx.textAlign='center';ctx.fillStyle=dl>=0?'#5fe0b4':'#ff7a85';ctx.fillText('Δ '+fd(dl),cx,y1-VH-18);ctx.fillStyle='#8f95a6';ctx.fillText('V '+fq(vol),cx,y1-VH-6)}}
+    if(!foot.size){ctx.font='12px sans-serif';ctx.textAlign='left';ctx.fillStyle='#868b98';ctx.fillText('체결 기록을 모으는 중이에요',14,44)}}
   // 큰 체결: 1초 동안 한쪽으로 쏟아진 시장가 주문. 원이 클수록 큰 금액 (초록 = 시장가 매수, 빨강 = 시장가 매도)
-  if(showTrades){const tr=(meta.trades||[]).filter(q=>{const X=x(q[0]),Y=y(q[1]);return X>=0&&X<=x1&&Y>=0&&Y<=y1}).sort((a,c)=>c[2]-a[2]).slice(0,60);
+  if(showTrades&&!footOn){const tr=(meta.trades||[]).filter(q=>{const X=x(q[0]),Y=y(q[1]);return X>=0&&X<=x1&&Y>=0&&Y<=y1}).sort((a,c)=>c[2]-a[2]).slice(0,60);
     const mx=tr.length?tr[0][2]:0;
     for(const q of tr.reverse()){const r=3+9*Math.sqrt(q[2]/mx),X=x(q[0]),Y=y(q[1]);
       ctx.beginPath();ctx.arc(X,Y,r,0,Math.PI*2);ctx.fillStyle=q[3]===1?'rgba(63,207,174,.5)':'rgba(229,72,77,.5)';ctx.fill();
-      ctx.strokeStyle=q[3]===1?'#8ff0d6':'#ffa0a8';ctx.lineWidth=1;ctx.stroke()}}
+      ctx.strokeStyle=q[3]===1?'#8ff0d6':'#ffa0a8';ctx.lineWidth=1;ctx.stroke();
+      if(r>=9){ctx.font='600 9px ui-monospace,Menlo,monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText(fq(q[2]/q[1]),X,Y)}}}
   // 실제 청산: 마름모. 주황 = 롱 청산(강제 매도), 보라 = 숏 청산(강제 매수)
   if(showLiqs){const ls=(meta.liqs||[]).filter(q=>{const X=x(q[0]),Y=y(q[1]);return X>=0&&X<=x1&&Y>=0&&Y<=y1});
     let mx=0;for(const q of ls)mx=Math.max(mx,q[1]*q[2]);
@@ -257,7 +278,7 @@ function draw(){
   // 큰 벽: 화면에 보이는 가장 오른쪽 칸에서 평균의 4배가 넘는 잔량에 수량과 가격을 적는다 (매수·매도 각 2곳)
   const used=[],free=yy=>{if(used.some(u=>Math.abs(u-yy)<14))return false;used.push(yy);return true};
   let lastC=null;for(let i=cols.length-1;i>=0;i--){const xx=x(cols[i].t);if(xx<=x1){if(xx>=0)lastC=cols[i];break}}   // 화면에 보이는 가장 오른쪽 칸
-  if(showWalls&&lastC){
+  if(showWalls&&!footOn&&lastC){
     let sum=0,n=0;for(const code of lastC.c)if(code){sum+=qty(code);n++}
     const avg=n?sum/n:0,walls=[];
     for(let k=0;k<lastC.c.length;k++){const code=lastC.c[k];if(!code)continue;const q=qty(code);
@@ -268,7 +289,7 @@ function draw(){
       const t=(ask?'매도벽 ':'매수벽 ')+fq(w.q)+' · '+w.p.toFixed(b<1?1:0)+' · 평균 '+(w.q/avg).toFixed(0)+'배',wd=ctx.measureText(t).width+10;
       ctx.fillStyle='rgba(16,17,21,.88)';ctx.fillRect(x1-wd-4,yy-9,wd,18);ctx.fillStyle=ask?'#ff9aa2':'#7fe3c0';ctx.fillText(t,x1-9,yy);}
   }
-  if(smcTf&&smc&&smc.status==='ready'&&smc.tf===smcTf){
+  if(!footOn&&smcTf&&smc&&smc.status==='ready'&&smc.tf===smcTf){
     ctx.save();ctx.beginPath();ctx.rect(0,0,x1,y1);ctx.clip();ctx.font='11px ui-monospace,Menlo,monospace';ctx.textBaseline='middle';ctx.lineWidth=1;
     const name=smcTf<60?smcTf+'분':'1시간';
     // 기본은 Swing OB · 강한·약한 고저점 · Swing BOS/CHoCH · 진입 화살표. 'SMC 작은 자리'를 켜면 Internal OB · FVG · EQH/EQL · Internal BOS/CHoCH도 그린다
@@ -344,6 +365,7 @@ function legend(){if(!meta)return;const sc=meta.absorb_score||{n:0},lm=meta.liqm
     +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 왼쪽 막대 = 거래량 프로파일 (밝은 곳 = 거래 몰린 가격 HVN, 가장 큰 곳 POC)'
     +' · <b style="color:#38bdf8">쏠림 ▲</b> <b style="color:#fb7185">쏠림 ▼</b> = 한쪽 시장가가 3배 넘게 많았던 자리'
     +' · <b style="color:#ffd84a">★ 자리 + 흡수</b> = SMC 구역·HVN·쏠림 가격 위에서 난 흡수'
+    +' · <b>풋프린트</b> = 1분봉 안 가격별 시장가 매도 × 매수 수량 (흰 테두리 = 그 봉에서 가장 많이 거래된 가격, <b style="color:#38bdf8">파랑</b>·<b style="color:#fb7185">분홍</b> 숫자 = 3배 넘는 쏠림)'
     +' · 모두 참고용, 검증 전'}
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
 const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null,showWalls=true,smcAll=false;
@@ -382,7 +404,7 @@ $('cross').onclick=()=>{crossOn=!crossOn;$('cross').setAttribute('aria-pressed',
 $('live').onclick=()=>{endT=null;centerP=null;colW=0;rowH=5;tip.style.display='none';draw()};
 // 한 줄 요약: 최근 5분 체결 흐름 60% + 지금 호가 불균형 40% (판단 보조, 검증 전)
 function summarize(){
-  const box=$('sum');if(!showFlow||tab!=='chart'){box.hidden=true;return}
+  const box=$('sum');if(!showFlow||footOn||tab!=='chart'){box.hidden=true;return}
   const done=[...bars.values()].filter(r=>r[3]!=='p').sort((a,b)=>a[0]-b[0]);
   const last5=done.slice(-5),vol=last5.reduce((s,r)=>s+r[2],0),flow=vol?last5.reduce((s,r)=>s+r[1],0)/vol:null;
   const ibs=cols.slice(-2).map(c=>c.ib).filter(x=>x!=null),book=ibs.length?ibs.reduce((s,x)=>s+x,0)/ibs.length:null;
@@ -458,6 +480,9 @@ $('wallBtn').onclick=()=>{showWalls=!showWalls;$('wallBtn').setAttribute('aria-p
 $('smcAllBtn').onclick=()=>{smcAll=!smcAll;$('smcAllBtn').setAttribute('aria-pressed',smcAll);draw()};
 for(const [id,flip] of [['tradeBtn',()=>showTrades=!showTrades],['absBtn',()=>showAbs=!showAbs],['liqBtn',()=>showLiqs=!showLiqs],['liqMapBtn',()=>showLiqMap=!showLiqMap],['profBtn',()=>showProf=!showProf],['imbBtn',()=>showImb=!showImb]])
   $(id).onclick=()=>{$(id).setAttribute('aria-pressed',flip());draw()};
+// 풋프린트: 켜면 숫자가 읽히게 1분 칸으로 바꾸고 확대한다
+$('footBtn').onclick=()=>{footOn=!footOn;$('footBtn').setAttribute('aria-pressed',footOn);
+  if(footOn){if(step!==60){document.querySelector('#steps button[data-s="60"]').click()}colW=Math.max(colW,78);rowH=Math.max(rowH,15)}else{colW=0;rowH=5}summarize();draw()};
 $('moreBtn').onclick=()=>{const m=$('more');m.hidden=!m.hidden;$('moreBtn').setAttribute('aria-pressed',!m.hidden);fit()};
 $('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};
