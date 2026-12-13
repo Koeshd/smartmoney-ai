@@ -143,6 +143,10 @@ function draw(){
   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#0e0f12';ctx.fillRect(0,0,W,H);
   if(!meta)return;
   const v=view(),{x1,y1,sm,b,x,y}=v;
+  // 그려진 글자의 자리를 모두 적어 둔다: 맨 마지막에 그리는 IV Wall 이름표가 빈 곳을 찾아 들어가도록
+  const texts=[],ivLabels=[],rawText=CanvasRenderingContext2D.prototype.fillText;
+  ctx.fillText=function(t,X,Y){const w=ctx.measureText(t).width,h=(parseInt((ctx.font.match(/(\d+)px/)||[0,12])[1])||12)+4,al=ctx.textAlign,bl=ctx.textBaseline;
+    texts.push([al==='center'?X-w/2:al==='right'||al==='end'?X-w:X,bl==='middle'?Y-h/2:bl==='top'||bl==='hanging'?Y:Y-h,w,h]);rawText.call(ctx,t,X,Y)};
   if(!cols.length){ctx.fillStyle='#868b98';ctx.font='13px sans-serif';ctx.textAlign='left';ctx.fillText('호가 기록을 모으는 중이에요 (10초마다 한 칸)',14,24)}
   const tL=v.tAt(0)-sm,tR=v.rT;const vis=cols.filter(c=>c.t>=tL&&c.t<=tR);
   const rTop=Math.ceil(v.pAt(0)/b)+1,rBot=Math.floor(v.pAt(y1)/b)-1,nR=Math.max(1,rTop-rBot+1);
@@ -253,10 +257,9 @@ function draw(){
       const ya=y(Math.max(inner,outer)),yb=y(Math.min(inner,outer)),yi=y(inner);if(yb<0||ya>y1)continue;
       ctx.fillStyle='rgba('+rgb+','+(strong?.2:.11)+')';ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));
       ctx.strokeStyle=c;ctx.lineWidth=strong?2:1;ctx.setLineDash(strong?[10,4,2,4]:[4,4]);ctx.beginPath();ctx.moveTo(xa,yi);ctx.lineTo(x1,yi);ctx.stroke();ctx.setLineDash([]);ctx.lineWidth=1;
-      const t=nm+' '+Math.min(inner,outer).toFixed(1)+'~'+Math.max(inner,outer).toFixed(1);ctx.font=(strong?'600 ':'')+'11px ui-monospace,Menlo,monospace';const tw=ctx.measureText(t).width+8,ty=Math.max(8,Math.min(y1-8,(ya+yb)/2));
-      ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(xa+2,ty-7,tw,14);ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillStyle=c;ctx.fillText(t,xa+6,ty)}
+      ivLabels.push({t:nm+' '+Math.min(inner,outer).toFixed(1)+'~'+Math.max(inner,outer).toFixed(1),font:(strong?'600 ':'')+'11px ui-monospace,Menlo,monospace',c,xa,ty:Math.max(9,Math.min(y1-9,(ya+yb)/2))})}
       const yy=y(w.base);if(yy>=0&&yy<=y1){ctx.strokeStyle='rgba(232,234,240,.45)';ctx.setLineDash([2,5]);ctx.beginPath();ctx.moveTo(xa,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
-        ctx.font='10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.textBaseline='bottom';ctx.fillStyle='rgba(232,234,240,.7)';ctx.fillText('IV 기준가 '+w.base.toFixed(1),xa+6,yy-2)}}}
+        ivLabels.push({t:'IV 기준가 '+w.base.toFixed(1),font:'10px ui-monospace,Menlo,monospace',c:'rgba(232,234,240,.8)',xa,ty:Math.max(9,Math.min(y1-9,yy-8))})}}}
   const absLabels=[];
   if(showAbs)for(const a of meta.absorbs||[]){const m=Math.floor((a.t-1)/60000)*60000,k=candles.get(m),xa=x(m),cx=xa+span/2;if(cx<0||cx>x1)continue;
     const at=levelAt(a),col=at?'#ffd84a':'#fff',up=a.side===1,yw=y(a.price);
@@ -357,6 +360,15 @@ function draw(){
       ctx.fillStyle=hi?'#ff6e78':'#4fd1b5';ctx.textAlign='left';ctx.fillText(name+' '+(lv.strong?'강한 ':'약한 ')+(hi?'고점 ':'저점 ')+lv.price.toFixed(2),6,yy+(hi?-8:8));}
     ctx.restore();
   }
+  // IV Wall 이름표: 같은 높이에서 다른 글자·요약 상자와 가장 덜 겹치는 가로 자리를 골라 맨 위에 그린다
+  if(ivLabels.length){const sb=$('sum'),busy=texts.slice();if(sb&&!sb.hidden&&sb.offsetWidth)busy.push([sb.offsetLeft-2,sb.offsetTop-2,sb.offsetWidth+4,sb.offsetHeight+4]);
+    ctx.save();ctx.beginPath();ctx.rect(0,0,x1,y1);ctx.clip();ctx.textAlign='left';ctx.textBaseline='middle';
+    for(const L of ivLabels){ctx.font=L.font;const tw=ctx.measureText(L.t).width+8,lo=Math.max(2,L.xa+2),hi=x1-tw-2;if(hi<lo)continue;
+      const cover=X=>{let a=0;for(const r of busy){const ox=Math.min(X+tw,r[0]+r[2])-Math.max(X,r[0]),oy=Math.min(L.ty+8,r[1]+r[3])-Math.max(L.ty-8,r[1]);if(ox>0&&oy>0)a+=ox*oy}return a};
+      let best=lo,bc=cover(lo);for(let X=lo+12;bc>0&&X<=hi;X+=12){const cvr=cover(X);if(cvr<bc){bc=cvr;best=X}}
+      ctx.fillStyle='rgba(16,17,21,.88)';ctx.fillRect(best,L.ty-7,tw,14);ctx.fillStyle=L.c;rawText.call(ctx,L.t,best+4,L.ty);busy.push([best,L.ty-7,tw,14])}
+    ctx.restore()}
+  delete ctx.fillText;
   // 십자선: 칸에 딱 맞춰 가격·시간·잔량을 읽는다
   if(crossOn&&cross){
     const ct=Math.floor(cross.t/sm)*sm,row=Math.round(cross.p/b),cx=x(ct)+colW/2,cy=y(row*b);
