@@ -56,7 +56,7 @@ ABSORB_R_WITH = 3.0             # target in stop distances for an absorption in 
 ABSORB_R_AGAINST = 1.0          # and against it (or with no trend yet): take the quick move only
 ABSORB_HOLD_WITH = 60 * 60_000  # a trade still open after this is closed at the price of that moment
 ABSORB_HOLD_AGAINST = 30 * 60_000
-DELTA_CONFIRM = 0.3             # the next 1-minute bar's taker delta must be this share of its volume in the trade's direction
+DELTA_CONFIRM = 0.15            # the next 1-minute bar's taker delta must be this share of its volume in the trade's direction
 ABSORB_FEE = 0.064              # % round trip, taker both sides
 ABSORB_TRADES = 3000            # scored absorptions kept (they outlive the six-hour chart window)
 ABSORB_AFTER_MS = 300_000       # an absorption is scored on the price five minutes later
@@ -754,7 +754,7 @@ class Heatmap:
             tr = trades.get((a['t'], a['side']), {})
             out.append(dict(t=a['t'], price=a['price'], side=a['side'], vol=round(a['vol'], 3), wall=round(a['wall'], 3),
                             x=round(a['x'], 1), ret=ret, level=a.get('level'), stop=a.get('stop'), mid=a['mid'],
-                            with_trend=a.get('with_trend'), status=tr.get('status'), confirmed=tr.get('confirmed'),
+                            with_trend=a.get('with_trend'), status=tr.get('status'), confirmed=tr.get('confirmed'), delta=tr.get('delta'),
                             entry=tr.get('entry'), target=tr.get('target'), entered=tr.get('entered')))
         return out
 
