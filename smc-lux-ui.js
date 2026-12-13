@@ -173,18 +173,22 @@
       ctx.setLineDash([]);
     }
 
+    const fvgLabels = [];
     for (const gap of data.gaps) {                     // FVG: box, 50% line, label
       const a = y(gap.top), b = y(gap.bottom), start = fromLeft(gap.s), color = gap.bias === 1 ? GREEN : RED;
       if (!Number.isFinite(a) || !Number.isFinite(b) || b < top || a > bottom || start >= right) continue;
       ctx.globalAlpha = .16; ctx.fillStyle = color; ctx.fillRect(start, a, right - start, Math.max(1, b - a));
       ctx.globalAlpha = .7; ctx.strokeStyle = color; ctx.setLineDash([4, 3]);
       ctx.beginPath(); ctx.moveTo(start, y(gap.mid)); ctx.lineTo(right, y(gap.mid)); ctx.stroke(); ctx.setLineDash([]);
-      if (b - a >= 9) text('FVG ' + (gap.bias === 1 ? '▲' : '▼'), right - 4, (a + b) / 2, color, 'right');
+      if (b - a >= 9) fvgLabels.push([gap, (a + b) / 2, color]);
       ctx.globalAlpha = 1;
     }
 
-    const labelled = new Set();
-    for (const block of data.blocks) {                 // order blocks, newest first: only the newest per kind and side is labelled
+    // Price labels: every box that is tall enough says its range, unless the label would sit on another one.
+    const money = value => value.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const range = (low, high) => money(low) + '–' + money(high);
+    const taken = [], room = ty => { if (taken.some(used => Math.abs(used - ty) < 11)) return false; taken.push(ty); return true; };
+    for (const block of data.blocks) {                 // order blocks, newest first
       const a = y(block.high), b = y(block.low), start = fromLeft(block.s), key = block.kind + ':' + block.bias;
       if (!Number.isFinite(a) || !Number.isFinite(b) || b < top || a > bottom || start >= right) continue;
       ctx.fillStyle = blockFill[key]; ctx.fillRect(start, a, right - start, Math.max(2, b - a));
@@ -192,11 +196,15 @@
         ctx.strokeStyle = block.bias === 1 ? 'rgba(49,121,245,.8)' : 'rgba(214,64,78,.8)';
         ctx.strokeRect(start + .5, a + .5, right - start - 1, Math.max(2, b - a) - 1);
       }
-      if (!labelled.has(key)) {
-        labelled.add(key);
-        text((block.kind === 'swing' ? 'Swing OB ' : 'OB ') + (block.bias === 1 ? '▲' : '▼'), right - 4, (a + b) / 2,
+      const ty = Math.max(top + 6, Math.min(bottom - 6, (a + b) / 2));
+      if (room(ty)) {
+        text((block.kind === 'swing' ? 'Swing OB ' : 'OB ') + (block.bias === 1 ? '▲ ' : '▼ ') + range(block.low, block.high), right - 4, ty,
           block.bias === 1 ? '#8fb6ff' : '#ff9aa2', 'right');
       }
+    }
+
+    for (const [gap, ty, color] of fvgLabels) {        // FVG labels after the order blocks, which matter more
+      if (room(ty)) { ctx.globalAlpha = .8; text('FVG ' + (gap.bias === 1 ? '▲ ' : '▼ ') + range(gap.bottom, gap.top), right - 4, ty, color, 'right'); ctx.globalAlpha = 1; }
     }
 
     for (const event of data.events) {                 // BOS / CHoCH

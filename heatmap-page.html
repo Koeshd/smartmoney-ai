@@ -370,7 +370,7 @@ function draw(){
       ctx.setLineDash(z.dash?[4,3]:[]);ctx.strokeStyle='rgba('+col+','+(z.a>.1?.95:.7)+')';
       if(z.hi>z.lo){ctx.fillStyle='rgba('+col+','+z.a+')';ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));ctx.strokeRect(xa+.5,ya+.5,x1-xa-1,Math.max(2,yb-ya)-1);}
       else{ctx.beginPath();ctx.moveTo(xa,ya);ctx.lineTo(x1,ya);ctx.stroke();}
-      ctx.setLineDash([]);const ly=Math.max(8,Math.min(y1-8,z.hi>z.lo?(ya+yb)/2:ya-7));if(!free(ly))continue;ctx.fillStyle='rgba('+col+',1)';ctx.textAlign='right';ctx.fillText(name+' '+z.nm+' '+(z.up?'▲':'▼'),x1-6,ly);}
+      ctx.setLineDash([]);const ly=Math.max(8,Math.min(y1-8,z.hi>z.lo?(ya+yb)/2:ya-7));if(!free(ly))continue;ctx.fillStyle='rgba('+col+',1)';ctx.textAlign='right';ctx.fillText(name+' '+z.nm+' '+(z.up?'▲':'▼')+(z.hi>z.lo?' '+z.lo.toFixed(1)+'–'+z.hi.toFixed(1):''),x1-6,ly);}
     // 화면 밖 자리: 위·아래로 가장 가까운 것을 가장자리에 글로 알려 준다
     if(smc.close&&y(smc.close)>=0&&y(smc.close)<=y1){let upz=null,dnz=null;const pc=smc.close;
       for(const z of zs){if(y(z.lo)<0&&(!upz||z.lo<upz.lo))upz=z;if(y(z.hi)>y1&&(!dnz||z.hi>dnz.hi))dnz=z;}

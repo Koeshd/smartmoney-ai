@@ -6973,7 +6973,7 @@ details.archive > .archive-body { padding:10px; display:grid; gap:12px; }
 <script defer src="/assets/harmonic-detector-ui.js?v=50132"></script>
 <script defer src="/assets/knn-navigator-ui.js?v=50131"></script>
 <script defer src="/assets/ai-follow-ui.js?v=50132"></script>
-<script defer src="/assets/smc-lux-ui.js?v=50137"></script>
+<script defer src="/assets/smc-lux-ui.js?v=50138"></script>
 </head><body data-symbol="__MARKET_SYMBOL__">
 <header class="terminal-header">
   <div class="terminal-brand"><span class="logo" aria-hidden="true">◈</span><h1>SmartMoney <b>SMC</b></h1></div>
