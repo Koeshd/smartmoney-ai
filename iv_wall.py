@@ -59,13 +59,14 @@ def dvol_provider(fetch=None,clock=time.time):
 
 Z={68:1.0,80:1.282,90:1.645,95:1.96}
 DAY_MS=86_400_000
+WINDOW_MS=4*3_600_000      # the chart walls are recomputed every 4 hours (01, 05, 09, 13, 17, 21 h in Korea)
 
 def walls(price,iv,days=1.0,basis=365,confidence=90):
     """Same formula as iv-wall-calc.js: 1σ = S × σ × √(days / basis), wall = S ± z × 1σ."""
     sigma1=price*iv/100*math.sqrt(days/basis);move=Z[confidence]*sigma1
     outer=Z[95]*sigma1      # the wall is drawn as a zone from the chosen confidence out to 95%
     return dict(base=price,iv=iv,confidence=confidence,sigma1=sigma1,upper=price+move,lower=price-move,upper68=price+sigma1,lower68=price-sigma1,
-                upper95=price+outer,lower95=price-outer)
+                upper80=price+Z[80]*sigma1,lower80=price-Z[80]*sigma1,upper95=price+outer,lower95=price-outer)
 
 def live_price(e,clock=time.time):
     """The engine's live price, or None when it is missing or older than FRESH_MS."""
@@ -74,40 +75,46 @@ def live_price(e,clock=time.time):
     return float(price) if 0<=clock()*1000-live.get('ts',0)<FRESH_MS else None
 
 class DailyWalls:
-    """Today's IV Wall for each followed coin, shown on its heatmap chart: base = the day's opening price
-    (00:00 UTC, 09:00 in Korea), IV = Deribit DVOL when first computed that day, 1 day, 365-day year.
-    The wall is the zone from the 90% line out to the 95% line. Fixed for the day once computed; kept in memory only.
+    """The current IV Wall for each followed coin, shown on its heatmap chart. A whole day's range is too wide to
+    trade inside, so the walls cover 4-hour windows: base = the window's opening price, IV = Deribit DVOL when
+    first computed in that window, period 4 hours, 365-day year. Two zones on each side: the inner wall from the
+    68% line (1σ) to the 80% line, the outer wall from the 90% line to the 95% line. Kept in memory only.
 
-    on_touch(engine, side, levels, price) is called when the price reaches a wall: side -1 at the upper wall
-    (fade = short), 1 at the lower wall (fade = long). One call per touch: the side re-arms only after the price
-    has come back inside the 68% line. A price already past the wall when first seen (after a restart) is not a touch."""
+    on_touch(engine, side, levels, price, tier) is called when the price reaches a wall: side -1 above
+    (fade = short), 1 below (fade = long); tier 1 = inner wall, 2 = outer wall. One call per touch: it re-arms
+    only after the price has come back within half a σ of the base. A price already past a wall when first seen
+    (after a restart) is not a touch."""
     def __init__(self,engines,iv_provider,clock=time.time,on_touch=None):
         self.engines=engines;self.iv_provider=iv_provider;self.clock=clock;self.on_touch=on_touch;self.levels={};self.armed={}
     def day_open(self,e,day):
-        """The day's opening price: the close of the last hour of the day before (known the moment the day starts)."""
+        """The window's opening price: the close of the hour before it (known the moment the window starts)."""
         for row in e.rows(60,None,30):
             if row['s']==day-3_600_000:return row['c']
         return None
     def touch(self,symbol,e,w):
         price=live_price(e,self.clock)
         if price is None:return
-        key=(symbol,w['day']);armed=self.armed.get(key)
+        key=(symbol,w['day']);armed=self.armed.get(key);off=(price-w['base'])/w['sigma1'];side=-1 if off>0 else 1
+        tier=2 if abs(off)>=Z[w['confidence']] else 1 if abs(off)>=1 else 0
         if armed is None:
-            self.armed={key:{-1:price<w['upper'],1:price>w['lower']},**{k:v for k,v in self.armed.items() if k[0]!=symbol}};return
-        if w['lower68']<price<w['upper68']:armed[-1]=armed[1]=True;return
-        side=-1 if price>=w['upper'] else 1 if price<=w['lower'] else 0
-        if side and armed[side]:
-            armed[side]=False
-            if self.on_touch:self.on_touch(e,side,w,price)
+            armed={(sd,tr):not (sd==side and tier>=tr) for sd in (-1,1) for tr in (1,2)}
+            self.armed={key:armed,**{k:v for k,v in self.armed.items() if k[0]!=symbol}};return
+        if abs(off)<=.5:
+            for k in armed:armed[k]=True
+            return
+        if tier and armed[side,tier]:
+            for tr in range(1,tier+1):armed[side,tr]=False       # reaching the outer wall also uses up the inner one
+            if self.on_touch:self.on_touch(e,side,w,price,tier)
     async def refresh(self):
-        day=int(self.clock()*1000)//DAY_MS*DAY_MS
+        day=int(self.clock()*1000)//WINDOW_MS*WINDOW_MS
         for symbol,e in self.engines.items():
             found=self.levels.get(symbol)
             if found is None or found['day']!=day:
                 found=None;base=self.day_open(e,day)
                 if base and base>0:
                     iv=((await self.iv_provider(symbol)) or {}).get('iv')
-                    if iv:found=self.levels[symbol]=dict(walls(float(base),float(iv)),day=day,until=day+DAY_MS,source='Deribit DVOL')
+                    if iv:found=self.levels[symbol]=dict(walls(float(base),float(iv),WINDOW_MS/DAY_MS),day=day,until=day+WINDOW_MS,
+                                                         hours=WINDOW_MS//3_600_000,source='Deribit DVOL')
             heat=getattr(e,'heat',None)
             if heat is not None:heat.ivwall=found
             if found:self.touch(symbol,e,found)

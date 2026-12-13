@@ -247,16 +247,16 @@ function draw(){
   // 흡수는 그 일이 난 1분봉에 붙인다: 봉을 세로 띠로 밝히고, 롱이면 봉 저점 바로 아래 ▲, 숏이면 고점 바로 위 ▼, 벽 가격에 짧은 굵은 선
   // 오늘의 IV Wall: 09:00 시가와 Deribit IV 로 계산한 하루 예상 범위. 굵은 점선 = 90%, 가는 점선 = 68%
   if(showIv&&meta.ivwall&&!footOn){const w=meta.ivwall,xa=Math.max(0,x(w.day));
-    // Wall 구역: 90% 선에서 95% 선까지 상자. 위 = 숏 자리(분홍), 아래 = 롱 자리(연두)
-    if(xa<=x1)for(const [inner,outer,nm,c,fill] of [[w.upper,w.upper95,'IV 상단 Wall','#ff9aa5','rgba(255,154,165,.16)'],[w.lower,w.lower95,'IV 하단 Wall','#7fe6c6','rgba(127,230,198,.16)']]){
+    // Wall 구역 상자: 안쪽 = 68%~80%, 바깥 = 90%~95%. 위 = 숏 자리(분홍), 아래 = 롱 자리(연두). 가운데 점선 = 기준가(구간 시가)
+    if(xa<=x1){for(const [inner,outer,nm,c,rgb,strong] of [[w.upper68,w.upper80,'IV 상단 안쪽','#ff9aa5','255,154,165',0],[w.upper,w.upper95,'IV 상단 바깥','#ff9aa5','255,154,165',1],
+        [w.lower68,w.lower80,'IV 하단 안쪽','#7fe6c6','127,230,198',0],[w.lower,w.lower95,'IV 하단 바깥','#7fe6c6','127,230,198',1]]){
       const ya=y(Math.max(inner,outer)),yb=y(Math.min(inner,outer)),yi=y(inner);if(yb<0||ya>y1)continue;
-      ctx.fillStyle=fill;ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));
-      ctx.strokeStyle=c;ctx.lineWidth=2;ctx.setLineDash([10,4,2,4]);ctx.beginPath();ctx.moveTo(xa,yi);ctx.lineTo(x1,yi);ctx.stroke();ctx.setLineDash([]);ctx.lineWidth=1;
-      const t=nm+' '+Math.min(inner,outer).toFixed(1)+'~'+Math.max(inner,outer).toFixed(1);ctx.font='600 11px ui-monospace,Menlo,monospace';const tw=ctx.measureText(t).width+8,ty=Math.max(8,Math.min(y1-8,(ya+yb)/2));
+      ctx.fillStyle='rgba('+rgb+','+(strong?.2:.11)+')';ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));
+      ctx.strokeStyle=c;ctx.lineWidth=strong?2:1;ctx.setLineDash(strong?[10,4,2,4]:[4,4]);ctx.beginPath();ctx.moveTo(xa,yi);ctx.lineTo(x1,yi);ctx.stroke();ctx.setLineDash([]);ctx.lineWidth=1;
+      const t=nm+' '+Math.min(inner,outer).toFixed(1)+'~'+Math.max(inner,outer).toFixed(1);ctx.font=(strong?'600 ':'')+'11px ui-monospace,Menlo,monospace';const tw=ctx.measureText(t).width+8,ty=Math.max(8,Math.min(y1-8,(ya+yb)/2));
       ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(xa+2,ty-7,tw,14);ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillStyle=c;ctx.fillText(t,xa+6,ty)}
-    for(const [p,c] of [[w.upper68,'#ff9aa5'],[w.lower68,'#7fe6c6']]){const yy=y(p);if(yy<0||yy>y1||xa>x1)continue;
-      ctx.strokeStyle=c;ctx.globalAlpha=.6;ctx.setLineDash([3,4]);ctx.beginPath();ctx.moveTo(xa,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
-      ctx.font='10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.textBaseline='bottom';ctx.fillStyle=c;ctx.fillText('IV 68% '+p.toFixed(1),xa+6,yy-2);ctx.globalAlpha=1}}
+      const yy=y(w.base);if(yy>=0&&yy<=y1){ctx.strokeStyle='rgba(232,234,240,.45)';ctx.setLineDash([2,5]);ctx.beginPath();ctx.moveTo(xa,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
+        ctx.font='10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.textBaseline='bottom';ctx.fillStyle='rgba(232,234,240,.7)';ctx.fillText('IV 기준가 '+w.base.toFixed(1),xa+6,yy-2)}}}
   const absLabels=[];
   if(showAbs)for(const a of meta.absorbs||[]){const m=Math.floor((a.t-1)/60000)*60000,k=candles.get(m),xa=x(m),cx=xa+span/2;if(cx<0||cx>x1)continue;
     const at=levelAt(a),col=at?'#ffd84a':'#fff',up=a.side===1,yw=y(a.price);
@@ -381,7 +381,7 @@ function draw(){
 // 흡수가 난 가격이 어떤 자리 위인지: 거래 몰린 가격(HVN), 쏠림 가격, SMC Swing OB·고저점 순서로 찾는다 (가격의 0.05% 또는 2칸 안)
 // 차트를 그릴 때마다 지금 자리로 다시 붙인다 (예전 흡수에도 이름이 붙음)
 function levelAt(a){if(!meta)return null;const tol=Math.max(2*meta.bin,a.price*.0005),p=a.price;
-  {const w=meta.ivwall;if(w&&a.t>=w.day&&a.t<w.until&&((a.side===-1&&p>=w.upper-tol&&p<=w.upper95+tol)||(a.side===1&&p>=w.lower95-tol&&p<=w.lower+tol)))return 'IV Wall'}
+  {const w=meta.ivwall;if(w&&a.t>=w.day&&a.t<w.until&&((a.side===-1&&p>=w.upper68-tol&&p<=w.upper95+tol)||(a.side===1&&p>=w.lower95-tol&&p<=w.lower68+tol)))return 'IV Wall'}
   for(const h of meta.profile?.hvn||[])if(Math.abs(h-p)<=tol)return 'HVN';
   for(const g of meta.imbalances||[])if(g.t<a.t&&p>=g.lo-tol&&p<=g.hi+tol)return '쏠림';
   if(smc&&smc.status==='ready'){for(const o of smc.blocks||[])if((smcAll||o.kind==='swing')&&p>=o.low-tol&&p<=o.high+tol&&o.s<=a.t)return o.kind==='swing'?'Swing OB':'OB';
@@ -405,7 +405,7 @@ function legend(){if(!meta)return;absStats();const sc=meta.absorb_score||{n:0},l
     +' · <b style="color:#38bdf8">쏠림 ▲</b> <b style="color:#fb7185">쏠림 ▼</b> = 한쪽 시장가가 3배 넘게 많았던 자리'
     +' · <b style="color:#ffd84a">★ 자리 + 흡수</b> = IV Wall·SMC 구역·HVN·쏠림 가격 위에서 난 흡수'
     +' · <b>풋프린트</b> = 1분봉 안 가격별 시장가 매도 × 매수 수량 (흰 테두리 = 그 봉에서 가장 많이 거래된 가격, <b style="color:#38bdf8">파랑</b>·<b style="color:#fb7185">분홍</b> 숫자 = 3배 넘는 쏠림)'
-    +(meta.ivwall?' · <b style="color:#ff9aa5">▒</b><b style="color:#7fe6c6">▒</b> 오늘의 IV Wall (09:00 시가 '+meta.ivwall.base.toFixed(1)+' · IV '+meta.ivwall.iv+'% · 하루 90% 범위 <b>'+meta.ivwall.lower.toFixed(1)+' ~ '+meta.ivwall.upper.toFixed(1)+'</b>, 상자 = 90%~95% 구역 = 반대매매 자리, 가는 선 68%) <a href="/iv-wall" style="color:#7fc8ff">계산기</a>':'')
+    +(meta.ivwall?' · <b style="color:#ff9aa5">▒</b><b style="color:#7fe6c6">▒</b> IV Wall ('+(meta.ivwall.hours||4)+'시간마다 새로 계산 · 구간 시가 '+meta.ivwall.base.toFixed(1)+' · IV '+meta.ivwall.iv+'% · 안쪽 상자 = 68%~80%, 바깥 상자 = 90%~95% · 위는 숏, 아래는 롱 반대매매 자리) <a href="/iv-wall" style="color:#7fc8ff">계산기</a>':'')
     +' · 모두 참고용, 검증 전'}
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
 const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null,showWalls=true,smcAll=false;

@@ -84,7 +84,7 @@ class RouteTest(unittest.TestCase):
     def test_daily_walls(self):
         w = iv_wall.walls(25_000, 20)
         self.assertEqual((round(w['sigma1']), round(w['upper']), round(w['lower'])), (262, 25431, 24569))
-        day = 1_800_000_000_000 // iv_wall.DAY_MS * iv_wall.DAY_MS
+        day = 1_800_000_000_000 // iv_wall.WINDOW_MS * iv_wall.WINDOW_MS
         t = [(day + 3 * 3_600_000) / 1000]; asked = []
         heat = SimpleNamespace(ivwall=None)
         rows = [dict(s=day - 7_200_000, c=24_900.0), dict(s=day - 3_600_000, c=25_000.0), dict(s=day, c=25_100.0)]
@@ -93,32 +93,37 @@ class RouteTest(unittest.TestCase):
         d = iv_wall.DailyWalls(dict(BTCUSDT=e), iv, lambda: t[0])
         async def go():
             await d.refresh(); await d.refresh()
-            self.assertEqual(asked, ['BTCUSDT'])                      # fixed for the day
-            self.assertEqual(round(heat.ivwall['upper']), 25431); self.assertEqual(heat.ivwall['day'], day)
-            t[0] += 86_400; rows[:] = [dict(s=day + iv_wall.DAY_MS + 3_600_000, c=1.0)]     # new day, the hour before it is missing
+            self.assertEqual(asked, ['BTCUSDT'])                      # fixed for the window
+            self.assertAlmostEqual(heat.ivwall['sigma1'], 25_000 * .2 * (4 / 24 / 365) ** .5); self.assertEqual(heat.ivwall['day'], day)
+            self.assertEqual(heat.ivwall['until'] - day, 4 * 3_600_000)
+            t[0] += 4 * 3600; rows[:] = [dict(s=day + iv_wall.WINDOW_MS + 3_600_000, c=1.0)]     # new day, the hour before it is missing
             await d.refresh(); self.assertIsNone(heat.ivwall)
         asyncio.run(go())
 
     def test_touch_alerts(self):
-        day = 1_800_000_000_000 // iv_wall.DAY_MS * iv_wall.DAY_MS
-        t = [(day + 3_600_000) / 1000]; hits = []
+        day = 1_800_000_000_000 // iv_wall.WINDOW_MS * iv_wall.WINDOW_MS
+        t = [(day + 60_000) / 1000]; hits = []
         e = SimpleNamespace(heat=SimpleNamespace(ivwall=None), connected=True, live={}, rows=lambda tf, cut, n: [dict(s=day - 3_600_000, c=25_000.0)])
-        async def iv(symbol): return dict(iv=20.0)
-        d = iv_wall.DailyWalls(dict(BTCUSDT=e), iv, lambda: t[0], on_touch=lambda e, side, w, price: hits.append((side, price)))
+        async def iv(symbol): return dict(iv=49.0)       # 4-hour 1σ = 25,000 × .49 × √(4/24/365) ≈ 261.7
+        d = iv_wall.DailyWalls(dict(BTCUSDT=e), iv, lambda: t[0], on_touch=lambda e, side, w, price, tier: hits.append((side, tier, price)))
         async def at(price):
             t[0] += 10; e.live = dict(price=price, ts=t[0] * 1000); await d.refresh()
         async def go():
-            for p in (25_000, 25_300, 25_440, 25_500, 25_300, 25_450): await at(p)     # upper wall is 25,430.5
-            self.assertEqual(hits, [(-1, 25_440)])                                      # no repeat until back inside 68%
-            for p in (25_100, 25_435, 24_500, 24_400): await at(p)
-            self.assertEqual(hits, [(-1, 25_440), (-1, 25_435), (1, 24_500)])
-            e.live = dict(price=30_000, ts=0); await d.refresh()                        # stale price: ignored
-            self.assertEqual(len(hits), 3)
-            w = e.heat.ivwall; self.assertGreater(w['upper95'], w['upper']); self.assertLess(w['lower95'], w['lower'])
-            # after a restart with the price already past the wall: not a touch
+            for p in (25_000, 25_200, 25_270, 25_300, 25_200, 25_280): await at(p)      # inner wall (1σ) at ≈25,261.7
+            self.assertEqual(hits, [(-1, 1, 25_270)])                                    # no repeat until back near the base
+            await at(25_440); self.assertEqual(hits[-1], (-1, 2, 25_440))                # outer wall (90%) at ≈25,430.5
+            for p in (25_100, 25_435, 25_300): await at(p)                               # outer first: the inner one is used up too
+            self.assertEqual(hits[2:], [(-1, 2, 25_435)])
+            await at(24_700); self.assertEqual(hits[-1], (1, 1, 24_700))
+            e.live = dict(price=30_000, ts=0); await d.refresh()                         # stale price: ignored
+            self.assertEqual(len(hits), 4)
+            w = e.heat.ivwall; self.assertGreater(w['upper95'], w['upper']); self.assertGreater(w['upper80'], w['upper68'])
+            # after a restart with the price already past a wall: not a touch
             hits.clear(); fresh = iv_wall.DailyWalls(dict(BTCUSDT=e), iv, lambda: t[0], on_touch=lambda *a: hits.append(a))
-            e.live = dict(price=25_600, ts=t[0] * 1000); await fresh.refresh(); await fresh.refresh()
+            e.live = dict(price=25_300, ts=t[0] * 1000); await fresh.refresh(); await fresh.refresh()
             self.assertEqual(hits, [])
+            e.live = dict(price=25_440, ts=t[0] * 1000); await fresh.refresh()           # but the outer wall can still fire
+            self.assertEqual(len(hits), 1)
         asyncio.run(go())
 
     def test_wall_names_an_absorption_and_alert_text(self):
@@ -127,16 +132,18 @@ class RouteTest(unittest.TestCase):
         t = int(heat.clock() * 1000); day = t // iv_wall.DAY_MS * iv_wall.DAY_MS
         w = heat.ivwall = dict(iv_wall.walls(25_000.0, 20.0), day=day, until=day + iv_wall.DAY_MS)
         self.assertEqual(heat.level_at(w['upper'] + 20, t, -1), 'IV Wall')      # short absorption in the upper zone
+        self.assertEqual(heat.level_at(w['upper68'] + 5, t, -1), 'IV Wall')
         self.assertNotEqual(heat.level_at(w['upper'] + 20, t, 1), 'IV Wall')    # a long there is not a fade
         self.assertEqual(heat.level_at(w['lower'] - 20, t, 1), 'IV Wall')
         self.assertNotEqual(heat.level_at(25_000.0, t, -1), 'IV Wall')
         self.assertNotEqual(heat.level_at(w['upper'] + 20, t + iv_wall.DAY_MS, -1), 'IV Wall')
         self.assertIn('IV Wall', heat.trade_stats()['kinds'])
         text = app.ivwall_touch_text(SimpleNamespace(symbol='BTCUSDT'), -1, w, 25_440.0)
-        self.assertTrue(text.startswith('🔴 SHORT (숏) · BTCUSDT · IV Wall\n상단 IV Wall 도달'))
+        self.assertTrue(text.startswith('🔴 SHORT (숏) · BTCUSDT · IV Wall\n상단 바깥 IV Wall 도달'), text)
+        self.assertIn('Wall 구역 25,261.71 ~ 25,335.51', app.ivwall_touch_text(SimpleNamespace(symbol='BTCUSDT'), -1, w, 25_270.0, 1))
         self.assertIn('Wall 구역 25,430.52 ~ 25,512.96', text)
         self.assertIn('🧱 IV Wall 도달', app.telegram_payload('1', app.RESEARCH_ALERT_PREFIX['ivwall'] + text)['text'])
-        self.assertIn('하단 IV Wall 도달', app.ivwall_touch_text(SimpleNamespace(symbol='BTCUSDT'), 1, w, 24_560.0))
+        self.assertIn('하단 바깥 IV Wall 도달', app.ivwall_touch_text(SimpleNamespace(symbol='BTCUSDT'), 1, w, 24_560.0))
 
 
 if __name__ == '__main__':

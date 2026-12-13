@@ -651,12 +651,12 @@ class Heatmap:
         return found
 
     def level_at(self, price, t, side=0):
-        """'IV Wall' when the wall sits in today's IV Wall zone on the fading side (short at the upper wall, long at the
+        """'IV Wall' when the wall sits between the current IV Wall's 68% and 95% lines on the fading side (short at the upper wall, long at the
         lower one); else 'HVN' or '쏠림 가격' when the price sits on a high-volume node or on an imbalance level that formed before t."""
         tol = max(2 * self.m.bin, price * 0.0005)
         w = self.ivwall
-        if w and w['day'] <= t < w['until'] and ((side == -1 and w['upper'] - tol <= price <= w['upper95'] + tol)
-                                                 or (side == 1 and w['lower95'] - tol <= price <= w['lower'] + tol)):
+        if w and w['day'] <= t < w['until'] and ((side == -1 and w['upper68'] - tol <= price <= w['upper95'] + tol)
+                                                 or (side == 1 and w['lower95'] - tol <= price <= w['lower68'] + tol)):
             return 'IV Wall'
         # The whole profile counts, the absorption's own volume included (the owner asked for this on 2026-12-13).
         if any(abs(h - price) <= tol for h in self.profile(t - PROFILE_MS)['hvn']):
