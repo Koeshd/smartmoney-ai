@@ -22,10 +22,9 @@ def engine_price_provider(engines,clock=time.time):
     async def provider(symbol):
         e=engines.get(symbol)
         if e is None:return None
-        live=getattr(e,'live',None) or {};price=live.get('price');age=clock()*1000-live.get('ts',0)
-        if not getattr(e,'connected',False) or not isinstance(price,(int,float)) or not math.isfinite(price) or price<=0 or not 0<=age<FRESH_MS:
-            return Quote(price=None,price_note='실시간 가격을 아직 받지 못했습니다. 잠시 뒤 다시 시도하세요.')
-        return Quote(price=float(price),price_source='사이트 실시간 가격')
+        price=live_price(e,clock)
+        if price is None:return Quote(price=None,price_note='실시간 가격을 아직 받지 못했습니다. 잠시 뒤 다시 시도하세요.')
+        return Quote(price=price,price_source='사이트 실시간 가격')
     return provider
 
 DVOL_URL='https://www.deribit.com/api/v2/public/get_volatility_index_data'
@@ -64,19 +63,42 @@ DAY_MS=86_400_000
 def walls(price,iv,days=1.0,basis=365,confidence=90):
     """Same formula as iv-wall-calc.js: 1σ = S × σ × √(days / basis), wall = S ± z × 1σ."""
     sigma1=price*iv/100*math.sqrt(days/basis);move=Z[confidence]*sigma1
-    return dict(base=price,iv=iv,confidence=confidence,sigma1=sigma1,upper=price+move,lower=price-move,upper68=price+sigma1,lower68=price-sigma1)
+    outer=Z[95]*sigma1      # the wall is drawn as a zone from the chosen confidence out to 95%
+    return dict(base=price,iv=iv,confidence=confidence,sigma1=sigma1,upper=price+move,lower=price-move,upper68=price+sigma1,lower68=price-sigma1,
+                upper95=price+outer,lower95=price-outer)
+
+def live_price(e,clock=time.time):
+    """The engine's live price, or None when it is missing or older than FRESH_MS."""
+    live=getattr(e,'live',None) or {};price=live.get('price')
+    if not getattr(e,'connected',False) or not isinstance(price,(int,float)) or not math.isfinite(price) or price<=0:return None
+    return float(price) if 0<=clock()*1000-live.get('ts',0)<FRESH_MS else None
 
 class DailyWalls:
     """Today's IV Wall for each followed coin, shown on its heatmap chart: base = the day's opening price
-    (00:00 UTC, 09:00 in Korea), IV = Deribit DVOL when first computed that day, 1 day, 365-day year, 90% and 68%.
-    Fixed for the day once computed; kept in memory only."""
-    def __init__(self,engines,iv_provider,clock=time.time):
-        self.engines=engines;self.iv_provider=iv_provider;self.clock=clock;self.levels={}
+    (00:00 UTC, 09:00 in Korea), IV = Deribit DVOL when first computed that day, 1 day, 365-day year.
+    The wall is the zone from the 90% line out to the 95% line. Fixed for the day once computed; kept in memory only.
+
+    on_touch(engine, side, levels, price) is called when the price reaches a wall: side -1 at the upper wall
+    (fade = short), 1 at the lower wall (fade = long). One call per touch: the side re-arms only after the price
+    has come back inside the 68% line. A price already past the wall when first seen (after a restart) is not a touch."""
+    def __init__(self,engines,iv_provider,clock=time.time,on_touch=None):
+        self.engines=engines;self.iv_provider=iv_provider;self.clock=clock;self.on_touch=on_touch;self.levels={};self.armed={}
     def day_open(self,e,day):
         """The day's opening price: the close of the last hour of the day before (known the moment the day starts)."""
         for row in e.rows(60,None,30):
             if row['s']==day-3_600_000:return row['c']
         return None
+    def touch(self,symbol,e,w):
+        price=live_price(e,self.clock)
+        if price is None:return
+        key=(symbol,w['day']);armed=self.armed.get(key)
+        if armed is None:
+            self.armed={key:{-1:price<w['upper'],1:price>w['lower']},**{k:v for k,v in self.armed.items() if k[0]!=symbol}};return
+        if w['lower68']<price<w['upper68']:armed[-1]=armed[1]=True;return
+        side=-1 if price>=w['upper'] else 1 if price<=w['lower'] else 0
+        if side and armed[side]:
+            armed[side]=False
+            if self.on_touch:self.on_touch(e,side,w,price)
     async def refresh(self):
         day=int(self.clock()*1000)//DAY_MS*DAY_MS
         for symbol,e in self.engines.items():
@@ -88,7 +110,8 @@ class DailyWalls:
                     if iv:found=self.levels[symbol]=dict(walls(float(base),float(iv)),day=day,until=day+DAY_MS,source='Deribit DVOL')
             heat=getattr(e,'heat',None)
             if heat is not None:heat.ivwall=found
-    async def loop(self,every=60):
+            if found:self.touch(symbol,e,found)
+    async def loop(self,every=10):
         while True:
             try:await self.refresh()
             except asyncio.CancelledError:raise
@@ -110,14 +133,14 @@ class QuoteService:
         if out['iv'] is None and 'iv_note' not in out:out['iv_note']='이 종목은 IV 자동 조회를 지원하지 않습니다. 직접 입력하세요.'
         return out
 
-def add_iv_wall(app,engines=None,service=None,run=False):
+def add_iv_wall(app,engines=None,service=None,run=False,on_touch=None):
     """Routes: /iv-wall (page), /assets/iv-wall-calc.js (calculation), /api/iv-wall/quote?symbol= (data service).
     With run=True it also keeps today's walls on each engine's heatmap."""
     engines=engines or {};dvol=dvol_provider()
     service=service or QuoteService([engine_price_provider(engines),dvol])
     if run:
         async def life(app):
-            task=asyncio.create_task(DailyWalls(engines,dvol).loop())
+            task=asyncio.create_task(DailyWalls(engines,dvol,on_touch=on_touch).loop())
             yield
             task.cancel();await asyncio.gather(task,return_exceptions=True)
         app.cleanup_ctx.append(life)

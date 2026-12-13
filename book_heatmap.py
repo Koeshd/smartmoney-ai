@@ -635,7 +635,7 @@ class Heatmap:
                 last['vol'] = max(last['vol'], taker); last['x'] = max(last['x'], taker / normal)
                 continue
             # Volume node and imbalance level first, a Swing OB only when neither is there.
-            level = self.level_at(wall_price, t) or (self.place_at(wall_price, t) if self.place_at else None)
+            level = self.level_at(wall_price, t, side) or (self.place_at(wall_price, t) if self.place_at else None)
             gap = max(2 * self.m.bin, wall_price * ABSORB_STOP)
             stop = wall_price - side * gap                      # beyond the wall that absorbed the flow
             trend = self.trend_at() if self.trend_at else None
@@ -650,9 +650,14 @@ class Heatmap:
                                     delta=None, entered=None, exit=None, pnl=None, checked=t))
         return found
 
-    def level_at(self, price, t):
-        """'HVN' or '쏠림 가격' when the price sits on a high-volume node or on an imbalance level that formed before t."""
+    def level_at(self, price, t, side=0):
+        """'IV Wall' when the wall sits in today's IV Wall zone on the fading side (short at the upper wall, long at the
+        lower one); else 'HVN' or '쏠림 가격' when the price sits on a high-volume node or on an imbalance level that formed before t."""
         tol = max(2 * self.m.bin, price * 0.0005)
+        w = self.ivwall
+        if w and w['day'] <= t < w['until'] and ((side == -1 and w['upper'] - tol <= price <= w['upper95'] + tol)
+                                                 or (side == 1 and w['lower95'] - tol <= price <= w['lower'] + tol)):
+            return 'IV Wall'
         # The whole profile counts, the absorption's own volume included (the owner asked for this on 2026-12-13).
         if any(abs(h - price) <= tol for h in self.profile(t - PROFILE_MS)['hvn']):
             return 'HVN'
@@ -720,11 +725,11 @@ class Heatmap:
                         mean=round(sum(x['pnl'] for x in done) / n, 4) if n else None)
         every = list(self.trades)
         rows = [x for x in every if x['confirmed']]
-        kind = lambda x: 'SMC' if x['level'] and x['level'] not in ('HVN', '쏠림 가격') else x['level']
+        kind = lambda x: 'SMC' if x['level'] and x['level'] not in ('HVN', '쏠림 가격', 'IV Wall') else x['level']
         out = dict(all=board(rows), with_trend=board([x for x in rows if x['with_trend']]),
                    against=board([x for x in rows if not x['with_trend']]),
                    level=board([x for x in rows if x['level']]), plain=board([x for x in rows if not x['level']]),
-                   kinds={k: board([x for x in rows if kind(x) == k]) for k in ('HVN', '쏠림 가격', 'SMC')},
+                   kinds={k: board([x for x in rows if kind(x) == k]) for k in ('IV Wall', 'HVN', '쏠림 가격', 'SMC')},
                    unconfirmed=board([x for x in every if x['confirmed'] is False]),
                    waiting=sum(x['status'] == 'wait' for x in every), cancelled=sum(x['status'] == 'cancel' for x in every),
                    since=every[0]['t'] if every else None, fee=ABSORB_FEE, r_with=ABSORB_R_WITH, r_against=ABSORB_R_AGAINST,
