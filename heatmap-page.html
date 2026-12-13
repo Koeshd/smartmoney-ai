@@ -245,7 +245,7 @@ function draw(){
   // 흡수: 벽에 시장가가 몰렸는데 못 뚫은 자리. 흰 굵은 선 + 예상 방향
   // 흡수는 그 일이 난 1분봉에 붙인다: 봉을 세로 띠로 밝히고, 롱이면 봉 저점 바로 아래 ▲, 숏이면 고점 바로 위 ▼, 벽 가격에 짧은 굵은 선
   if(showAbs)for(const a of meta.absorbs||[]){const m=Math.floor((a.t-1)/60000)*60000,k=candles.get(m),xa=x(m),cx=xa+span/2;if(cx<0||cx>x1)continue;
-    const at=a.level,col=at?'#ffd84a':'#fff',up=a.side===1,yw=y(a.price);
+    const at=levelAt(a),col=at?'#ffd84a':'#fff',up=a.side===1,yw=y(a.price);
     const yb=k?y(up?k[3]:k[2]):yw,r=at?8:6,Y=yb+(up?r+4:-r-4);if(Y<0||Y>y1)continue;
     ctx.fillStyle=at?'rgba(255,216,74,.13)':'rgba(255,255,255,.09)';ctx.fillRect(xa,0,Math.max(3,span),y1);
     ctx.strokeStyle=col;ctx.lineWidth=at?4:3;ctx.beginPath();ctx.moveTo(xa-2,yw);ctx.lineTo(xa+Math.max(6,span)+2,yw);ctx.stroke();ctx.lineWidth=1;
@@ -356,12 +356,13 @@ function draw(){
   draw.v=v;
 }
 
-// 흡수가 난 가격이 어떤 자리 위인지: SMC 구역, 거래 몰린 가격(HVN), 쏠림 가격 순서로 찾는다 (가격의 0.05% 또는 2칸 안)
+// 흡수가 난 가격이 어떤 자리 위인지: 거래 몰린 가격(HVN), 쏠림 가격, SMC Swing OB·고저점 순서로 찾는다 (가격의 0.05% 또는 2칸 안)
+// 차트를 그릴 때마다 지금 자리로 다시 붙인다 (예전 흡수에도 이름이 붙음)
 function levelAt(a){if(!meta)return null;const tol=Math.max(2*meta.bin,a.price*.0005),p=a.price;
-  if(smc&&smc.status==='ready'){for(const o of smc.blocks||[])if((smcAll||o.kind==='swing')&&p>=o.low-tol&&p<=o.high+tol&&o.s<=a.t)return o.kind==='swing'?'Swing OB':'OB';
-    for(const lv of [smc.high,smc.low])if(lv&&Math.abs(lv.price-p)<=tol)return '고저점'}
   for(const h of meta.profile?.hvn||[])if(Math.abs(h-p)<=tol)return 'HVN';
   for(const g of meta.imbalances||[])if(g.t<a.t&&p>=g.lo-tol&&p<=g.hi+tol)return '쏠림';
+  if(smc&&smc.status==='ready'){for(const o of smc.blocks||[])if((smcAll||o.kind==='swing')&&p>=o.low-tol&&p<=o.high+tol&&o.s<=a.t)return o.kind==='swing'?'Swing OB':'OB';
+    for(const lv of [smc.high,smc.low])if(lv&&Math.abs(lv.price-p)<=tol)return '고저점'}
   return null}
 let showProf=true,showImb=true,showTrades=true,showAbs=true,showLiqs=true,showLiqMap=true;
 function absStats(){const st=meta&&meta.absorb_stats;if(!st)return;

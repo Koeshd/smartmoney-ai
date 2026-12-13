@@ -622,7 +622,8 @@ class Heatmap:
             if last and t - last['t'] <= 120_000 and abs(last['price'] - wall_price) <= 2 * self.m.bin:
                 last['vol'] = max(last['vol'], taker); last['x'] = max(last['x'], taker / normal)
                 continue
-            level = (self.place_at(wall_price, t) if self.place_at else None) or self.level_at(wall_price, t)
+            # Volume node and imbalance level first, a Swing OB only when neither is there.
+            level = self.level_at(wall_price, t) or (self.place_at(wall_price, t) if self.place_at else None)
             gap = max(2 * self.m.bin, wall_price * ABSORB_STOP)
             stop = wall_price - side * gap                      # beyond the wall that absorbed the flow
             entry = col['mid']

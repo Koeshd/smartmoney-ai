@@ -4028,11 +4028,12 @@ async def smc_alert_loop(e):
 ABSORB_SMC_TFS=(15,60,240)   # an absorption counts as 'on a place' for the SMC places of these timeframes
 
 def absorb_place(e,heat,price):
-    """Name of the strong SMC place of ABSORB_SMC_TFS the price sits on, or None."""
+    """Name of the Swing OB of ABSORB_SMC_TFS the price sits on, or None. Only Swing OBs count: the smaller places
+    (Internal OB, FVG, equal highs and lows) are everywhere and would name almost every absorption."""
     tol=max(2*heat.m.bin,price*.0005)
     for tf in ABSORB_SMC_TFS:
         for block in getattr(e,'smc_standing',{}).get(tf,()):
-            if block['low']-tol<=price<=block['high']+tol and not block.get('weak'):
+            if block.get('kind')=='swing' and block['low']-tol<=price<=block['high']+tol:
                 return f"{smc_tf_name(tf)} {block['name']}"
     return None
 

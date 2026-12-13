@@ -143,7 +143,9 @@ class AbsorbAlertTest(unittest.TestCase):
     def test_text_and_level(self):
         import book_heatmap
         heat = book_heatmap.Heatmap(market=book_heatmap.BTC_MARKET)
-        e = SimpleNamespace(symbol='BTCUSDT', smc_standing={15: [dict(low=50_000, high=50_100, name='Swing OB', bias=-1, kind='swing')]})
+        e = SimpleNamespace(symbol='BTCUSDT', smc_standing={15: [dict(low=50_000, high=50_100, name='Internal OB', bias=-1, kind='internal')]})
+        self.assertIsNone(app.absorb_place(e, heat, 50_020.0))      # small places do not name an absorption
+        e.smc_standing[15].append(dict(low=50_000, high=50_100, name='Swing OB', bias=-1, kind='swing'))
         event = dict(t=1_800_000_000_000, price=50_020.0, side=-1, vol=12.3, wall=80.0, x=4.2, mid=50_005.0,
                      level=app.absorb_place(e, heat, 50_020.0), stop=50_045.0, target=49_925.0)
         self.assertEqual(event['level'], '15분 Swing OB')
