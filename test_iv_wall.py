@@ -41,7 +41,7 @@ class RouteTest(unittest.TestCase):
         clock = lambda: 1000.0
         btc = SimpleNamespace(connected=True, live=dict(price=48_500.5, ts=1000_000 - 2000))
         stale = SimpleNamespace(connected=True, live=dict(price=1500.0, ts=1000_000 - 60_000))
-        service = iv_wall.QuoteService([iv_wall.engine_price_provider(dict(BTCUSDT=btc, ETHUSDT=stale), clock), iv_wall.option_iv_provider])
+        service = iv_wall.QuoteService([iv_wall.engine_price_provider(dict(BTCUSDT=btc, ETHUSDT=stale), clock)])
         async def go():
             async with self.client(service=service) as c:
                 d = await (await c.get('/api/iv-wall/quote?symbol=btcusdt')).json()
@@ -60,6 +60,25 @@ class RouteTest(unittest.TestCase):
         async def go():
             d = await iv_wall.QuoteService([broken, iv]).lookup('NQ')
             self.assertEqual(d['iv'], 42.5); self.assertNotIn('iv_note', d); self.assertEqual(d['errors'], ['RuntimeError'])
+        asyncio.run(go())
+
+    def test_dvol(self):
+        t = [1000.0]; calls = []
+        async def fetch(currency, ms):
+            calls.append(currency)
+            if currency == 'ETH': raise asyncio.TimeoutError
+            return dict(result=dict(data=[[ms - 60_000, 66.9, 66.9, 66.8, 66.88], [ms, 66.88, 66.9, 66.7, 66.704]]))
+        provider = iv_wall.dvol_provider(fetch, lambda: t[0])
+        async def go():
+            self.assertIsNone(await provider('NQ'))
+            q = await provider('BTCUSDT')
+            self.assertEqual(q['iv'], 66.7); self.assertIn('DVOL', q['iv_source'])
+            await provider('BTCUSDT'); self.assertEqual(calls, ['BTC'])          # cached for a minute
+            t[0] += 61; await provider('BTCUSDT'); self.assertEqual(calls, ['BTC', 'BTC'])
+            q = await provider('ETHUSDT')
+            self.assertIsNone(q['iv']); self.assertIn('직접 입력', q['iv_note'])
+            d = await iv_wall.QuoteService([provider]).lookup('ETHUSDT')
+            self.assertIn('Deribit', d['iv_note'])
         asyncio.run(go())
 
 
