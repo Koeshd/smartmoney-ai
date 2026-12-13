@@ -637,8 +637,8 @@ class Heatmap:
     def level_at(self, price, t):
         """'HVN' or '쏠림 가격' when the price sits on a high-volume node or on an imbalance level that formed before t."""
         tol = max(2 * self.m.bin, price * 0.0005)
-        # Only minutes that ended before the absorption began: its own volume must not make the node it is said to sit on.
-        if any(abs(h - price) <= tol for h in self.profile(t - KEEP * STEP_MS, t - ABSORB_WINDOW * TAPE_MS)['hvn']):
+        # The whole profile counts, the absorption's own volume included (the owner asked for this on 2026-12-13).
+        if any(abs(h - price) <= tol for h in self.profile(t - KEEP * STEP_MS)['hvn']):
             return 'HVN'
         if any(g['t'] < t and g['lo'] - tol <= price <= g['hi'] + tol for g in self.imbalance_levels()):
             return '쏠림 가격'

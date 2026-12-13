@@ -351,7 +351,7 @@ class OrderFlowExtrasTest(unittest.TestCase):
         self.assertEqual(trade['status'], 'target')
         self.assertAlmostEqual(trade['pnl'], (50_005 - 49_924.98) / 50_005 * 100 - 0.064, places=3)
         stats = heat.trade_stats()
-        self.assertEqual((stats['all']['n'], stats['all']['win'], stats['plain']['n'], stats['level']['n']), (1, 1, 1, 0))
+        self.assertEqual((stats['all']['n'], stats['all']['win'], stats['plain']['n'], stats['level']['n']), (1, 1, 0, 1))
         other = self.heat(); other.restore(heat.snapshot())
         self.assertEqual(other.trade_stats()['all']['n'], 1)
 
