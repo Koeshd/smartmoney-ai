@@ -129,3 +129,56 @@ class SmcLuxTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PineParityTest(unittest.TestCase):
+    def series(self, n, seed=3):
+        import random
+        rnd = random.Random(seed); rows = []; p = 100.
+        for i in range(n):
+            o = p; p *= 1 + rnd.gauss(0, .004)
+            rows.append(dict(s=i * 60_000, o=o, h=max(o, p) * 1.001, l=min(o, p) * .999, c=p, v=1))
+        return rows
+
+    def test_atr_is_na_until_200_bars(self):
+        state = smc_lux.analyze(self.series(150))
+        self.assertFalse(state['atr_ready'])
+        self.assertEqual(state['signals'], [])          # stops need ta.atr
+        self.assertEqual(state['equals'], [])           # EQ comparison with na is false
+        self.assertTrue(smc_lux.analyze(self.series(400))['atr_ready'])
+
+    def test_first_swing_reads_hl_or_lh(self):
+        swings = smc_lux.analyze(self.series(3000))['swings']
+        first_low = next(x for x in swings if x['side'] == smc_lux.BULL)
+        first_high = next(x for x in swings if x['side'] == smc_lux.BEAR)
+        self.assertEqual((first_low['tag'], first_high['tag']), ('HL', 'LH'))
+        self.assertTrue({x['tag'] for x in swings} <= {'HH', 'HL', 'LH', 'LL'})
+
+    def test_htf_bias(self):
+        up = [dict(s=i, o=0, h=5 if i == 10 else 1, l=-1, c=0, v=1) for i in range(30)]
+        self.assertEqual(smc_lux.htf_bias(up), 0)        # no close above the pivot high yet
+        up += [dict(s=30, o=0, h=7, l=-1, c=6, v=1)]
+        self.assertEqual(smc_lux.htf_bias(up), smc_lux.BULL)
+
+    def test_period_levels(self):
+        hour = 3_600_000; day = 24 * hour
+        start = 1_798_675_200_000                        # 2027-01-01 00:00 UTC, a Friday
+        rows = [dict(s=start + k * hour, o=1, h=10 + k, l=5 - k / 100, c=1, v=1) for k in range(48)]
+        levels = smc_lux.period_levels(rows, start + day + 5 * hour)
+        self.assertEqual(levels['day']['high'], 33)
+        self.assertEqual(levels['day']['low'], 5 - 23 / 100)
+        self.assertNotIn('week', levels)                 # the previous week is not stored
+
+    def test_scoreboard_and_build_fields(self):
+        rows = self.series(5000)
+        report = smc_lux.build(rows, 1, htf={15: rows[::15], 60: rows[::60]}, hourly=[])
+        guide = report['guide']
+        stats = guide['stats']
+        self.assertEqual(stats['count'], stats['win'] + stats['loss'])
+        self.assertEqual(set(guide['htf']), {'15', '60'})
+        if guide['checklist']:
+            self.assertEqual(len(guide['checklist']['items']), 5)
+        zones = report['zones']
+        self.assertLess(zones['discount'][0], zones['eq'][0])
+        self.assertLess(zones['eq'][1], zones['premium'][1])
+        self.assertEqual(len(report['colours']), smc_lux.COLOURED_BARS)

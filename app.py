@@ -4001,7 +4001,7 @@ async def smc_alert_loop(e):
                 for tf in TFS:
                     cutoff=bucket(now()-16000,tf);expected=cutoff-tf*60000
                     if states.get(tf,(None,))[0]!=expected:
-                        rows=e.rows(tf,cutoff,5000)
+                        rows=e.rows(tf,cutoff,smc_lux.CANDLE_LIMIT)
                         if not rows or rows[-1]['s']!=expected or len(rows)<smc_lux.MIN_BARS:continue
                         states[tf]=(expected,await asyncio.to_thread(smc_lux.analyze,rows))
                     standing[tf]=smc_lux.zones(states[tf][1])
@@ -6856,7 +6856,7 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
 <script defer src="/assets/harmonic-detector-ui.js?v=50132"></script>
 <script defer src="/assets/knn-navigator-ui.js?v=50131"></script>
 <script defer src="/assets/ai-follow-ui.js?v=50132"></script>
-<script defer src="/assets/smc-lux-ui.js?v=50136"></script>
+<script defer src="/assets/smc-lux-ui.js?v=50137"></script>
 </head><body data-symbol="__MARKET_SYMBOL__">
 <header class="terminal-header">
   <div class="terminal-brand"><span class="logo" aria-hidden="true">◈</span><h1>SmartMoney <b>SMC</b></h1></div>
@@ -8823,7 +8823,7 @@ def add_heatmap(app,run=True,heat=None,brain=None,eth=None,btc=None,btc_heat=Non
 def make_app(e,password='',run=True,*,eth=None):
     app=web.Application(client_max_size=65536);state_cache={}
     chart_models={'trend-detector':(trend_detector.build,420),'harmonic-detector':(harmonic_detector.build,5000),
-                  'knn-navigator':(knn_navigator.build,2200),'ai-follow':(trend_detector.build_follow,420),'smc-lux':(smc_lux.build,5000)}
+                  'knn-navigator':(knn_navigator.build,2200),'ai-follow':(trend_detector.build_follow,420),'smc-lux':(smc_lux.build,smc_lux.CANDLE_LIMIT)}
     chart_study_cache=OrderedDict()
     chart_study_locks={name:asyncio.Lock() for name in chart_models}
     ops_lock=asyncio.Lock()
@@ -8893,7 +8893,12 @@ def make_app(e,password='',run=True,*,eth=None):
                 body=cached[2]
             else:
                 rows=e.rows(tf,cutoff,candle_limit)
-                result=await asyncio.to_thread(model,rows,tf,*args,expected=expected)
+                extra={}
+                if name=='smc-lux':
+                    # the guide's 15m / 1h trend (closed bars only) and the previous day / week / month levels
+                    extra['htf']={h:e.rows(h,bucket(now()-16000,h),300) for h in smc_lux.HTF}
+                    extra['hourly']=e.rows(60,bucket(now()-16000,60),24*70)
+                result=await asyncio.to_thread(model,rows,tf,*args,expected=expected,**extra)
                 result['symbol']=e.symbol
                 body=json.dumps(result,ensure_ascii=False,allow_nan=False)
                 chart_study_cache[key]=(expected,time.monotonic(),body)

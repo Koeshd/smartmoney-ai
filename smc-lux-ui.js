@@ -9,6 +9,12 @@
   const trendText = bias => bias === 1 ? '상승 ▲' : bias === -1 ? '하락 ▼' : '판단 전';
   const trendClass = bias => bias === 1 ? 'pos' : bias === -1 ? 'neg' : '';
 
+  // Off by default, as in the indicator's settings.
+  const OPTIONS = [['zones', 'Premium/Discount 구역'], ['levels', '전일·전주·전월 고저'], ['swings', 'HH/HL/LH/LL'], ['candles', '추세 캔들 색']];
+  const option = key => { try { return localStorage.getItem('smcLuxOpt:' + key) === '1'; } catch { return false; } };
+  const pct = value => (value >= 0 ? '+' : '') + value.toFixed(2) + '%';
+  const ROE = 50;
+
   function mount(panel) {
     if (panel.dataset.ready) return;
     panel.dataset.ready = '1';
@@ -25,14 +31,29 @@
         #smcLuxPanel dd { margin:0; }
         #smcLuxPanel p { margin:6px 0 0; line-height:1.45; }
         #smcLuxPanel .warn { color:#ffb454; }
+        #smcLuxPanel ul { list-style:none; margin:6px 0 0; padding:0; display:grid; gap:2px; }
+        #smcLuxPanel li small { color:var(--mut,#a2a8b3); }
+        #smcLuxPanel .opts { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:8px; }
+        #smcLuxPanel .opts label { display:flex; gap:4px; align-items:center; color:var(--mut,#a2a8b3); }
+        #smcLuxPanel .pos { color:${GREEN}; } #smcLuxPanel .neg { color:${RED}; }
         #smcLuxPanel .tone1 { color:${GREEN}; } #smcLuxPanel .tone-1 { color:${RED}; } #smcLuxPanel .tone2 { color:#ffb454; }
       `;
       document.head.append(style);
     }
+    panel.addEventListener('change', event => {
+      const key = event.target.dataset?.opt;
+      if (!key) return;
+      try { localStorage.setItem('smcLuxOpt:' + key, event.target.checked ? '1' : '0'); } catch {}
+      document.getElementById('smcLux')?.dispatchEvent(new Event('change'));
+    });
     panel.innerHTML = `<h2>SMC 구조 (LuxAlgo 한글판) <small role="status"></small></h2>
       <dl><dt>Swing 추세</dt><dd data-k="swing"></dd><dt>Internal 추세</dt><dd data-k="internal"></dd>
-      <dt>가격 위치</dt><dd data-k="zone"></dd><dt>지금 구역</dt><dd data-k="area"></dd></dl>
+      <dt>① 15분 추세</dt><dd data-k="h15"></dd><dt>② 1시간 추세</dt><dd data-k="h60"></dd>
+      <dt>가격 위치</dt><dd data-k="zone"></dd><dt>지금 구역</dt><dd data-k="area"></dd>
+      <dt>최근 신호</dt><dd data-k="trade"></dd><dt>성적</dt><dd data-k="score"></dd></dl>
       <p data-k="tip"></p><p class="warn" data-k="warn" hidden></p>
+      <p data-k="checkHead" hidden></p><ul data-k="check" hidden></ul>
+      <div class="opts">${OPTIONS.map(([key, label]) => `<label><input type="checkbox" data-opt="${key}"${option(key) ? ' checked' : ''}>${label}</label>`).join('')}</div>
       <p><small>참고용 · 수익이 검증된 규칙이 아닙니다 · 계산 원작 © LuxAlgo (CC BY-NC-SA 4.0)</small></p>`;
   }
 
@@ -60,6 +81,38 @@
     cell('zone').className = guide.zone === 'premium' ? 'neg' : guide.zone === 'discount' ? 'pos' : '';
     cell('area').textContent = { both: 'Bullish · Bearish 구역 겹침', bull: 'Bullish OB / FVG 안', bear: 'Bearish OB / FVG 안', none: '구역 밖' }[guide.area];
     cell('area').className = guide.area === 'bull' ? 'pos' : guide.area === 'bear' ? 'neg' : '';
+    for (const tf of ['15', '60']) {
+      const bias = guide.htf?.[tf];
+      cell('h' + tf).textContent = bias === undefined ? '데이터 부족' : trendText(bias);
+      cell('h' + tf).className = trendClass(bias);
+    }
+    const trade = guide.trade, last = guide.last_result, stats = guide.stats;
+    if (trade) {
+      cell('trade').textContent = `${trade.side === 1 ? '롱' : '숏'} 진행 중 · 진입 ${number.format(trade.entry)} · 손절 ${number.format(trade.stop)} · 목표 ${number.format(trade.target)} · 지금 ${pct(trade.pnl)} (ROE ${pct(trade.pnl * ROE)})`;
+      cell('trade').className = trade.pnl >= 0 ? 'pos' : 'neg';
+    } else if (last) {
+      cell('trade').textContent = `${last.side === 1 ? '롱' : '숏'} ${last.hit === 'target' ? '목표 도달' : '손절'} · ${pct(last.pnl)} (ROE ${pct(last.pnl * ROE)}) · 새 신호 대기`;
+      cell('trade').className = last.pnl >= 0 ? 'pos' : 'neg';
+    } else {
+      cell('trade').textContent = '아직 없음'; cell('trade').className = '';
+    }
+    cell('score').textContent = stats.count
+      ? `${stats.count}번 · 익절 ${stats.win} / 손절 ${stats.loss} · 승률 ${Math.round(stats.win / stats.count * 100)}% · 합계 ${pct(stats.sum)} (수수료 ${guide.fee}% 포함)`
+      : '아직 끝난 거래 없음';
+    cell('score').className = stats.count ? (stats.sum >= 0 ? 'pos' : 'neg') : '';
+    const check = guide.checklist;
+    cell('checkHead').hidden = cell('check').hidden = !check;
+    if (check) {
+      cell('checkHead').textContent = `${check.side === 1 ? '롱' : '숏'} 체크리스트 ${check.ok}/5${check.ok === 5 ? ' 🔥' : ''}`;
+      cell('checkHead').className = check.ok === 5 ? 'tone2' : '';
+      cell('check').innerHTML = '';
+      for (const item of check.items) {
+        const li = document.createElement('li');
+        li.textContent = (item.ok ? '✅ ' : '⬜ ') + item.name + ' ';
+        const note = document.createElement('small'); note.textContent = item.note; li.append(note);
+        cell('check').append(li);
+      }
+    }
     cell('tip').textContent = guide.tip;
     cell('tip').className = guide.tone ? 'tone' + guide.tone : '';
     cell('warn').hidden = !guide.warnings.length;
@@ -80,6 +133,45 @@
     ctx.clip();
     ctx.font = '10px system-ui';
     ctx.lineWidth = 1;
+
+    if (option('candles') && data.colours?.length > 1) {   // candles painted with the internal trend
+      const step = Math.abs((px(data.colours[1][0]) ?? 0) - (px(data.colours[0][0]) ?? 0));
+      const width = Math.max(1, step * .7);
+      for (const [s, o, h, l, c, bias] of data.colours) {
+        const cx = px(s);
+        if (cx === null || cx < left - step || cx > right + step) continue;
+        ctx.fillStyle = ctx.strokeStyle = bias === 1 ? '#089981' : bias === -1 ? '#f23645' : GRAY;
+        ctx.beginPath(); ctx.moveTo(cx, y(h)); ctx.lineTo(cx, y(l)); ctx.stroke();
+        const a = y(Math.max(o, c)), b = y(Math.min(o, c));
+        ctx.fillRect(cx - width / 2, a, width, Math.max(1, b - a));
+      }
+    }
+
+    if (option('zones') && data.zones) {               // premium / equilibrium / discount
+      const start = fromLeft(data.zones.s);
+      for (const [band, color, label] of [[data.zones.premium, RED, 'Premium'], [data.zones.eq, GRAY, 'Equilibrium'], [data.zones.discount, GREEN, 'Discount']]) {
+        const a = y(band[1]), b = y(band[0]);
+        if (!Number.isFinite(a) || !Number.isFinite(b) || b < top || a > bottom || start >= right) continue;
+        ctx.globalAlpha = .12; ctx.fillStyle = color; ctx.fillRect(start, a, right - start, Math.max(1, b - a)); ctx.globalAlpha = 1;
+        text(label, right - 4, (a + b) / 2, color, 'right');
+      }
+    }
+
+    if (option('levels') && data.levels) {             // previous day / week / month high and low
+      ctx.setLineDash([2, 3]);
+      for (const [key, name] of [['day', '전일'], ['week', '전주'], ['month', '전월']]) {
+        const level = data.levels[key];
+        if (!level) continue;
+        for (const [price, stamp, label] of [[level.high, level.high_s, '고'], [level.low, level.low_s, '저']]) {
+          const line = y(price), start = fromLeft(stamp);
+          if (!inside(line) || start >= right) continue;
+          ctx.strokeStyle = '#7aa2f7'; ctx.globalAlpha = .8;
+          ctx.beginPath(); ctx.moveTo(start, line); ctx.lineTo(right, line); ctx.stroke(); ctx.globalAlpha = 1;
+          text(name + label + ' ' + number.format(price), right - 4, line - 2, '#7aa2f7', 'right', 'bottom');
+        }
+      }
+      ctx.setLineDash([]);
+    }
 
     for (const gap of data.gaps) {                     // FVG: box, 50% line, label
       const a = y(gap.top), b = y(gap.bottom), start = fromLeft(gap.s), color = gap.bias === 1 ? GREEN : RED;
@@ -134,6 +226,15 @@
       ctx.beginPath(); ctx.moveTo(start, line); ctx.lineTo(right, line); ctx.stroke(); ctx.globalAlpha = 1;
       text((level.strong ? '강한 ' : '약한 ') + (high ? '고점 ' : '저점 ') + number.format(level.price), right - 4,
         line + (high ? -2 : 2), color, 'right', high ? 'bottom' : 'top');
+    }
+
+    if (option('swings')) {                            // HH / HL / LH / LL
+      ctx.font = 'bold 10px system-ui';
+      for (const swing of data.swings || []) {
+        const sx = px(swing.s), sy = y(swing.price), high = swing.side === -1;
+        if (sx === null || sx < left || sx > right || !inside(sy)) continue;
+        text(swing.tag, sx, sy + (high ? -4 : 4), high ? RED : GREEN, 'center', high ? 'bottom' : 'top');
+      }
     }
 
     ctx.font = 'bold 10px system-ui';
