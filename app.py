@@ -6950,6 +6950,15 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
 #aiFollowPanel[hidden], #chart.full #aiFollowPanel {display:none}
 #aiFollowPanel div {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 #aiFollowPanel h2 {margin:0;font-size:13px}
+/* 정리: 지금 보는 것(SMC·하모닉)을 위에, 나머지 연구 기록은 접어 둔다. 기록은 그대로 있고 펼치면 전과 같다 */
+details.archive { margin-top:14px; border:1px solid var(--border); border-radius:12px; background:var(--panel); }
+details.archive > summary { cursor:pointer; padding:14px; font-weight:650; display:flex; justify-content:space-between; gap:10px; align-items:center; list-style:none; }
+details.archive > summary::-webkit-details-marker { display:none; }
+details.archive > summary small { color:var(--mut); font-weight:400; }
+details.archive > summary::after { content:"펼치기 ▾"; color:var(--mut); font-size:12px; font-weight:400; white-space:nowrap; }
+details.archive[open] > summary::after { content:"접기 ▴"; }
+details.archive[open] > summary { border-bottom:1px solid var(--border); }
+details.archive > .archive-body { padding:10px; display:grid; gap:12px; }
 </style>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script id="tvLibrary112" async src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
@@ -8827,6 +8836,27 @@ $('grade930').onchange=()=>{$('grade930').dataset.dirty='1'};$('saveGrade930').o
 function render20(s){let z=s.terminal20||{},el=$('terminal20Body'),home=$('terminal20Home');if(!el)return;let tf=Number(s.tf),f=[1,3,5].includes(tf)?tf:3,board=z.forecast||{},q=z.quality||{},pr=z.profile||{},pol=z.policy||{},p=pol.policies||{},sel=h=>board[f+':'+h]||{},fresh=h=>z.connected?sel(h).p:null,fmt=x=>pct(x),v=h=>{let a=sel(h),x=fresh(h),g=a.progress||{},b=a.board?.research||{},stage={verified:'독립 검증 통과',historical:'시간순 검증 · 실시간 대기',warmup:'초기 연구 추정',baseline:'과거 빈도 (예측 아님)',degraded:'성능 경고 · 연구 전용',waiting:'예측 대기'}[a.stage]||'예측 대기';return '<div class="v20tile"><small>'+h+'분 방향 · '+stage+'</small><strong class="'+(x==null?'':x>.5?'pos':x<.5?'neg':'')+'">'+(x==null?'—':x===.5?'균형 50%':(x>.5?'상승 ':'하락 ')+fmt(Math.max(x,1-x)))+'</strong><small>상승 '+fmt(x)+' / 하락 '+fmt(x==null?null:1-x)+'</small><small>학습 '+(g.n||0)+'/100 · '+esc(g.source==='live'?'실시간 확정':g.source==='history'?'과거 확정봉':'표본 수집')+'</small><div class="v201bar"><i style="width:'+Math.min(100,g.n||0)+'%"></i></div><small>연구 평가 '+(b.n||0)+'건 · 적중 '+fmt(b.accuracy)+'</small><small>선별 검증 '+(a.board?.selected?.n||0)+'/100</small><small>'+esc(a.reason||'학습 대기')+'</small></div>'},rows=(z.levels||[]).map(a=>'<tr><td class="'+(a.side===1?'neg':'pos')+'">'+(a.side===1?'저항 ':'지지 ')+num(a.price,1)+'</td><td>'+a.strength+'/5</td>'+[5,15,30,60].map(h=>'<td>'+fmt(a.horizons?.[h]?.hit)+'</td>').join('')+'</tr>').join(''),lev=rows?'<div class="v20scroll"><table class="v20table"><thead><tr><th>레벨</th><th>강도</th><th>5분</th><th>15분</th><th>30분</th><th>60분</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="v20note">유효 지지·저항 후보 대기</div>',lab=z.connected?'': '<div class="v20note">실시간 연결 미확인 · 현재 방향 확률 숨김</div>';if(page916==='chart'&&home){home.innerHTML='<div class="v20title"><h3>V20 지지·저항 도달 통계</h3><small>최소 30건</small></div>'+lev+'<div class="v20note">확정봉 거리 유사 사례 · 도달 확률은 반등 확률과 다름</div>'}
 if(page916!=='scan')return;
 let key=[z.at,tf,z.connected,JSON.stringify(Object.values(board).map(a=>[a.p,a.stage,a.reason])),JSON.stringify(z.levels||[])].join(':');if(el.dataset.key===key)return;el.dataset.key=key;let opened=new Set([...el.querySelectorAll('details[open]')].map(x=>x.dataset.k));let names={price:'가격 AI',structure:'구조 AI',combined:'종합 AI',flow:'수급 AI',selected:'선별 AI',research:'표시 연구 AI',baseline:'과거 빈도'};let modelRows=[5,15,30,60].map(h=>{let a=sel(h);return '<details data-k="h'+h+'"><summary>'+h+'분 AI 비교 · '+(a.selected?esc(names[a.selected]||a.selected):'선별 대기')+'</summary><div class="v20scroll"><table class="v20table"><thead><tr><th>모델</th><th>학습</th><th>방향 적중</th><th>Brier</th><th>기준</th></tr></thead><tbody>'+Object.keys(names).filter(k=>k!=='baseline').map(k=>{let b=a.board?.[k]||{},m=a.experts?.[k]||{};return '<tr><td>'+names[k]+'<small style="display:block">'+esc(b.drift?'최근 성능 저하':m.reason||'독립 평가')+'</small></td><td>'+(m.n??'—')+'<small style="display:block">'+(m.days==null?'':m.days+'일')+'</small></td><td>'+fmt(b.accuracy)+' ('+(b.n||0)+')</td><td>'+num(b.brier,3)+'</td><td>'+num(b.base,3)+'</td></tr>'}).join('')+'</tbody></table></div>'+kv('최근 성능 저하',a.board?.selected?.drift?'감지':'미확인')+kv('확률 오차 ECE',fmt(a.board?.selected?.ece))+'</details>'}).join('');let profileRows=(pr.levels||[]).map(a=>'<tr><td>'+num(a.price,1)+'</td><td class="pos">'+num(a.buy,0)+'</td><td class="neg">'+num(a.sell,0)+'</td></tr>').join('');let levelDetails=(z.levels||[]).map(a=>'<details data-k="l'+a.price+'"><summary>'+num(a.price,1)+' · '+a.strength+'/5</summary>'+[5,15,30,60].map(h=>{let b=a.horizons?.[h]||{};return kv(h+'분 · '+(b.n||0)+'건','도달 '+fmt(b.hit)+' / 반등 '+fmt(b.bounce)+' / 돌파 '+fmt(b.breakout))}).join('')+'</details>').join('');el.innerHTML='<div class="v20sub">'+f+'분 입력 · 미래 5/15/30/60분 방향 · 보합 제외 · '+esc(z.worker||'대기')+'</div>'+lab+'<div class="v20note">초기 연구는 12개 이상 및 양방향 3건 이상 · 8건 이상은 과거 빈도만 표시 가능 · 검증 완료와 별도</div><div class="v20grid">'+[5,15,30,60].map(v).join('')+'</div><div class="v20section"><h3>데이터 신뢰도</h3>'+kv('검증 체결봉',(q.ok??0)+' / '+(q.total??30))+kv('역사 학습 가격봉',(z.history_minutes??0).toLocaleString())+kv('평가 대기',z.pending??0)+kv('가격 복구 (이번 실행)',z.repair??0)+kv('저장 상태',q.disk||'대기')+kv('오류',z.error||'없음')+'</div><div class="v20section"><h3>지지·저항</h3>'+lev+levelDetails+'<div class="v20note">반등/돌파는 도달한 사례의 해당 시간 종료 종가 기준. 중립 별도. 표본 부족은 —.</div></div><div class="v20section"><h3>실제 체결 가격대 · USDT</h3>'+kv('검증 범위',(pr.n||0)+' / 30분')+kv('POC / VAH / VAL',num(pr.poc,1)+' / '+num(pr.vah,1)+' / '+num(pr.val,1))+'<details data-k="profile"><summary>가격대별 매수·매도</summary><div class="v20scroll"><table class="v20table"><thead><tr><th>가격</th><th>매수</th><th>매도</th></tr></thead><tbody>'+profileRows+'</tbody></table></div></details><div class="v20note">검증된 분만 집계 · 부분 관측은 전체 시장 거래량 아님</div></div><div class="v20section"><h3>AI 모델 경쟁</h3>'+modelRows+'</div><div class="v20section"><h3>포지션 관리 실험</h3><div class="v20grid">'+['fixed','managed'].map(k=>'<div class="v20tile"><small>'+(k==='fixed'?'고정 TP/SL':'다음 봉 추적 손절')+'</small><strong>'+fmt(p[k]?.net)+'</strong><small>승률 '+fmt(p[k]?.win)+' · PF '+num(p[k]?.pf,2)+'</small><small>비용 +0.05% '+fmt(p[k]?.stress)+'</small></div>').join('')+'</div>'+kv('동일 계획 비교',(pol.paired||0)+'건 · 제외 '+(pol.excluded||0))+kv('순수익 개선 하한',fmt(pol.lower))+kv('적응 정책',pol.promoted?'독립 비교 통과':'검증 대기')+kv('평가 대기',pol.pending||0)+(z.active||[]).map(a=>kv(a.tf+'분 '+(a.side===1?'LONG':'SHORT'), '목표 '+fmt(a.td)+' / 손절 '+fmt(a.sd))).join('')+'<div class="v20note">다음 전체 1분봉 시가 진입 가정 · 수수료/슬리피지 반영, 펀딩 제외 · 동봉 순서 불명 제외 · 기존 확정 틱 연구와 분리</div></div>';for(let d of el.querySelectorAll('details'))d.open=opened.has(d.dataset.k)}
+
+// 화면 정리: 성과는 SMC·하모닉 성과표를 맨 위에 두고 나머지 연구 기록을 한 묶음으로 접는다. 알림은 긴 '최근 연구 후보'를 접는다.
+// 옮기기만 하고 지우지 않는다: 각 카드의 id 와 내용은 그대로라 기존 갱신 코드가 그대로 동작한다.
+(function tidyPages(){
+  const fold=(nodes,title,note,key)=>{if(!nodes.length)return null;const d=document.createElement('details');d.className='archive';
+    const sm=document.createElement('summary');sm.innerHTML='<span>'+title+' <small>'+note+'</small></span>';const body=document.createElement('div');body.className='archive-body';
+    d.append(sm,body);nodes[0].before(d);for(const n of nodes)body.append(n);
+    try{d.open=localStorage.getItem(key)==='1'}catch(e){}
+    d.addEventListener('toggle',()=>{try{localStorage.setItem(key,d.open?'1':'0')}catch(e){}});
+    // 접힌 묶음 안으로 가는 링크(#...)를 누르면 펼쳐 준다
+    addEventListener('hashchange',()=>{const t=location.hash.length>1&&document.getElementById(location.hash.slice(1));if(t&&d.contains(t)&&!d.open){d.open=true;t.scrollIntoView()}});
+    return d};
+  const scan=$('page-scan');
+  if(scan){const smcCard=$('smcStatsPanel'),harm=$('harmonicStatsPanel'),title=scan.querySelector('.titlebar');
+    if(smcCard&&title){title.after(smcCard);if(harm)smcCard.after(harm);
+      const rest=[...scan.children].filter(n=>n.tagName==='ARTICLE'&&n!==smcCard&&n!==harm);
+      fold(rest,'다른 연구 기록',rest.length+'개 · 통합 성과, AI 연구, 데이터 상태 등','fold:scan')}}
+  const alerts=$('page-alerts');
+  if(alerts){const recent=[...alerts.children].filter(n=>n.tagName==='ARTICLE'&&/최근 연구 후보/.test((n.querySelector('h2')||n).textContent));
+    fold(recent,'최근 연구 후보','지난 알림 목록','fold:alerts')}
+})();
 
 refresh();
 setInterval(()=>{if(!document.hidden)refresh()},3000);
