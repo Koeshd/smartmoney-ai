@@ -228,7 +228,7 @@ function draw(){
   if(smcTf&&smc&&smc.status==='ready'&&smc.tf===smcTf){
     ctx.save();ctx.beginPath();ctx.rect(0,0,x1,y1);ctx.clip();ctx.font='11px ui-monospace,Menlo,monospace';ctx.textBaseline='middle';ctx.lineWidth=1;
     const name=smcTf<60?smcTf+'분':'1시간';
-    // 기본은 Swing OB와 강한·약한 고저점만. 설정의 'SMC 작은 자리'를 켜면 Internal OB · FVG · EQH/EQL도 그린다
+    // 기본은 Swing OB · 강한·약한 고저점 · Swing BOS/CHoCH · 진입 화살표. 'SMC 작은 자리'를 켜면 Internal OB · FVG · EQH/EQL · Internal BOS/CHoCH도 그린다
     const zs=[];
     for(const o of smc.blocks)if(smcAll||o.kind==='swing')zs.push({lo:o.low,hi:o.high,s:o.s,up:o.bias===1,nm:o.kind==='swing'?'Swing OB':'Internal OB',a:o.kind==='swing'?.16:.07,dash:false});
     if(smcAll)for(const g of smc.gaps||[])zs.push({lo:g.bottom,hi:g.top,s:g.s,up:g.bias===1,nm:'FVG',a:.1,dash:true});
@@ -246,6 +246,18 @@ function draw(){
         const t=(top?'↑ 위 ':'↓ 아래 ')+name+' '+z.nm+' '+(z.up?'▲':'▼')+' '+(z.hi>z.lo?z.lo.toFixed(1)+'–'+z.hi.toFixed(1):z.lo.toFixed(1))+' · '+(top?'+':'−')+Math.abs((edge-pc)/pc*100).toFixed(2)+'%';
         const w=ctx.measureText(t).width+12,yy=top?y1-32:y1-12;ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(x1-w-4,yy-9,w,18);
         ctx.fillStyle=z.up?'rgb(90,160,255)':'rgb(255,110,120)';ctx.textAlign='right';ctx.fillText(t,x1-10,yy);}}
+    // BOS·CHoCH: 깨진 고점·저점부터 깬 봉까지 선. Swing은 굵게, Internal은 점선 (작은 자리를 켰을 때만)
+    for(const ev of smc.events||[]){if(ev.internal&&!smcAll)continue;
+      const xa=x(ev.from_s),xb=x(ev.s),yy=y(ev.price);if(xb<0||xa>x1||yy<0||yy>y1)continue;
+      const col=ev.side===1?'#4fd1b5':'#ff6e78',a0=Math.max(0,xa),b0=Math.min(x1,xb);
+      ctx.strokeStyle=col;ctx.globalAlpha=ev.internal?.7:1;ctx.lineWidth=ev.internal?1:1.6;ctx.setLineDash(ev.internal?[4,3]:[]);
+      ctx.beginPath();ctx.moveTo(a0,yy);ctx.lineTo(b0,yy);ctx.stroke();ctx.setLineDash([]);ctx.lineWidth=1;
+      ctx.font=ev.internal?'10px ui-monospace,Menlo,monospace':'600 11px ui-monospace,Menlo,monospace';ctx.textAlign='center';
+      ctx.fillStyle=col;ctx.fillText((ev.internal?'i':'')+ev.kind,(a0+b0)/2,yy+(ev.side===1?-8:8));ctx.globalAlpha=1;}
+    // 진입 화살표: 자리를 건드린 뒤 Internal CHoCH가 난 봉 (사이트 SMC 지표와 같은 규칙)
+    ctx.font='600 12px sans-serif';ctx.textAlign='center';
+    for(const sg of smc.signals||[]){const xx=x(sg.s),yy=y(sg.entry);if(xx<0||xx>x1||yy<0||yy>y1)continue;
+      ctx.fillStyle=sg.side===1?'#4fd1b5':'#ff6e78';ctx.fillText(sg.side===1?'▲ 롱':'▼ 숏',xx,yy+(sg.side===1?18:-18));}
     for(const [lv,hi] of [[smc.high,true],[smc.low,false]]){if(!lv)continue;const yy=y(lv.price);if(yy<0||yy>y1)continue;
       ctx.strokeStyle=hi?'#ff6e78':'#4fd1b5';ctx.setLineDash([6,3]);ctx.beginPath();ctx.moveTo(Math.max(0,x(lv.s)),yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
       ctx.fillStyle=hi?'#ff6e78':'#4fd1b5';ctx.textAlign='left';ctx.fillText(name+' '+(lv.strong?'강한 ':'약한 ')+(hi?'고점 ':'저점 ')+lv.price.toFixed(2),6,yy+(hi?-8:8));}
