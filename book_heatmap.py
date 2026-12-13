@@ -47,6 +47,7 @@ FOOT_SENT_MS = 180 * 60_000     # the footprint (buy and sell volume per price i
 IMB_RATIO = 3.0                 # taker buys at a price against taker sells one row lower (and the reverse)
 IMB_STACK = 2                   # rows in a row (3 until 2026-12-13: too few levels) that must be imbalanced within one minute to make a level
 IMB_SHOWN = 12                  # unbroken imbalance levels reported
+PROFILE_MS = 24 * 3_600_000     # the volume profile (POC / HVN) covers the last 24 hours of Bybit trades
 HVN_X = 1.5                     # a high-volume node holds at least this many average profile rows
 HVN_SPAN = 3                    # and is the largest row within this many rows on each side
 ABSORB_STOP = 0.0005            # the stop sits this share of price (at least two rows) beyond the wall
@@ -277,7 +278,7 @@ class Heatmap:
             if ts >= cut and ts not in self.tape:
                 self.tape[int(ts)] = [float(x) for x in v]
         for ts, rows in snap.get('foot', {}).items():
-            if ts >= cut and ts not in self.foot:
+            if ts >= int(self.clock() * 1000) - PROFILE_MS and ts not in self.foot:
                 self.foot[int(ts)] = {int(r): [float(v[0]), float(v[1])] for r, v in rows.items()}
         for sec, side, q, pv in snap.get('bursts', ()):
             if sec * 1000 >= cut:
@@ -546,8 +547,11 @@ class Heatmap:
         now = int(self.clock() * 1000)
         closes = sorted((t, k[3]) for t, k in list(self.candles.items()) if t + 60_000 <= now)
         out = []
+        first = now - KEEP * STEP_MS                     # breaks are checked on the 1-minute bars, kept six hours
         for m in sorted(self.foot):
             rows = self.foot[m]
+            if m < first:
+                continue
             if m + 60_000 > now or not self.recorded(m) or len(rows) < IMB_STACK:
                 continue
             floor = sum(b + s for b, s in rows.values()) / len(rows) / 2     # ignore rows with next to no volume
@@ -639,7 +643,7 @@ class Heatmap:
         """'HVN' or '쏠림 가격' when the price sits on a high-volume node or on an imbalance level that formed before t."""
         tol = max(2 * self.m.bin, price * 0.0005)
         # The whole profile counts, the absorption's own volume included (the owner asked for this on 2026-12-13).
-        if any(abs(h - price) <= tol for h in self.profile(t - KEEP * STEP_MS)['hvn']):
+        if any(abs(h - price) <= tol for h in self.profile(t - PROFILE_MS)['hvn']):
             return 'HVN'
         if any(g['t'] < t and g['lo'] - tol <= price <= g['hi'] + tol for g in self.imbalance_levels()):
             return '쏠림 가격'
@@ -823,9 +827,11 @@ class Heatmap:
             except (TypeError, ValueError, IndexError):
                 continue
         cut = int(self.clock() * 1000) - KEEP * STEP_MS - 60_000
-        for store in (self.candles, self.flow, self.spot_delta, self.tape, self.foot):
+        for store in (self.candles, self.flow, self.spot_delta, self.tape):
             for ts in [k for k in store if k < cut]:
                 del store[ts]
+        for ts in [k for k in self.foot if k < int(self.clock() * 1000) - PROFILE_MS]:
+            del self.foot[ts]
         for key in [k for k in self.bursts if k[0] * 1000 < cut or (k[0] * 1000 < cut + KEEP * STEP_MS - 120_000 and self.bursts[k][1] < self.m.big_usd)]:
             del self.bursts[key]             # small bursts are dropped after two minutes
         self.rec = [r for r in self.rec if r[1] >= cut]
@@ -919,7 +925,8 @@ class Heatmap:
                                           live=bool(self.ws_at and self.clock() - self.ws_at < 15) if k == 'bybit' else self.liq_live[k])
                                   for k in LIQ_VENUES},
                      absorb_score=dict(n=len(scored), win=sum(r > 0 for r in scored), minutes=ABSORB_AFTER_MS // 60_000),
-                     liqmap=self.liq_map(), oi_error=self.oi_error, profile=self.profile(start), imbalances=self.imbalance_levels(),
+                     liqmap=self.liq_map(), oi_error=self.oi_error, profile=dict(self.profile(now - PROFILE_MS), hours=PROFILE_MS // 3_600_000,
+                                  since=min(self.foot) if self.foot else None), imbalances=self.imbalance_levels(),
                      foot=foot, imb_ratio=IMB_RATIO, absorb_stats=self.trade_stats())
         return dict(extra, coin=self.m.coin, bin=self.m.bin, rows=2 * self.m.half + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
                     cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, saved=self.saved, save_error=self.save_error),

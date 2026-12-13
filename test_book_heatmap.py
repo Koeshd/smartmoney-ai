@@ -388,3 +388,17 @@ class ProfileTest(OrderFlowExtrasTest):
         self.assertEqual([(g['side'], g['lo'], g['hi']) for g in levels], [(1, 50_005.0, 50_035.0)])
         heat.candles[m + 60_000] = [50_000.0, 50_010.0, 49_900.0, 49_950.0, 1.0]   # closes below the level
         self.assertEqual(heat.imbalance_levels(), [])
+
+
+class ProfileDayTest(OrderFlowExtrasTest):
+    def test_profile_keeps_a_day(self):
+        heat = self.heat(); now = int(self.now[0] * 1000)
+        self.trade(heat, now - 20 * 3_600_000, 50_000, 9, 'Buy')      # 20 hours ago: still in the profile
+        self.trade(heat, now - 25 * 3_600_000, 51_000, 9, 'Buy')      # 25 hours ago: dropped
+        self.trade(heat, now - 60_000, 50_500, 1, 'Sell')
+        heat.add_candles({'code': '0', 'data': []})                    # runs the clean-up
+        prof = heat.payload(60)['profile']
+        self.assertEqual(prof['hvn'][0], 50_000.0)
+        self.assertNotIn(51_000.0, [r[0] for r in prof['rows']])
+        other = self.heat(); other.restore(heat.snapshot())
+        self.assertEqual(sorted(other.foot), sorted(heat.foot))

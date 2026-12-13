@@ -376,7 +376,7 @@ function legend(){if(!meta)return;absStats();const sc=meta.absorb_score||{n:0},l
     +' — 그 일이 난 1분봉에 세로 띠와 ▲▼로 표시'
     +' · <b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 (실제 기록: '+Object.values(meta.liq_sources||{}).map(v=>v.name+(v.live?' 연결됨':' 연결 안 됨')).join(' · ')+')'
     +' · 오른쪽 막대 = 예상 청산 구역 (<b style="color:#f5a524">주황</b> 롱 · <b style="color:#c084fc">보라</b> 숏, '
-    +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 왼쪽 막대 = 거래량 프로파일 (밝은 곳 = 거래 몰린 가격 HVN, 가장 큰 곳 POC)'
+    +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 왼쪽 막대 = 거래량 프로파일 (최근 '+(meta.profile?.hours||24)+'시간'+(meta.profile?.since?' · 지금 '+Math.round((meta.now-meta.profile.since)/3600000)+'시간치 모임':'')+' · 밝은 곳 = 거래 몰린 가격 HVN, 가장 큰 곳 POC)'
     +' · <b style="color:#38bdf8">쏠림 ▲</b> <b style="color:#fb7185">쏠림 ▼</b> = 한쪽 시장가가 3배 넘게 많았던 자리'
     +' · <b style="color:#ffd84a">★ 자리 + 흡수</b> = SMC 구역·HVN·쏠림 가격 위에서 난 흡수'
     +' · <b>풋프린트</b> = 1분봉 안 가격별 시장가 매도 × 매수 수량 (흰 테두리 = 그 봉에서 가장 많이 거래된 가격, <b style="color:#38bdf8">파랑</b>·<b style="color:#fb7185">분홍</b> 숫자 = 3배 넘는 쏠림)'
