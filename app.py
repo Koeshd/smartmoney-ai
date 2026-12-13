@@ -4076,12 +4076,14 @@ async def absorb_alert_loop(e):
         heat=getattr(e,'heat',None)
         try:
             if heat is not None:
+                if seen is not None and not heat.alert_log:heat.alert_log.append(dict(at=now(),started=True))
                 if heat.place_at is None:heat.place_at=lambda price,t:absorb_place(e,heat,price)
                 if heat.trend_at is None:heat.trend_at=lambda:getattr(e,'smc_trend',{}).get(15)
                 events=list(heat.absorbs);trades=[x for x in list(heat.trades) if x.get('confirmed') and x.get('entered')]
-                if seen is None:seen=events[-1]['t'] if events else 0
-                if entered is None:entered=max((x['entered'] for x in trades),default=0)
-                fresh=[a for a in events if a['t']>seen];confirmed=[x for x in trades if x['entered']>entered]
+                # Start from the clock, not from the last record: the saved heatmap may be restored after this
+                # loop starts, and its old records must not be sent again.
+                if seen is None:seen=entered=now()-60_000
+                fresh=[a for a in events if a['t']>seen and a.get('stop') is not None];confirmed=[x for x in trades if x['entered']>entered]
                 if fresh or confirmed:
                     stats=heat.trade_stats();queued=[]
                     with e.db:
