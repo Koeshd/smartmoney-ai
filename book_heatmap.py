@@ -194,6 +194,7 @@ class Heatmap:
         self.liqs = deque(maxlen=5000)    # [ms, price, quantity, side]: side 1 = a long was liquidated, -1 = a short
         self.liq_ok = {k: None for k in LIQ_VENUES}      # ms when each liquidation feed last connected or sent data
         self.liq_error = {k: None for k in LIQ_VENUES}
+        self.liq_live = {k: False for k in LIQ_VENUES}   # the feed is connected right now
         self.oi = {'bybit': {}, 'okx': {}}   # venue -> minute ms -> [open interest in coins, price, high, low]
         self.oi_now = {}     # venue -> (open interest in coins, clock seconds when it was read)
         self.oi_error = None
@@ -405,6 +406,7 @@ class Heatmap:
                     if subscribe:
                         await ws.send_json(subscribe)
                     self.liq_ok[venue] = int(self.clock() * 1000); self.liq_error[venue] = None
+                    self.liq_live[venue] = True
                     async for m in ws:
                         if m.type.name != 'TEXT':
                             break
@@ -417,6 +419,7 @@ class Heatmap:
                 raise
             except Exception as ex:
                 self.liq_error[venue] = type(ex).__name__
+            self.liq_live[venue] = False
             await asyncio.sleep(20)
 
     def apply_ticker(self, msg):
@@ -847,7 +850,9 @@ class Heatmap:
                 for m, rows in sorted(self.foot.items()) if m >= foot_from]
         scored = [a['ret'] for a in self.absorptions(0) if a['ret'] is not None]
         extra = dict(trades=self.big_trades(start), liqs=sorted(x for x in list(self.liqs) if x[0] >= start), absorbs=absorbs,
-                     liq_sources={k: dict(name=LIQ_VENUES[k], ok=self.liq_ok[k], error=self.liq_error[k]) for k in LIQ_VENUES},
+                     liq_sources={k: dict(name=LIQ_VENUES[k], ok=self.liq_ok[k], error=self.liq_error[k],
+                                          live=bool(self.ws_at and self.clock() - self.ws_at < 15) if k == 'bybit' else self.liq_live[k])
+                                  for k in LIQ_VENUES},
                      absorb_score=dict(n=len(scored), win=sum(r > 0 for r in scored), minutes=ABSORB_AFTER_MS // 60_000),
                      liqmap=self.liq_map(), oi_error=self.oi_error, profile=self.profile(start), imbalances=self.imbalance_levels(),
                      foot=foot, imb_ratio=IMB_RATIO)

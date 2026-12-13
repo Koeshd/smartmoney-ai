@@ -360,7 +360,7 @@ function legend(){if(!meta)return;const sc=meta.absorb_score||{n:0},lm=meta.liqm
   const hrs=lm?Math.round((meta.now-lm.since)/3600000):0;
   $('legend').innerHTML='<b style="color:#8ff0d6">●</b><b style="color:#ffa0a8">●</b> 큰 체결 (시장가 매수·매도) · <b>▬ 흡수</b> = 벽에 시장가가 몰렸는데 못 뚫음'
     +(sc.n?' ('+sc.minutes+'분 뒤 예상 방향 '+sc.win+'/'+sc.n+'번)':' (채점 기록 모으는 중)')
-    +' · <b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 (실제 기록: '+Object.values(meta.liq_sources||{}).map(v=>v.name+(v.ok&&meta.now-v.ok<180000?' 연결됨':' 연결 안 됨')).join(' · ')+')'
+    +' · <b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 (실제 기록: '+Object.values(meta.liq_sources||{}).map(v=>v.name+(v.live?' 연결됨':' 연결 안 됨')).join(' · ')+')'
     +' · 오른쪽 막대 = 예상 청산 구역 (<b style="color:#f5a524">주황</b> 롱 · <b style="color:#c084fc">보라</b> 숏, '
     +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 왼쪽 막대 = 거래량 프로파일 (밝은 곳 = 거래 몰린 가격 HVN, 가장 큰 곳 POC)'
     +' · <b style="color:#38bdf8">쏠림 ▲</b> <b style="color:#fb7185">쏠림 ▼</b> = 한쪽 시장가가 3배 넘게 많았던 자리'
