@@ -6763,6 +6763,10 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
   position:relative; display:flex; flex:none; align-items:center; justify-content:center; gap:6px;
   min-width:78px; padding:0 12px; border-radius:0; font-size:13px; font-weight:650; white-space:nowrap;
 }
+.terminal-header .nav a {
+  position:relative; display:flex; flex:none; align-items:center; justify-content:center; gap:6px;
+  min-width:78px; padding:0 12px; font-size:13px; font-weight:650; white-space:nowrap; text-decoration:none; color:inherit;
+}
 .terminal-header .nav button[aria-selected=true] { color:var(--accent); background:#24211e; }
 .terminal-header .nav button[aria-selected=true]::after { content:""; position:absolute; inset:auto 12px 0; height:2px; background:var(--accent); }
 .terminal-header .nav svg { width:17px; height:17px; stroke:currentColor; stroke-width:1.55; fill:none; stroke-linecap:round; stroke-linejoin:round; }
@@ -6842,6 +6846,10 @@ button[aria-pressed=true],button[aria-selected=true] { background:#342b20; borde
     background:#16171b; border-top:1px solid var(--border);
   }
   .terminal-header .nav button {
+    flex:1; gap:3px; flex-direction:column; min-width:0; min-height:46px; padding:4px 1px;
+    border-radius:6px; font-size:10px;
+  }
+  .terminal-header .nav a {
     flex:1; gap:3px; flex-direction:column; min-width:0; min-height:46px; padding:4px 1px;
     border-radius:6px; font-size:10px;
   }
@@ -6957,6 +6965,8 @@ body:not([data-symbol="ETHUSDT"]) [data-eth-only] {display:none!important}
   <nav class="nav" aria-label="메인 메뉴">
     <button type="button" data-go="chart" aria-selected="true" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 19h16M7 15V7m5 8V4m5 11v-5"/></svg>차트</button>
     <button type="button" data-go="scan" aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5v14h16M7 15l4-4 4 2 5-6"/></svg>성과</button>
+    <a href="__HEATMAP_HREF__"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h5v5H4zM10 4h5v5h-5zM16 4h4v5h-4zM4 10h5v5H4zM10 10h5v5h-5zM16 10h4v5h-4zM4 16h5v4H4zM10 16h5v4h-5zM16 16h4v4h-4z"/></svg>히트맵</a>
+    <a href="/iv-wall"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 18h16M12 9v6M9 12h6"/></svg>IV Wall</a>
     <button type="button" data-go="alerts" aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 17h16l-2-3V9a6 6 0 1 0-12 0v5zM10 20h4"/></svg>알림</button>
     <button type="button" data-go="menu" data-btc-only aria-selected="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>설정</button>
   </nav>
@@ -8857,8 +8867,8 @@ def heatmap_page(coin):
         page=(page.replace('ETH','BTC').replace("'/eth/api/smc-lux","'/api/smc-lux")
               .replace('<button data-t="ai">','<button data-t="ai" hidden>'))
     here=' aria-current="page"'
-    nav=('<nav class="seg" aria-label="종목"><a href="/btc/heatmap"%s>BTC</a><a href="/heatmap"%s>ETH</a><a href="/iv-wall">IV</a></nav>'
-         %((here,'') if coin=='BTC' else ('',here)))
+    nav=('<nav class="seg" aria-label="메뉴"><a href="%s" aria-label="메인 차트로">← 홈</a><a href="/btc/heatmap"%s>BTC</a><a href="/heatmap"%s>ETH</a><a href="/iv-wall">IV</a></nav>'
+         %(('/',here,'') if coin=='BTC' else ('/eth/','',here)))
     return page.replace('__HEAT_NAV__',nav)
 
 def add_heatmap(app,run=True,heat=None,brain=None,eth=None,btc=None,btc_heat=None):
@@ -8948,6 +8958,7 @@ def make_app(e,password='',run=True,*,eth=None):
           .replace('__MARKET_ICON__','Ξ' if e.research_market else '₿')
           .replace('__MARKET_VERDICT__','ETH 연구 판정' if e.research_market else '최종 신호')
           .replace('__BTC_CURRENT__','' if e.research_market else current)
+          .replace('__HEATMAP_HREF__','/heatmap' if e.research_market else '/btc/heatmap')
           .replace('__ETH_CURRENT__',current if e.research_market else '')
           .replace('__RF_PLUS_PANEL__',(RF_PLUS_PANEL if e.research_market else '')+HARMONIC_STATS_PANEL.replace('__COIN__','ETH' if e.research_market else 'BTC')))
     if e.research_market:
