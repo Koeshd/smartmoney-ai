@@ -15,7 +15,27 @@ h1{font-size:15px;margin:0 4px 0 0;font-weight:700}
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .seg button,.chip{background:transparent;color:var(--sub);border:0;padding:6px 9px;font:inherit;font-size:13px;min-height:34px;cursor:pointer}
 .seg button[aria-pressed=true],.seg a[aria-current]{background:#262a35;color:var(--ink)}
-#more{display:contents}#more[hidden]{display:none}
+/* 설정: 차트를 밀어내지 않고 아래에서 올라오는 판 */
+#more{position:fixed;left:0;right:0;bottom:0;z-index:20;max-height:72vh;overflow-y:auto;-webkit-overflow-scrolling:touch;background:#15171c;border-top:1px solid #343846;border-radius:14px 14px 0 0;padding:6px 14px calc(env(safe-area-inset-bottom) + 18px);box-shadow:0 -12px 40px #000a}
+#more[hidden]{display:none}
+#shade{position:fixed;inset:0;z-index:19;background:#0008}#shade[hidden]{display:none}
+#more .sh{display:flex;justify-content:space-between;align-items:center;position:sticky;top:-6px;background:#15171c;padding:8px 0 6px;margin-bottom:2px;font-weight:700;font-size:15px;z-index:1}
+#more h2{font-size:12px;letter-spacing:.04em;color:var(--sub);font-weight:600;margin:14px 0 7px}
+#more .set{display:flex;flex-wrap:wrap;gap:7px}
+#more .chip{min-height:38px;padding:7px 12px}
+#more .chip[aria-pressed=true]{background:#262a35}
+#more .chip[aria-pressed=true]::before{content:'✓ ';color:#5fe0b4}
+#more small{display:block;color:var(--sub);font-size:12px;margin-top:6px;line-height:1.5}
+#more details{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
+#more summary{color:var(--ink);font-size:14px;cursor:pointer;min-height:34px;display:flex;align-items:center}
+#legend{color:#b9bdc9;font-size:13px;line-height:1.55;margin:6px 0 0;padding-left:18px}
+#legend li{margin-bottom:6px}
+#stats{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 12px calc(env(safe-area-inset-bottom) + 16px);display:none;background:var(--bg)}
+#absStats p{color:#b9bdc9;font-size:13px;line-height:1.55;margin:0 0 10px}
+#absStats table{border-collapse:collapse;width:100%;font:13px ui-monospace,Menlo,monospace;text-align:right}
+#absStats td{padding:7px 4px;border-bottom:1px solid var(--line);white-space:nowrap}
+#absStats td:first-child{text-align:left;font-family:inherit;white-space:normal}
+#absStats tr.hd td{color:var(--sub);font-size:12px}#absStats tr.sub td:first-child{padding-left:14px;color:#b9bdc9}#absStats tr.dim td{color:var(--sub)}
 .seg a{color:var(--sub);padding:6px 9px;font-size:13px;min-height:34px;display:flex;align-items:center;text-decoration:none}
 .chip{border:1px solid var(--line);border-radius:8px}
 .chip[aria-pressed=true]{color:var(--ink);border-color:#4a5063}
@@ -57,34 +77,46 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
 <div class="top" id="top">
   <h1>ETH 호가 히트맵</h1>
   __HEAT_NAV__
-  <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="gaps">갭 <span id="gn"></span></button><button data-t="ai">AI <span id="an"></span></button></div>
-  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button><button id="footBtn" aria-pressed="false">풋프린트</button><button id="plainBtn" aria-pressed="false">일반 차트</button></div>
+  <div class="seg" id="tabs"><button data-t="chart" aria-pressed="true">차트</button><button data-t="stats">성적</button><button data-t="gaps">갭 <span id="gn"></span></button><button data-t="ai">AI <span id="an"></span></button></div>
+  <div class="seg"><button id="zin" aria-label="확대">＋</button><button id="zout" aria-label="축소">－</button><button id="live">현재</button><button id="cross" aria-pressed="false">십자선</button></div>
+  <div class="seg" aria-label="보기"><button id="plainBtn" aria-pressed="false">일반 차트</button><button id="footBtn" aria-pressed="false">풋프린트</button></div>
   <div class="seg" id="smc" aria-label="SMC 구역"><button data-m="0">SMC 끔</button><button data-m="5">5분</button><button data-m="15" aria-pressed="true">15분</button><button data-m="60">1시간</button></div>
   <button class="chip" id="moreBtn" aria-pressed="false" aria-controls="more">설정</button>
-  <div id="more" hidden>
-  <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
-  <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>
-  <button class="chip" id="wallBtn" aria-pressed="true">큰 벽 숫자</button>
-  <button class="chip" id="smcAllBtn" aria-pressed="false">SMC 작은 자리</button>
-  <button class="chip" id="tradeBtn" aria-pressed="true">큰 체결</button>
+  <div class="stat" id="stat">자료 불러오는 중…</div>
+</div>
+<div id="shade" hidden></div>
+<div id="more" role="dialog" aria-label="설정" hidden>
+  <div class="sh"><span>설정</span><button class="chip" id="moreClose">닫기</button></div>
+  <h2>차트에 표시</h2>
+  <div class="set">
   <button class="chip" id="absBtn" aria-pressed="true">흡수</button>
-  <button class="chip" id="liqBtn" aria-pressed="true">실제 청산</button>
-  <button class="chip" id="liqMapBtn" aria-pressed="true">예상 청산</button>
+  <button class="chip" id="smcAllBtn" aria-pressed="false">SMC 작은 자리</button>
+  <button class="chip" id="fvg" aria-pressed="true">FVG 표시</button>
+  <button class="chip" id="ivBtn" aria-pressed="true">IV Wall</button>
   <button class="chip" id="profBtn" aria-pressed="true">거래량 프로파일</button>
   <button class="chip" id="imbBtn" aria-pressed="true">쏠림 가격</button>
-  <button class="chip" id="ivBtn" aria-pressed="true">IV Wall</button>
-  <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
+  <button class="chip" id="tradeBtn" aria-pressed="true">큰 체결</button>
+  <button class="chip" id="liqBtn" aria-pressed="true">실제 청산</button>
+  <button class="chip" id="liqMapBtn" aria-pressed="true">예상 청산</button>
+  <button class="chip" id="wallBtn" aria-pressed="true">큰 벽 숫자</button>
+  <button class="chip" id="flowBtn" aria-pressed="true">CVD·호가</button>
+  </div>
+  <small>켠 것만 차트에 그려요. 꺼도 알림과 성적 기록은 그대로예요.</small>
+  <h2>히트맵 한 칸의 시간</h2>
+  <div class="set"><div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div></div>
+  <h2>호가를 합칠 거래소</h2>
+  <div class="set">
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
   <button class="chip" data-v="spot" aria-pressed="true">바이낸스 현물</button>
-  <div class="seg" id="pal"><button data-p="mono" aria-pressed="true">진할수록 노랑</button><button data-p="side">매수·매도 색</button></div>
-  <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label>
-  <div class="stat" id="absStats" style="white-space:normal"></div>
-  <div class="stat" id="legend" style="white-space:normal"></div>
   </div>
-  <div class="stat" id="stat">자료 불러오는 중…</div>
+  <h2>히트맵 색</h2>
+  <div class="set"><div class="seg" id="pal"><button data-p="mono" aria-pressed="true">진할수록 노랑</button><button data-p="side">매수·매도 색</button></div>
+  <label class="ct">대비 <input id="gam" type="range" min="0.4" max="2.5" step="0.1" value="1"></label></div>
+  <details><summary>표시 읽는 법</summary><ul id="legend"></ul></details>
 </div>
 <div id="wrap"><canvas id="cv"></canvas><div id="sum" hidden></div><div id="tip"></div>
+  <div id="stats"><div class="ghead"><span>흡수 성적 — 자동 기록</span></div><div id="absStats"></div></div>
   <div id="gaps"><div class="ghead"><span>FVG 갭 — 체결 흐름 읽기</span><label><input type="checkbox" id="showBroken"> 깨진 갭도</label></div><div id="glist"></div></div>
   <div id="ai"><div class="ghead"><span>AI 롱·숏 판정 — 자동 채점 중</span></div><div id="alist"></div></div>
 </div>
@@ -405,24 +437,25 @@ function levelAt(a){if(!meta)return null;const tol=Math.max(2*meta.bin,a.price*.
 // 처음에는 봉·SMC 구역·흡수만 보인다. 나머지는 설정에서 켜고, 켠 것은 이 기기에 기억된다
 let showProf=false,showImb=false,showTrades=false,showAbs=true,showLiqs=false,showLiqMap=false,showIv=false;
 function absStats(){const st=meta&&meta.absorb_stats;if(!st||!st.all)return;
-  const row=(nm,b)=>'<tr><td style="text-align:left">'+nm+'</td><td>'+b.n+'</td><td>'+(b.n?Math.round(b.win/b.n*100)+'%':'—')+'</td><td>'+b.target+'/'+b.stop+'/'+b.time+'</td><td style="color:'+(b.sum>0?'#5fe0b4':b.sum<0?'#ff7a85':'inherit')+'">'+(b.n?(b.sum>0?'+':'')+b.sum.toFixed(2)+'%':'—')+'</td></tr>';
-  $('absStats').innerHTML='<b>흡수 성적</b> — 다음 1분봉 델타가 '+st.delta+'% 넘게 같은 방향일 때만 진입 · 15분 추세 방향은 목표 손절의 '+st.r_with+'배('+st.hold_with+'분), 반대는 '+st.r_against+'배('+st.hold_against+'분) · 손절 = 벽 바깥 · 수수료 '+st.fee+'% 포함'
-    +(st.all.open||st.waiting?' · 진행 중 '+st.all.open+' · 델타 기다림 '+st.waiting:'')
-    +'<table style="border-collapse:collapse;margin:4px 0;font:12px ui-monospace,Menlo,monospace;text-align:right"><tr style="color:#868b98"><td></td><td style="padding:0 8px">횟수</td><td style="padding:0 8px">승률</td><td style="padding:0 8px">익절/손절/시간</td><td style="padding:0 8px">합계</td></tr>'
-    +row('전체 (델타 확인)',st.all)+row('· 추세 방향',st.with_trend)+row('· 추세 반대',st.against)+row('★ 자리 + 흡수',st.level)+(st.kinds['IV Wall']?row('· IV Wall',st.kinds['IV Wall']):'')+row('· HVN',st.kinds['HVN'])+row('· 쏠림',st.kinds['쏠림 가격'])+row('· SMC',st.kinds['SMC'])+row('자리 없는 흡수',st.plain)
-    +'<tr style="color:#868b98">'+row('델타 확인 없음 (비교용)',st.unconfirmed).slice(4)+'</table>'}
-function legend(){if(!meta)return;absStats();const sc=meta.absorb_score||{n:0},lm=meta.liqmap;
+  const row=(nm,b,cls)=>'<tr'+(cls?' class="'+cls+'"':'')+'><td>'+nm+'</td><td>'+b.n+'</td><td>'+(b.n?Math.round(b.win/b.n*100)+'%':'—')+'</td><td>'+b.target+'/'+b.stop+'/'+b.time+'</td><td style="color:'+(b.sum>0?'#5fe0b4':b.sum<0?'#ff7a85':'inherit')+'">'+(b.n?(b.sum>0?'+':'')+b.sum.toFixed(2)+'%':'—')+'</td></tr>';
+  $('absStats').innerHTML='<p>흡수가 난 뒤 <b>다음 1분봉 델타가 '+st.delta+'% 넘게 같은 방향</b>일 때만 진입한 것으로 셉니다. 15분 추세 방향이면 목표가 손절의 '+st.r_with+'배('+st.hold_with+'분), 반대면 '+st.r_against+'배('+st.hold_against+'분)예요. 손절은 벽 바깥, 수수료 '+st.fee+'% 포함.'
+    +(st.all.open||st.waiting?' 지금 진행 중 '+st.all.open+'건, 델타 기다리는 중 '+st.waiting+'건.':'')+'</p>'
+    +'<table><tr class="hd"><td></td><td>횟수</td><td>승률</td><td>익절/손절/시간</td><td>합계</td></tr>'
+    +row('전체 (델타 확인)',st.all)+row('추세 방향',st.with_trend,'sub')+row('추세 반대',st.against,'sub')+row('★ 자리 + 흡수',st.level)+(st.kinds['IV Wall']?row('IV Wall',st.kinds['IV Wall'],'sub'):'')+row('HVN',st.kinds['HVN'],'sub')+row('쏠림',st.kinds['쏠림 가격'],'sub')+row('SMC',st.kinds['SMC'],'sub')+row('자리 없는 흡수',st.plain)
+    +row('델타 확인 없음 (비교용)',st.unconfirmed,'dim')+'</table><p style="margin-top:10px;color:#868b98">모두 참고용이고, 수익이 검증된 것은 아니에요.</p>'}
+function legend(){if(!meta)return;absStats();const lm=meta.liqmap,w=meta.ivwall;
   const hrs=lm?Math.round((meta.now-lm.since)/3600000):0;
-  $('legend').innerHTML='<b style="color:#8ff0d6">●</b><b style="color:#ffa0a8">●</b> 큰 체결 (시장가 매수·매도) · <b>▬ 흡수</b> = 벽에 시장가가 몰렸는데 못 뚫음'
-    +' — 그 일이 난 1분봉에 세로 띠와 ▲▼로 표시'
-    +' · <b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 (실제 기록: '+Object.values(meta.liq_sources||{}).map(v=>v.name+(v.live?' 연결됨':' 연결 안 됨')).join(' · ')+')'
-    +' · 오른쪽 막대 = 예상 청산 구역 (<b style="color:#f5a524">주황</b> 롱 · <b style="color:#c084fc">보라</b> 숏, '
-    +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 왼쪽 막대 = 거래량 프로파일 (최근 '+(meta.profile?.hours||24)+'시간'+(meta.profile?.since?' · 지금 '+Math.round((meta.now-meta.profile.since)/3600000)+'시간치 모임':'')+' · 밝은 곳 = 거래 몰린 가격 HVN, 가장 큰 곳 POC)'
-    +' · <b style="color:#38bdf8">쏠림 ▲</b> <b style="color:#fb7185">쏠림 ▼</b> = 한쪽 시장가가 3배 넘게 많았던 자리'
-    +' · <b style="color:#ffd84a">★ 자리 + 흡수</b> = IV Wall·SMC 구역·HVN·쏠림 가격 위에서 난 흡수'
-    +' · <b>풋프린트</b> = 1분봉 안 가격별 시장가 매도 × 매수 수량 (흰 테두리 = 그 봉에서 가장 많이 거래된 가격, <b style="color:#38bdf8">파랑</b>·<b style="color:#fb7185">분홍</b> 숫자 = 3배 넘는 쏠림)'
-    +(meta.ivwall?' · <b style="color:#ff9aa5">▒</b><b style="color:#7fe6c6">▒</b> IV Wall ('+(meta.ivwall.hours||4)+'시간마다 새로 계산 · 구간 시가 '+meta.ivwall.base.toFixed(1)+' · IV '+meta.ivwall.iv+'% · 안쪽 상자 = 68%~80%, 바깥 상자 = 90%~95% · 위는 숏, 아래는 롱 반대매매 자리) <a href="/iv-wall" style="color:#7fc8ff">계산기</a>':'')
-    +' · 모두 참고용, 검증 전'}
+  $('legend').innerHTML=[
+    '<b>▲▼ 흡수</b> — 벽에 시장가가 몰렸는데 못 뚫은 1분봉. 최근 2개는 세로 띠와 이름표, 그 앞은 작은 ▲▼',
+    '<b style="color:#ffd84a">★ 자리 + 흡수</b> — IV Wall·SMC 구역·HVN·쏠림 가격 위에서 난 흡수',
+    '<b style="color:#8ff0d6">●</b><b style="color:#ffa0a8">●</b> <b>큰 체결</b> — 한꺼번에 들어온 시장가 매수·매도',
+    '<b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 — 실제 기록 ('+Object.values(meta.liq_sources||{}).map(v=>v.name+(v.live?' 연결됨':' 연결 안 됨')).join(', ')+')',
+    '<b>예상 청산</b> — 오른쪽 막대. <b style="color:#f5a524">주황</b> 롱, <b style="color:#c084fc">보라</b> 숏 ('+(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+')',
+    '<b>거래량 프로파일</b> — 왼쪽 막대. 최근 '+(meta.profile?.hours||24)+'시간'+(meta.profile?.since?' (지금 '+Math.round((meta.now-meta.profile.since)/3600000)+'시간치 모임)':'')+'. 밝은 곳이 거래 몰린 가격(HVN), 가장 큰 곳이 POC',
+    '<b style="color:#38bdf8">쏠림 ▲</b> <b style="color:#fb7185">쏠림 ▼</b> — 한쪽 시장가가 3배 넘게 많았던 가격',
+    w?'<b style="color:#ff9aa5">▒</b><b style="color:#7fe6c6">▒</b> <b>IV Wall</b> — '+(w.hours||4)+'시간마다 새로 계산 (구간 시가 '+w.base.toFixed(1)+', IV '+w.iv+'%). 안쪽 상자 68%~80%, 바깥 상자 90%~95%. 위는 숏, 아래는 롱 반대매매 자리. <a href="/iv-wall" style="color:#7fc8ff">계산기</a>':null,
+    '<b>풋프린트</b> — 1분봉 안 가격별 시장가 매도 × 매수 수량. 흰 테두리는 그 봉에서 가장 많이 거래된 가격, <b style="color:#38bdf8">파랑</b>·<b style="color:#fb7185">분홍</b> 숫자는 3배 넘는 쏠림',
+    '모두 참고용이고 검증 전이에요'].filter(Boolean).map(t=>'<li>'+t+'</li>').join('')}
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
 const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null,showWalls=true,smcAll=false;
 async function loadSmc(){if(!smcTf){smc=null;draw();return}const tf=smcTf;try{const r=await fetch('/eth/api/smc-lux?tf='+tf,{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json();if(tf===smcTf){smc=d;draw()}}catch(_){}}
@@ -528,7 +561,7 @@ function renderGaps(){
   $('glist').querySelectorAll('.card').forEach(el=>el.onclick=()=>{const g=all[+el.dataset.i];setTab('chart');
     if(colW<20)colW=24;if(rowH<8)rowH=10;const v=view();endT=Math.min(v.rT,g.t+(v.x1*0.6)/colW*v.sm);if(cols.length&&endT>=cols[cols.length-1].t+v.sm)endT=null;centerP=g.mid;draw()});
 }
-function setTab(t){tab=t;setTimeout(summarize);document.querySelectorAll('#tabs button').forEach(z=>z.setAttribute('aria-pressed',z.dataset.t===t));$('gaps').style.display=t==='gaps'?'block':'none';$('ai').style.display=t==='ai'?'block':'none'}
+function setTab(t){tab=t;setTimeout(summarize);document.querySelectorAll('#tabs button').forEach(z=>z.setAttribute('aria-pressed',z.dataset.t===t));$('gaps').style.display=t==='gaps'?'block':'none';$('stats').style.display=t==='stats'?'block':'none';$('ai').style.display=t==='ai'?'block':'none'}
 document.querySelectorAll('#tabs button').forEach(bt=>bt.onclick=()=>setTab(bt.dataset.t));
 $('flowBtn').onclick=()=>{showFlow=!showFlow;$('flowBtn').setAttribute('aria-pressed',showFlow);summarize();draw()};
 $('wallBtn').onclick=()=>{showWalls=!showWalls;$('wallBtn').setAttribute('aria-pressed',showWalls);draw()};
@@ -543,7 +576,9 @@ $('footBtn').onclick=()=>{footOn=!footOn;$('footBtn').setAttribute('aria-pressed
   if(footOn){if(step!==60){document.querySelector('#steps button[data-s="60"]').click()}colW=Math.max(colW,78);rowH=Math.max(rowH,15)}else{colW=0;rowH=5}summarize();draw()};
 // 일반 차트: 호가 색을 지우고 1분봉과 표시(자리·흡수·체결·청산)만 남긴다
 $('plainBtn').onclick=()=>{plain=!plain;$('plainBtn').setAttribute('aria-pressed',plain);draw()};
-$('moreBtn').onclick=()=>{const m=$('more');m.hidden=!m.hidden;$('moreBtn').setAttribute('aria-pressed',!m.hidden);fit()};
+{const sheet=open=>{$('more').hidden=$('shade').hidden=!open;$('moreBtn').setAttribute('aria-pressed',open);if(open)$('moreClose').focus();else $('moreBtn').focus()};
+  $('moreBtn').onclick=()=>sheet($('more').hidden);$('moreClose').onclick=$('shade').onclick=()=>sheet(false);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('more').hidden)sheet(false)})}
 $('showBroken').onchange=()=>{renderGaps();draw()};
 const fit=()=>{document.documentElement.style.setProperty('--th',$('top').offsetHeight+'px');draw()};
 new ResizeObserver(fit).observe(document.body);
