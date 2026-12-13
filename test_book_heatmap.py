@@ -344,16 +344,25 @@ class OrderFlowExtrasTest(unittest.TestCase):
         self.now[0] = t0 / 1000 + 400
         self.assertGreater(heat.absorptions(0)[0]['ret'], 0)    # price fell: the expected direction
         trade = heat.trades[0]
-        self.assertEqual((trade['entry'], trade['status']), (50_005.0, 'open'))
-        self.assertAlmostEqual(trade['stop'], 50_045.01); self.assertAlmostEqual(trade['target'], 49_924.98)
-        self.trade(heat, t0 + 25_000, 49_920, 0.1, 'Sell')      # trades through the target
-        heat.settle_trades(t0 + 40_000, 49_920.0)
+        self.assertEqual((trade['status'], trade['with_trend'], trade['bar']), ('wait', False, t0 + 60_000 if t0 % 60_000 else t0))
+        self.assertAlmostEqual(trade['stop'], 50_045.01)
+        bar = trade['bar']
+        heat.rec = [[t0 - 3_000_000, bar + 400_000]]
+        self.trade(heat, bar + 5_000, 50_000, 3, 'Sell'); self.trade(heat, bar + 6_000, 50_000, 1, 'Buy')   # delta -50%
+        heat.settle_trades(bar + 60_000, 50_000.0)
+        self.assertEqual((trade['status'], trade['confirmed'], trade['delta'], trade['entry']), ('open', True, -0.5, 50_000.0))
+        self.assertAlmostEqual(trade['target'], 50_000 - 1.0 * 45.01)          # against the trend: 1R
+        self.trade(heat, bar + 75_000, 49_950, 0.1, 'Sell')                     # through the target
+        heat.settle_trades(bar + 90_000, 49_950.0)
         self.assertEqual(trade['status'], 'target')
-        self.assertAlmostEqual(trade['pnl'], (50_005 - 49_924.98) / 50_005 * 100 - 0.064, places=3)
+        self.assertAlmostEqual(trade['pnl'], 45.01 / 50_000 * 100 - 0.064, places=3)
         stats = heat.trade_stats()
-        self.assertEqual((stats['all']['n'], stats['all']['win'], stats['plain']['n'], stats['level']['n']), (1, 1, 0, 1))
+        self.assertEqual((stats['all']['n'], stats['against']['n'], stats['with_trend']['n'], stats['unconfirmed']['n']), (1, 1, 0, 0))
         other = self.heat(); other.restore(heat.snapshot())
         self.assertEqual(other.trade_stats()['all']['n'], 1)
+        old = self.heat(); snap = heat.snapshot(); snap['trades'][0].pop('rule')
+        old.restore(snap)
+        self.assertEqual(len(old.trades), 0)                                    # trades of the old rule are dropped
 
     def test_snapshot_keeps_the_extras(self):
         heat = self.heat(); t = int(self.now[0] * 1000)
@@ -402,3 +411,36 @@ class ProfileDayTest(OrderFlowExtrasTest):
         self.assertNotIn(51_000.0, [r[0] for r in prof['rows']])
         other = self.heat(); other.restore(heat.snapshot())
         self.assertEqual(sorted(other.foot), sorted(heat.foot))
+
+
+class AbsorbTrendTest(OrderFlowExtrasTest):
+    def make(self, trend, delta_buy, delta_sell):
+        heat = self.heat(); heat.trend_at = lambda: trend
+        t = int(self.now[0] * 1000) // 60_000 * 60_000 + 20_000
+        heat.trades.append(dict(rule=2, t=t, side=1, stop=49_950.0, level='HVN', with_trend=trend == 1, trend=trend,
+                                bar=t + 40_000, status='wait', entry=None, target=None, confirmed=None, delta=None,
+                                entered=None, exit=None, pnl=None, checked=t))
+        heat.rec = [[t - 1000, t + 600_000]]
+        self.trade(heat, t + 45_000, 50_000, delta_buy, 'Buy'); self.trade(heat, t + 46_000, 50_000, delta_sell, 'Sell')
+        heat.settle_trades(t + 100_000, 50_000.0)
+        return heat, heat.trades[0]
+
+    def test_with_trend_takes_3r(self):
+        heat, tr = self.make(1, 3, 1)
+        self.assertTrue(tr['confirmed'])
+        self.assertAlmostEqual(tr['target'], 50_150.0)
+
+    def test_weak_delta_is_scored_apart(self):
+        heat, tr = self.make(1, 1.1, 1)
+        self.assertIs(tr['confirmed'], False)
+        stats = heat.trade_stats()
+        self.assertEqual((stats['all']['open'], stats['unconfirmed']['open']), (0, 1))
+
+    def test_stop_while_waiting_cancels(self):
+        heat = self.heat(); t = int(self.now[0] * 1000) // 60_000 * 60_000 + 20_000
+        heat.trades.append(dict(rule=2, t=t, side=1, stop=49_950.0, level=None, with_trend=False, trend=-1, bar=t + 40_000,
+                                status='wait', entry=None, target=None, confirmed=None, delta=None, entered=None, exit=None,
+                                pnl=None, checked=t))
+        self.trade(heat, t + 30_000, 49_940, 1, 'Sell')
+        heat.settle_trades(t + 100_000, 49_960.0)
+        self.assertEqual(heat.trades[0]['status'], 'cancel')

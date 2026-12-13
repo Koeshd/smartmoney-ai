@@ -250,10 +250,10 @@ function draw(){
     ctx.fillStyle=at?'rgba(255,216,74,.13)':'rgba(255,255,255,.09)';ctx.fillRect(xa,0,Math.max(3,span),y1);
     ctx.strokeStyle=col;ctx.lineWidth=at?4:3;ctx.beginPath();ctx.moveTo(xa-2,yw);ctx.lineTo(xa+Math.max(6,span)+2,yw);ctx.stroke();ctx.lineWidth=1;
     ctx.beginPath();ctx.moveTo(cx,up?Y-r:Y+r);ctx.lineTo(cx-r,up?Y+r:Y-r);ctx.lineTo(cx+r,up?Y+r:Y-r);ctx.closePath();ctx.fillStyle=col;ctx.fill();ctx.strokeStyle='#0e0f12';ctx.stroke();
-    const t=(at?'★ '+at+' + 흡수':'흡수')+' '+hm(m);ctx.font=(at?'700 12px':'600 11px')+' sans-serif';const w=ctx.measureText(t).width+8,tx=Math.max(w/2+2,Math.min(x1-w/2-2,cx)),ty=Y+(up?r+10:-r-10);
+    const t=(at?'★ '+at+' + 흡수':'흡수')+' '+hm(m)+(a.with_trend==null?'':a.with_trend?' · 추세':' · 역추세')+(a.confirmed?' ✓델타':a.confirmed===false?' · 델타 ✗':'');ctx.font=(at?'700 12px':'600 11px')+' sans-serif';const w=ctx.measureText(t).width+8,tx=Math.max(w/2+2,Math.min(x1-w/2-2,cx)),ty=Y+(up?r+10:-r-10);
     ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(tx-w/2,ty-8,w,16);ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle=col;ctx.fillText(t,tx,ty);
     // 가장 최근 흡수는 손절·목표 선도 그린다
-    if(a===meta.absorbs[meta.absorbs.length-1]&&a.stop!=null&&meta.now-a.t<1800000)for(const [p,nm,c2] of [[a.stop,'손절','#ff6e78'],[a.target,'목표','#4fd1b5']]){const yy=y(p);if(yy<0||yy>y1)continue;
+    if(a===meta.absorbs[meta.absorbs.length-1]&&a.confirmed&&a.target!=null&&meta.now-a.t<3600000)for(const [p,nm,c2] of [[a.stop,'손절','#ff6e78'],[a.target,'목표','#4fd1b5'],[a.entry,'진입','#e8eaf0']]){const yy=y(p);if(yy<0||yy>y1)continue;
       ctx.strokeStyle=c2;ctx.setLineDash([5,4]);ctx.beginPath();ctx.moveTo(xa,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);ctx.font='10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.fillStyle=c2;ctx.fillText('흡수 '+nm+' '+p.toFixed(1),Math.max(2,xa)+3,yy-7)}}
   ctx.restore();
   // 아래 패널: 위 띠 = 호가 불균형(초록 매수 두꺼움 · 빨강 매도 두꺼움), 선 = 체결 CVD
@@ -365,11 +365,13 @@ function levelAt(a){if(!meta)return null;const tol=Math.max(2*meta.bin,a.price*.
     for(const lv of [smc.high,smc.low])if(lv&&Math.abs(lv.price-p)<=tol)return '고저점'}
   return null}
 let showProf=true,showImb=true,showTrades=true,showAbs=true,showLiqs=true,showLiqMap=true;
-function absStats(){const st=meta&&meta.absorb_stats;if(!st)return;
+function absStats(){const st=meta&&meta.absorb_stats;if(!st||!st.all)return;
   const row=(nm,b)=>'<tr><td style="text-align:left">'+nm+'</td><td>'+b.n+'</td><td>'+(b.n?Math.round(b.win/b.n*100)+'%':'—')+'</td><td>'+b.target+'/'+b.stop+'/'+b.time+'</td><td style="color:'+(b.sum>0?'#5fe0b4':b.sum<0?'#ff7a85':'inherit')+'">'+(b.n?(b.sum>0?'+':'')+b.sum.toFixed(2)+'%':'—')+'</td></tr>';
-  $('absStats').innerHTML='<b>흡수 성적</b> (수수료 '+st.fee+'% 포함 · 손절 = 벽 바깥 · 목표 = 손절의 '+st.r+'배 · '+st.hold+'분 제한'+(st.all.open?' · 진행 중 '+st.all.open:'')+')'
+  $('absStats').innerHTML='<b>흡수 성적</b> — 다음 1분봉 델타가 '+st.delta+'% 넘게 같은 방향일 때만 진입 · 15분 추세 방향은 목표 손절의 '+st.r_with+'배('+st.hold_with+'분), 반대는 '+st.r_against+'배('+st.hold_against+'분) · 손절 = 벽 바깥 · 수수료 '+st.fee+'% 포함'
+    +(st.all.open||st.waiting?' · 진행 중 '+st.all.open+' · 델타 기다림 '+st.waiting:'')
     +'<table style="border-collapse:collapse;margin:4px 0;font:12px ui-monospace,Menlo,monospace;text-align:right"><tr style="color:#868b98"><td></td><td style="padding:0 8px">횟수</td><td style="padding:0 8px">승률</td><td style="padding:0 8px">익절/손절/시간</td><td style="padding:0 8px">합계</td></tr>'
-    +row('전체',st.all)+row('★ 자리 + 흡수',st.level)+row('· HVN',st.kinds['HVN'])+row('· 쏠림',st.kinds['쏠림 가격'])+row('· SMC',st.kinds['SMC'])+row('자리 없는 흡수',st.plain)+'</table>'}
+    +row('전체 (델타 확인)',st.all)+row('· 추세 방향',st.with_trend)+row('· 추세 반대',st.against)+row('★ 자리 + 흡수',st.level)+row('· HVN',st.kinds['HVN'])+row('· 쏠림',st.kinds['쏠림 가격'])+row('· SMC',st.kinds['SMC'])+row('자리 없는 흡수',st.plain)
+    +'<tr style="color:#868b98">'+row('델타 확인 없음 (비교용)',st.unconfirmed).slice(4)+'</table>'}
 function legend(){if(!meta)return;absStats();const sc=meta.absorb_score||{n:0},lm=meta.liqmap;
   const hrs=lm?Math.round((meta.now-lm.since)/3600000):0;
   $('legend').innerHTML='<b style="color:#8ff0d6">●</b><b style="color:#ffa0a8">●</b> 큰 체결 (시장가 매수·매도) · <b>▬ 흡수</b> = 벽에 시장가가 몰렸는데 못 뚫음'

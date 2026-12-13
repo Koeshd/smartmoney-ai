@@ -51,8 +51,12 @@ PROFILE_MS = 24 * 3_600_000     # the volume profile (POC / HVN) covers the last
 HVN_X = 1.5                     # a high-volume node holds at least this many average profile rows
 HVN_SPAN = 3                    # and is the largest row within this many rows on each side
 ABSORB_STOP = 0.0005            # the stop sits this share of price (at least two rows) beyond the wall
-ABSORB_R = 2.0                  # target = this many times the stop distance
-ABSORB_HOLD_MS = 30 * 60_000    # a trade still open after this is closed at the price of that moment
+ABSORB_RULE = 2                 # trades scored under an older rule are dropped on restore (rule 1: 2R, no delta check)
+ABSORB_R_WITH = 3.0             # target in stop distances for an absorption in the direction of the 15-minute Swing trend
+ABSORB_R_AGAINST = 1.0          # and against it (or with no trend yet): take the quick move only
+ABSORB_HOLD_WITH = 60 * 60_000  # a trade still open after this is closed at the price of that moment
+ABSORB_HOLD_AGAINST = 30 * 60_000
+DELTA_CONFIRM = 0.3             # the next 1-minute bar's taker delta must be this share of its volume in the trade's direction
 ABSORB_FEE = 0.064              # % round trip, taker both sides
 ABSORB_TRADES = 3000            # scored absorptions kept (they outlive the six-hour chart window)
 ABSORB_AFTER_MS = 300_000       # an absorption is scored on the price five minutes later
@@ -207,6 +211,7 @@ class Heatmap:
         self.absorbs = deque(maxlen=300)  # dict(t, price, side, vol, wall, x, mid, level, stop, target)
         self.trades = deque(maxlen=ABSORB_TRADES)   # dict(t, side, entry, stop, target, level, status, exit, pnl, checked)
         self.place_at = None              # optional callable(price, t) -> name of an SMC place there, set by the site
+        self.trend_at = None              # optional callable() -> 15-minute Swing trend (1, -1 or 0), set by the site
 
     def add_column(self, t, books):
         mids = [mid_of(books[k]) for k in ('okx', 'bybit', 'spot') if books.get(k)]
@@ -291,7 +296,8 @@ class Heatmap:
         self.absorbs = deque(sorted([dict(x) for x in snap.get('absorbs', ()) if x['t'] >= cut and x['t'] not in have]
                                     + list(self.absorbs), key=lambda x: x['t']), maxlen=300)
         mine = {(x['t'], x['side']) for x in self.trades}
-        self.trades = deque(sorted([dict(x) for x in snap.get('trades', ()) if (x['t'], x['side']) not in mine]
+        self.trades = deque(sorted([dict(x) for x in snap.get('trades', ())
+                                    if x.get('rule') == ABSORB_RULE and (x['t'], x['side']) not in mine]
                                    + list(self.trades), key=lambda x: x['t']), maxlen=ABSORB_TRADES)
         oi_cut = int(self.clock() * 1000) - OI_KEEP_MS
         for venue, rows in snap.get('oi', {}).items():
@@ -630,13 +636,16 @@ class Heatmap:
             level = self.level_at(wall_price, t) or (self.place_at(wall_price, t) if self.place_at else None)
             gap = max(2 * self.m.bin, wall_price * ABSORB_STOP)
             stop = wall_price - side * gap                      # beyond the wall that absorbed the flow
-            entry = col['mid']
-            target = entry + side * ABSORB_R * abs(entry - stop)
-            found = dict(t=t, price=wall_price, side=side, vol=taker, wall=wall, x=taker / normal, mid=entry,
-                         level=level, stop=stop, target=target)
+            trend = self.trend_at() if self.trend_at else None
+            with_trend = trend == side
+            found = dict(t=t, price=wall_price, side=side, vol=taker, wall=wall, x=taker / normal, mid=col['mid'],
+                         level=level, stop=stop, trend=trend, with_trend=with_trend)
             self.absorbs.append(found)
-            self.trades.append(dict(t=t, side=side, entry=entry, stop=stop, target=target, level=level, status='open',
-                                    exit=None, pnl=None, checked=t))
+            # Entry waits for the next whole 1-minute bar: its taker delta decides whether the trade is taken.
+            bar = (t // 60_000 + (t % 60_000 != 0)) * 60_000
+            self.trades.append(dict(rule=ABSORB_RULE, t=t, side=side, stop=stop, level=level, with_trend=with_trend,
+                                    trend=trend, bar=bar, status='wait', entry=None, target=None, confirmed=None,
+                                    delta=None, entered=None, exit=None, pnl=None, checked=t))
         return found
 
     def level_at(self, price, t):
@@ -649,12 +658,37 @@ class Heatmap:
             return '쏠림 가격'
         return None
 
+    def _stop_hit(self, tr, start, end):
+        for k in range(start, end, TAPE_MS):
+            tape = self.tape.get(k)
+            if tape and ((tape[3] <= tr['stop']) if tr['side'] == 1 else (tape[2] >= tr['stop'])):
+                return True
+        return False
+
     def settle_trades(self, t, price):
-        """Score the open absorption trades on the Bybit trade range of every 10 seconds since they were last checked.
-        A stop and a target inside the same 10 seconds count as the stop; after ABSORB_HOLD_MS the trade ends at price."""
+        """Waiting absorptions: once the next 1-minute bar is over, its taker delta confirms the trade (entry at the
+        price of that moment) or not. Unconfirmed ones are still scored from the same moment, for comparison only.
+        A stop reached while waiting cancels the trade. Open trades are scored on the Bybit trade range of every
+        10 seconds; a stop and a target inside the same 10 seconds count as the stop."""
         for tr in self.trades:
+            if tr['status'] == 'wait':
+                if self._stop_hit(tr, tr['checked'], min(t, tr['bar'] + 60_000)):
+                    tr['status'] = 'cancel'; tr['checked'] = t; continue
+                tr['checked'] = min(t, tr['bar'] + 60_000)
+                if t < tr['bar'] + 60_000:
+                    continue
+                f = self.flow.get(tr['bar'])
+                if not f or not self.recorded(tr['bar']) or f[0] + f[1] <= 0 or tr['side'] * (price - tr['stop']) <= 0:
+                    tr['status'] = 'cancel'; continue
+                tr['delta'] = round((f[0] - f[1]) / (f[0] + f[1]), 3)
+                tr['confirmed'] = tr['side'] * tr['delta'] >= DELTA_CONFIRM
+                r = ABSORB_R_WITH if tr['with_trend'] else ABSORB_R_AGAINST
+                tr.update(status='open', entry=price, entered=t, checked=t,
+                          target=price + tr['side'] * r * abs(price - tr['stop']))
+                continue
             if tr['status'] != 'open':
                 continue
+            hold = ABSORB_HOLD_WITH if tr['with_trend'] else ABSORB_HOLD_AGAINST
             done = None
             for k in range(tr['checked'], t, TAPE_MS):
                 tape = self.tape.get(k)
@@ -664,7 +698,7 @@ class Heatmap:
                         done = ('stop', tr['stop'])
                     elif (hi >= tr['target']) if tr['side'] == 1 else (lo <= tr['target']):
                         done = ('target', tr['target'])
-                if done is None and k + TAPE_MS - tr['t'] >= ABSORB_HOLD_MS:
+                if done is None and k + TAPE_MS - tr['entered'] >= hold:
                     done = ('time', price)
                 if done:
                     break
@@ -674,26 +708,34 @@ class Heatmap:
                 tr['pnl'] = round((done[1] - tr['entry']) / tr['entry'] * 100 * tr['side'] - ABSORB_FEE, 4)
 
     def trade_stats(self):
-        """Results of the scored absorptions: all, those on a place, those on none, and each kind of place."""
+        """Results of the confirmed absorption trades, split by trend and by place, and of the unconfirmed ones."""
         def board(rows):
             done = [x for x in rows if x['pnl'] is not None]
             n = len(done)
-            return dict(n=n, open=len(rows) - n, target=sum(x['status'] == 'target' for x in done),
+            return dict(n=n, open=sum(x['status'] == 'open' for x in rows), target=sum(x['status'] == 'target' for x in done),
                         stop=sum(x['status'] == 'stop' for x in done), time=sum(x['status'] == 'time' for x in done),
                         win=sum(x['pnl'] > 0 for x in done), sum=round(sum(x['pnl'] for x in done), 3),
                         mean=round(sum(x['pnl'] for x in done) / n, 4) if n else None)
-        rows = list(self.trades)
+        every = list(self.trades)
+        rows = [x for x in every if x['confirmed']]
         kind = lambda x: 'SMC' if x['level'] and x['level'] not in ('HVN', '쏠림 가격') else x['level']
-        out = dict(all=board(rows), level=board([x for x in rows if x['level']]), plain=board([x for x in rows if not x['level']]),
+        out = dict(all=board(rows), with_trend=board([x for x in rows if x['with_trend']]),
+                   against=board([x for x in rows if not x['with_trend']]),
+                   level=board([x for x in rows if x['level']]), plain=board([x for x in rows if not x['level']]),
                    kinds={k: board([x for x in rows if kind(x) == k]) for k in ('HVN', '쏠림 가격', 'SMC')},
-                   since=rows[0]['t'] if rows else None, fee=ABSORB_FEE, r=ABSORB_R, hold=ABSORB_HOLD_MS // 60_000)
-        out['recent'] = [dict(t=x['t'], side=x['side'], level=x['level'], status=x['status'], pnl=x['pnl'], entry=x['entry'])
-                         for x in rows[-12:]][::-1]
+                   unconfirmed=board([x for x in every if x['confirmed'] is False]),
+                   waiting=sum(x['status'] == 'wait' for x in every), cancelled=sum(x['status'] == 'cancel' for x in every),
+                   since=every[0]['t'] if every else None, fee=ABSORB_FEE, r_with=ABSORB_R_WITH, r_against=ABSORB_R_AGAINST,
+                   hold_with=ABSORB_HOLD_WITH // 60_000, hold_against=ABSORB_HOLD_AGAINST // 60_000,
+                   delta=int(DELTA_CONFIRM * 100))
+        out['recent'] = [dict(t=x['t'], side=x['side'], level=x['level'], status=x['status'], pnl=x['pnl'], entry=x['entry'],
+                              confirmed=x['confirmed'], with_trend=x['with_trend']) for x in every[-12:]][::-1]
         return out
 
     def absorptions(self, start):
         """Absorptions since start, each with `ret`: the move five minutes later in the expected direction (%, None while open)."""
         now = int(self.clock() * 1000)
+        trades = {(x['t'], x['side']): x for x in list(self.trades)}
         out = []
         for a in list(self.absorbs):
             if a['t'] < start:
@@ -702,9 +744,11 @@ class Heatmap:
             bar = self.candles.get((a['t'] + ABSORB_AFTER_MS) // 60_000 * 60_000)
             if bar and a['t'] + ABSORB_AFTER_MS <= now:
                 ret = round((bar[0] - a['mid']) / a['mid'] * 100 * a['side'], 3)
+            tr = trades.get((a['t'], a['side']), {})
             out.append(dict(t=a['t'], price=a['price'], side=a['side'], vol=round(a['vol'], 3), wall=round(a['wall'], 3),
-                            x=round(a['x'], 1), ret=ret, level=a.get('level'), stop=a.get('stop'), target=a.get('target'),
-                            mid=a['mid']))
+                            x=round(a['x'], 1), ret=ret, level=a.get('level'), stop=a.get('stop'), mid=a['mid'],
+                            with_trend=a.get('with_trend'), status=tr.get('status'), confirmed=tr.get('confirmed'),
+                            entry=tr.get('entry'), target=tr.get('target'), entered=tr.get('entered')))
         return out
 
     def recorded(self, m):

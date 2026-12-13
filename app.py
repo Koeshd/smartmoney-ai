@@ -4006,6 +4006,7 @@ async def smc_alert_loop(e):
                         states[tf]=(expected,await asyncio.to_thread(smc_lux.analyze,rows))
                     standing[tf]=smc_lux.zones(states[tf][1])
                     e.smc_standing=standing          # the absorption alert names the SMC place it happened on
+                    e.smc_trend={k:v[1]['trend']['swing'] for k,v in states.items()}
                     picked=smc_alert_pick(standing[tf],price,seen,tf,minute)
                     if tf in primed:fresh+=[(tf,block) for block in picked]   # the first pass only remembers what is already near
                     primed.add(tf)
@@ -4037,36 +4038,57 @@ def absorb_place(e,heat,price):
                 return f"{smc_tf_name(tf)} {block['name']}"
     return None
 
+def absorb_trend_text(with_trend,stats):
+    return (f"15분 추세 방향 · 목표 크게 (손절의 {stats['r_with']:g}배)" if with_trend
+            else f"15분 추세 반대 · 목표 짧게 (손절의 {stats['r_against']:g}배)")
+
 def absorb_alert_text(e,heat,event,stats):
+    """First alert: the absorption itself. No entry yet: the next 1-minute bar's delta has to confirm it."""
     side=event['side'];coin=heat.m.coin;level=event.get('level')
     title=(f'★ 자리 + 흡수 · {level}' if level else '흡수')+' · '+('매수벽이 시장가 매도를 받아냄' if side==1 else '매도벽이 시장가 매수를 받아냄')
     lines=[f'{ALERT_SIDE[side]} · {e.symbol} · 히트맵',title,alert_time(event['t'],0),
-           f"벽 가격 {event['price']:,.2f}",
+           f"벽 가격 {event['price']:,.2f} · 현재가 {event['mid']:,.2f}",
            f"30초 시장가 {'매도' if side==1 else '매수'} {event['vol']:,.1f} {coin} · 평소의 {event['x']:.1f}배",
-           f"벽 잔량 {event['wall']:,.0f} {coin} (거래소 3곳 합)"]
-    board=stats['level' if level else 'plain']
-    if board['n']:lines.append(f"{'자리 + 흡수' if level else '자리 없는 흡수'} 성적: {board['n']}번 중 {board['win']}번 이익 · 합계 {board['sum']:+.2f}% (수수료 포함)")
-    lines+=['',f"📍 기준가 {event['mid']:,.2f}",f"🎯 목표가 {event['target']:,.2f}",f"🛑 손절가 {event['stop']:,.2f}",
-            f"손절 = 벽 바깥 · 목표 = 손절 거리의 {stats['r']:g}배 · {stats['hold']}분 안에 안 닿으면 종료 · 참고용, 수익 검증 안 됨"]
+           f"벽 잔량 {event['wall']:,.0f} {coin} (거래소 3곳 합)",absorb_trend_text(event.get('with_trend'),stats),'',
+           f"⏳ 다음 1분봉 델타가 {'매수' if side==1 else '매도'} 쪽 {stats['delta']}% 넘으면 진입 알림을 한 번 더 보내요",
+           f"손절 예정 {event['stop']:,.2f} (벽 바깥) · 참고용, 수익 검증 안 됨"]
+    return '\n'.join(lines)
+
+def absorb_entry_text(e,heat,trade,stats):
+    """Second alert: the delta confirmed the absorption, with the entry, target and stop."""
+    side=trade['side'];level=trade.get('level')
+    board=stats['with_trend' if trade['with_trend'] else 'against']
+    lines=[f'{ALERT_SIDE[side]} · {e.symbol} · 히트맵',
+           f"✅ 델타 확인 · {'★ '+level+' + 흡수' if level else '흡수'} 진입",
+           alert_time(trade['entered'],0),
+           f"다음 1분봉 델타 {trade['delta']*100:+.0f}% (거래량 대비 매수−매도)",absorb_trend_text(trade['with_trend'],stats)]
+    if board['n']:lines.append(f"{'추세 방향' if trade['with_trend'] else '추세 반대'} 성적: {board['n']}번 중 {board['win']}번 이익 · 합계 {board['sum']:+.2f}% (수수료 포함)")
+    hold=stats['hold_with' if trade['with_trend'] else 'hold_against']
+    lines+=['',f"📍 기준가 {trade['entry']:,.2f}",f"🎯 목표가 {trade['target']:,.2f}",f"🛑 손절가 {trade['stop']:,.2f}",
+            f"손절 = 벽 바깥 · {hold}분 안에 안 닿으면 종료 · 참고용, 수익 검증 안 됨"]
     return '\n'.join(lines)
 
 async def absorb_alert_loop(e):
-    """Send each new heatmap absorption to Telegram. Absorptions already recorded at start are not sent."""
-    seen=None
+    """Send each new heatmap absorption to Telegram, then a second message when the next bar's delta confirms it.
+    Absorptions and entries already recorded at start are not sent."""
+    seen=entered=None
     while True:
         try:
             heat=getattr(e,'heat',None)
             if heat is not None:
                 if heat.place_at is None:heat.place_at=lambda price,t:absorb_place(e,heat,price)
-                events=list(heat.absorbs)
+                if heat.trend_at is None:heat.trend_at=lambda:getattr(e,'smc_trend',{}).get(15)
+                events=list(heat.absorbs);trades=[x for x in list(heat.trades) if x.get('confirmed') and x.get('entered')]
                 if seen is None:seen=events[-1]['t'] if events else 0
-                fresh=[a for a in events if a['t']>seen]
-                if fresh:
-                    seen=fresh[-1]['t']
+                if entered is None:entered=max((x['entered'] for x in trades),default=0)
+                fresh=[a for a in events if a['t']>seen];confirmed=[x for x in trades if x['entered']>entered]
+                if fresh or confirmed:
+                    if fresh:seen=fresh[-1]['t']
+                    if confirmed:entered=max(x['entered'] for x in confirmed)
                     stats=heat.trade_stats()
                     with e.db:
-                        for event in fresh:
-                            e.queue_research('absorb',absorb_alert_text(e,heat,event,stats))
+                        for event in fresh:e.queue_research('absorb',absorb_alert_text(e,heat,event,stats))
+                        for trade in confirmed:e.queue_research('absorb',absorb_entry_text(e,heat,trade,stats))
         except (sqlite3.Error,ValueError,TypeError,KeyError,ArithmeticError):
             pass
         await asyncio.sleep(5)
