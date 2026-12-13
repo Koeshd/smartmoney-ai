@@ -70,6 +70,8 @@ button:focus-visible{outline:2px solid #5fd0b8;outline-offset:-2px}
   <button class="chip" id="absBtn" aria-pressed="true">흡수</button>
   <button class="chip" id="liqBtn" aria-pressed="true">실제 청산</button>
   <button class="chip" id="liqMapBtn" aria-pressed="true">예상 청산</button>
+  <button class="chip" id="profBtn" aria-pressed="true">거래량 프로파일</button>
+  <button class="chip" id="imbBtn" aria-pressed="true">쏠림 가격</button>
   <div class="seg" id="steps"><button data-s="10">10초</button><button data-s="30">30초</button><button data-s="60" aria-pressed="true">1분</button></div>
   <button class="chip" data-v="bybit" aria-pressed="true">바이비트 선물</button>
   <button class="chip" data-v="okx" aria-pressed="true">OKX 선물</button>
@@ -168,6 +170,19 @@ function draw(){
     let mx=0;for(const r of rows)mx=Math.max(mx,r[1],r[2]);const full=Math.min(150,x1*.3),h=Math.max(2,rowH-1);
     if(mx)for(const r of rows)for(const [usd,col] of [[r[1],'245,165,36'],[r[2],'192,132,252']]){if(!usd)continue;
       const w=Math.max(1,usd/mx*full);ctx.fillStyle='rgba('+col+',.5)';ctx.fillRect(x1-w,y(r[0])-h/2,w,h)}}
+  // 거래량 프로파일: 왼쪽에서 뻗는 막대 = 그 가격에서 체결된 양 (초록 = 시장가 매수가 더 많음). 밝은 막대 = 거래가 몰린 가격(HVN), 가장 큰 곳 = POC
+  if(showProf&&meta.profile){const pr=meta.profile,rows=pr.rows.filter(r=>{const yy=y(r[0]);return yy>=0&&yy<=y1});
+    let mx=0;for(const r of rows)mx=Math.max(mx,r[1]);const full=Math.min(130,x1*.26),h=Math.max(1,rowH-1),hv=new Set(pr.hvn);
+    if(mx)for(const r of rows){const w=Math.max(1,r[1]/mx*full),on=hv.has(r[0]);
+      ctx.fillStyle=(r[2]>=0?'rgba(63,207,174,':'rgba(229,72,77,')+(on?.8:.3)+')';ctx.fillRect(0,y(r[0])-h/2,w,h)}
+    ctx.font='600 10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.textBaseline='middle';
+    pr.hvn.forEach((p,i)=>{const yy=y(p);if(yy<8||yy>y1-8)return;ctx.strokeStyle='rgba(255,255,255,.35)';ctx.setLineDash([1,4]);ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);
+      const t=(i?'HVN ':'POC ')+p.toFixed(b<1?1:0),w=ctx.measureText(t).width+8;ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(2,yy-8,w,16);ctx.fillStyle='#e8eaf0';ctx.fillText(t,6,yy)})}
+  // 쏠림 가격: 1분 안에 3칸 넘게 한쪽 시장가가 3배 이상 많았던 자리. 하늘 = 매수 쏠림(지지 후보), 분홍 = 매도 쏠림(저항 후보)
+  if(showImb)for(const g of meta.imbalances||[]){const xa=Math.max(0,x(g.t)),ya=y(g.hi),yb=y(g.lo);if(xa>x1||yb<0||ya>y1)continue;
+    const col=g.side===1?'56,189,248':'251,113,133';ctx.fillStyle='rgba('+col+',.14)';ctx.fillRect(xa,ya,x1-xa,Math.max(2,yb-ya));
+    ctx.strokeStyle='rgba('+col+',.9)';ctx.setLineDash([2,2]);ctx.strokeRect(xa+.5,ya+.5,x1-xa-1,Math.max(2,yb-ya)-1);ctx.setLineDash([]);
+    ctx.font='10px sans-serif';ctx.textAlign='left';ctx.textBaseline='bottom';ctx.fillStyle='rgba('+col+',1)';ctx.fillText(g.side===1?'쏠림 ▲':'쏠림 ▼',xa+3,ya-1)}
   // FVG 상자: 생긴 봉부터 깨진 봉(없으면 지금)까지, 가운데 점선 = 50%
   if(showFvg)for(const g of gaps){if(g.status==='broken'&&!$('showBroken').checked)continue;
     const xa=Math.max(-5,x(g.t)),xb=Math.min(x1,g.broken?x(g.broken+60000):x1);if(xb<0||xa>x1)continue;
@@ -207,9 +222,10 @@ function draw(){
       ctx.fillStyle=q[3]===1?'rgba(245,165,36,.85)':'rgba(192,132,252,.85)';ctx.fill();ctx.strokeStyle='#0e0f12';ctx.lineWidth=1;ctx.stroke()}}
   // 흡수: 벽에 시장가가 몰렸는데 못 뚫은 자리. 흰 굵은 선 + 예상 방향
   if(showAbs)for(const a of meta.absorbs||[]){const xa=x(a.t-30000),xb=x(a.t),yy=y(a.price);if(xb<0||xa>x1||yy<0||yy>y1)continue;
-    ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(xa,yy);ctx.lineTo(Math.max(xb,xa+8),yy);ctx.stroke();ctx.lineWidth=1;
-    ctx.font='600 11px sans-serif';ctx.textAlign='center';ctx.textBaseline=a.side===1?'top':'bottom';ctx.fillStyle='#fff';
-    ctx.fillText(a.side===1?'흡수 ▲':'흡수 ▼',(xa+Math.max(xb,xa+8))/2,yy+(a.side===1?5:-5))}
+    const at=levelAt(a),col=at?'#ffd84a':'#fff';   // 자리(SMC 구역·HVN·쏠림 가격) 위에서 난 흡수는 노랗게 강조
+    ctx.strokeStyle=col;ctx.lineWidth=at?5:3;ctx.beginPath();ctx.moveTo(xa,yy);ctx.lineTo(Math.max(xb,xa+8),yy);ctx.stroke();ctx.lineWidth=1;
+    ctx.font=(at?'700 12px':'600 11px')+' sans-serif';ctx.textAlign='center';ctx.textBaseline=a.side===1?'top':'bottom';ctx.fillStyle=col;
+    ctx.fillText((at?'★ '+at+' + 흡수 ':'흡수 ')+(a.side===1?'▲':'▼'),Math.max(60,Math.min(x1-60,(xa+Math.max(xb,xa+8))/2)),yy+(a.side===1?6:-6))}
   ctx.restore();
   // 아래 패널: 위 띠 = 호가 불균형(초록 매수 두꺼움 · 빨강 매도 두꺼움), 선 = 체결 CVD
   if(v.PH){const p0=y1,p1=y1+v.PH,ST=9;ctx.fillStyle='#101115';ctx.fillRect(0,p0,x1,v.PH);ctx.fillStyle='#2a2d36';ctx.fillRect(0,p0,v.W,1);
@@ -311,14 +327,24 @@ function draw(){
   draw.v=v;
 }
 
-let showTrades=true,showAbs=true,showLiqs=true,showLiqMap=true;
+// 흡수가 난 가격이 어떤 자리 위인지: SMC 구역, 거래 몰린 가격(HVN), 쏠림 가격 순서로 찾는다 (가격의 0.05% 또는 2칸 안)
+function levelAt(a){if(!meta)return null;const tol=Math.max(2*meta.bin,a.price*.0005),p=a.price;
+  if(smc&&smc.status==='ready'){for(const o of smc.blocks||[])if((smcAll||o.kind==='swing')&&p>=o.low-tol&&p<=o.high+tol&&o.s<=a.t)return o.kind==='swing'?'Swing OB':'OB';
+    for(const lv of [smc.high,smc.low])if(lv&&Math.abs(lv.price-p)<=tol)return '고저점'}
+  for(const h of meta.profile?.hvn||[])if(Math.abs(h-p)<=tol)return 'HVN';
+  for(const g of meta.imbalances||[])if(g.t<a.t&&p>=g.lo-tol&&p<=g.hi+tol)return '쏠림';
+  return null}
+let showProf=true,showImb=true,showTrades=true,showAbs=true,showLiqs=true,showLiqMap=true;
 function legend(){if(!meta)return;const sc=meta.absorb_score||{n:0},lm=meta.liqmap;
   const hrs=lm?Math.round((meta.now-lm.since)/3600000):0;
   $('legend').innerHTML='<b style="color:#8ff0d6">●</b><b style="color:#ffa0a8">●</b> 큰 체결 (시장가 매수·매도) · <b>▬ 흡수</b> = 벽에 시장가가 몰렸는데 못 뚫음'
     +(sc.n?' ('+sc.minutes+'분 뒤 예상 방향 '+sc.win+'/'+sc.n+'번)':' (채점 기록 모으는 중)')
     +' · <b style="color:#f5a524">◆</b> 롱 청산 <b style="color:#c084fc">◆</b> 숏 청산 (바이비트 실제 기록)'
     +' · 오른쪽 막대 = 예상 청산 구역 (<b style="color:#f5a524">주황</b> 롱 · <b style="color:#c084fc">보라</b> 숏, '
-    +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 모두 참고용, 검증 전'}
+    +(lm?'최근 '+hrs+'시간 미결제약정 증가분에 10·25·50·100배 가정':'자료 모으는 중')+') · 왼쪽 막대 = 거래량 프로파일 (밝은 곳 = 거래 몰린 가격 HVN, 가장 큰 곳 POC)'
+    +' · <b style="color:#38bdf8">쏠림 ▲</b> <b style="color:#fb7185">쏠림 ▼</b> = 한쪽 시장가가 3배 넘게 많았던 자리'
+    +' · <b style="color:#ffd84a">★ 자리 + 흡수</b> = SMC 구역·HVN·쏠림 가격 위에서 난 흡수'
+    +' · 모두 참고용, 검증 전'}
 // 손가락: 한 손가락 = 이동, 두 손가락 = 가로·세로 따로 확대
 const pts=new Map();let moved=0,prev=null,crossOn=false,cross=null,smcTf=15,smc=null,showWalls=true,smcAll=false;
 async function loadSmc(){if(!smcTf){smc=null;draw();return}const tf=smcTf;try{const r=await fetch('/eth/api/smc-lux?tf='+tf,{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json();if(tf===smcTf){smc=d;draw()}}catch(_){}}
@@ -430,7 +456,7 @@ $('flowBtn').onclick=()=>{showFlow=!showFlow;$('flowBtn').setAttribute('aria-pre
 $('fvg').onclick=()=>{showFvg=!showFvg;$('fvg').setAttribute('aria-pressed',showFvg);draw()};
 $('wallBtn').onclick=()=>{showWalls=!showWalls;$('wallBtn').setAttribute('aria-pressed',showWalls);draw()};
 $('smcAllBtn').onclick=()=>{smcAll=!smcAll;$('smcAllBtn').setAttribute('aria-pressed',smcAll);draw()};
-for(const [id,flip] of [['tradeBtn',()=>showTrades=!showTrades],['absBtn',()=>showAbs=!showAbs],['liqBtn',()=>showLiqs=!showLiqs],['liqMapBtn',()=>showLiqMap=!showLiqMap]])
+for(const [id,flip] of [['tradeBtn',()=>showTrades=!showTrades],['absBtn',()=>showAbs=!showAbs],['liqBtn',()=>showLiqs=!showLiqs],['liqMapBtn',()=>showLiqMap=!showLiqMap],['profBtn',()=>showProf=!showProf],['imbBtn',()=>showImb=!showImb]])
   $(id).onclick=()=>{$(id).setAttribute('aria-pressed',flip());draw()};
 $('moreBtn').onclick=()=>{const m=$('more');m.hidden=!m.hidden;$('moreBtn').setAttribute('aria-pressed',!m.hidden);fit()};
 $('showBroken').onchange=()=>{renderGaps();draw()};

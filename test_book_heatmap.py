@@ -349,3 +349,25 @@ class OrderFlowExtrasTest(unittest.TestCase):
         self.assertEqual(list(other.liqs), list(heat.liqs))
         self.assertEqual(other.oi['bybit'], heat.oi['bybit'])
         self.assertEqual(len(other.absorbs), 1)
+
+
+class ProfileTest(OrderFlowExtrasTest):
+    def test_profile_and_hvn(self):
+        heat = self.heat(); t = int(self.now[0] * 1000) - 120_000
+        for k, qty in enumerate([1, 1, 1, 1, 9, 1, 1, 1, 1]):
+            self.trade(heat, t, 50_000 + 10 * k, qty, 'Buy' if k % 2 else 'Sell')
+        prof = heat.profile(t - 60_000)
+        self.assertEqual(prof['hvn'], [50_040.0])
+        self.assertEqual([r for r in prof['rows'] if r[0] == 50_040.0][0][1:], [9.0, -9.0])
+
+    def test_stacked_imbalance_level_and_break(self):
+        heat = self.heat(); m = int(self.now[0] * 1000) // 60_000 * 60_000 - 180_000
+        heat.rec = [[m - 1000, m + 400_000]]
+        for k in range(5):                                   # sells at each row, 4x buys one row higher, three rows stacked
+            self.trade(heat, m + 10, 50_000 + 10 * k, 1, 'Sell')
+        for k in (1, 2, 3):
+            self.trade(heat, m + 20, 50_000 + 10 * k, 4, 'Buy')
+        levels = heat.imbalance_levels()
+        self.assertEqual([(g['side'], g['lo'], g['hi']) for g in levels], [(1, 50_005.0, 50_035.0)])
+        heat.candles[m + 60_000] = [50_000.0, 50_010.0, 49_900.0, 49_950.0, 1.0]   # closes below the level
+        self.assertEqual(heat.imbalance_levels(), [])
