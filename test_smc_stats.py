@@ -295,6 +295,8 @@ class AbsorbAlertTest(unittest.TestCase):
             await asyncio.sleep(0.05)
             heat.absorbs.append(old)          # restored from the saved heatmap after the loop started, no stop
             heat.absorbs.append(new)
+            heat.trades.append(dict(side=1, level='HVN', with_trend=True, confirmed=True, entered=app.now() + 1000, delta=0.5,
+                                    entry=3001.0, target=3010.0, stop=2998.0, status='open', t=app.now(), pnl=None))
             sleep = asyncio.sleep
             for _ in range(3):
                 await sleep(0)
@@ -306,7 +308,8 @@ class AbsorbAlertTest(unittest.TestCase):
             asyncio.run(asyncio.sleep(0))
         finally:
             app.asyncio.sleep = real
-        self.assertTrue(any('3,000.00' in x for x in sent), sent)
+        self.assertEqual(len(sent), 1, sent)          # the absorption alone is not sent, only the confirmed entry
+        self.assertIn('✅ 델타 확인', sent[0])
         self.assertFalse(any('1.00 ·' in x for x in sent))
         self.assertFalse([x for x in heat.alert_log if 'error' in x], list(heat.alert_log))
 
