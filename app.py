@@ -9472,7 +9472,7 @@ def make_app(e,password='',run=True,*,eth=None):
         app.router.add_get('/eth',eth_link)
         app.add_subapp('/eth',make_app(eth,password,run))
         add_heatmap(app,run,eth=eth,btc=e)
-        iv_wall.add_iv_wall(app,{e.symbol:e,eth.symbol:eth})
+        iv_wall.add_iv_wall(app,{e.symbol:e,eth.symbol:eth},run=run)
     return app
 
 if __name__=='__main__':

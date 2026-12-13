@@ -81,6 +81,24 @@ class RouteTest(unittest.TestCase):
             self.assertIn('Deribit', d['iv_note'])
         asyncio.run(go())
 
+    def test_daily_walls(self):
+        w = iv_wall.walls(25_000, 20)
+        self.assertEqual((round(w['sigma1']), round(w['upper']), round(w['lower'])), (262, 25431, 24569))
+        day = 1_800_000_000_000 // iv_wall.DAY_MS * iv_wall.DAY_MS
+        t = [(day + 3 * 3_600_000) / 1000]; asked = []
+        heat = SimpleNamespace(ivwall=None)
+        rows = [dict(s=day - 7_200_000, c=24_900.0), dict(s=day - 3_600_000, c=25_000.0), dict(s=day, c=25_100.0)]
+        e = SimpleNamespace(heat=heat, rows=lambda tf, cut, n: rows)
+        async def iv(symbol): asked.append(symbol); return dict(iv=20.0)
+        d = iv_wall.DailyWalls(dict(BTCUSDT=e), iv, lambda: t[0])
+        async def go():
+            await d.refresh(); await d.refresh()
+            self.assertEqual(asked, ['BTCUSDT'])                      # fixed for the day
+            self.assertEqual(round(heat.ivwall['upper']), 25431); self.assertEqual(heat.ivwall['day'], day)
+            t[0] += 86_400; rows[:] = [dict(s=day + iv_wall.DAY_MS + 3_600_000, c=1.0)]     # new day, the hour before it is missing
+            await d.refresh(); self.assertIsNone(heat.ivwall)
+        asyncio.run(go())
+
 
 if __name__ == '__main__':
     unittest.main()

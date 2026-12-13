@@ -58,6 +58,43 @@ def dvol_provider(fetch=None,clock=time.time):
         return Quote(iv=hit[1],iv_source='Deribit DVOL · 30일 내재변동성')
     return provider
 
+Z={68:1.0,80:1.282,90:1.645,95:1.96}
+DAY_MS=86_400_000
+
+def walls(price,iv,days=1.0,basis=365,confidence=90):
+    """Same formula as iv-wall-calc.js: 1σ = S × σ × √(days / basis), wall = S ± z × 1σ."""
+    sigma1=price*iv/100*math.sqrt(days/basis);move=Z[confidence]*sigma1
+    return dict(base=price,iv=iv,confidence=confidence,sigma1=sigma1,upper=price+move,lower=price-move,upper68=price+sigma1,lower68=price-sigma1)
+
+class DailyWalls:
+    """Today's IV Wall for each followed coin, shown on its heatmap chart: base = the day's opening price
+    (00:00 UTC, 09:00 in Korea), IV = Deribit DVOL when first computed that day, 1 day, 365-day year, 90% and 68%.
+    Fixed for the day once computed; kept in memory only."""
+    def __init__(self,engines,iv_provider,clock=time.time):
+        self.engines=engines;self.iv_provider=iv_provider;self.clock=clock;self.levels={}
+    def day_open(self,e,day):
+        """The day's opening price: the close of the last hour of the day before (known the moment the day starts)."""
+        for row in e.rows(60,None,30):
+            if row['s']==day-3_600_000:return row['c']
+        return None
+    async def refresh(self):
+        day=int(self.clock()*1000)//DAY_MS*DAY_MS
+        for symbol,e in self.engines.items():
+            found=self.levels.get(symbol)
+            if found is None or found['day']!=day:
+                found=None;base=self.day_open(e,day)
+                if base and base>0:
+                    iv=((await self.iv_provider(symbol)) or {}).get('iv')
+                    if iv:found=self.levels[symbol]=dict(walls(float(base),float(iv)),day=day,until=day+DAY_MS,source='Deribit DVOL')
+            heat=getattr(e,'heat',None)
+            if heat is not None:heat.ivwall=found
+    async def loop(self,every=60):
+        while True:
+            try:await self.refresh()
+            except asyncio.CancelledError:raise
+            except Exception as ex:print('iv wall',type(ex).__name__,ex,flush=True)
+            await asyncio.sleep(every)
+
 class QuoteService:
     """Asks each provider in turn and merges what they know. The page calls this through /api/iv-wall/quote."""
     def __init__(self,providers):self.providers=list(providers)
@@ -73,9 +110,17 @@ class QuoteService:
         if out['iv'] is None and 'iv_note' not in out:out['iv_note']='이 종목은 IV 자동 조회를 지원하지 않습니다. 직접 입력하세요.'
         return out
 
-def add_iv_wall(app,engines=None,service=None):
-    """Routes: /iv-wall (page), /assets/iv-wall-calc.js (calculation), /api/iv-wall/quote?symbol= (data service)."""
-    service=service or QuoteService([engine_price_provider(engines or {}),dvol_provider()])
+def add_iv_wall(app,engines=None,service=None,run=False):
+    """Routes: /iv-wall (page), /assets/iv-wall-calc.js (calculation), /api/iv-wall/quote?symbol= (data service).
+    With run=True it also keeps today's walls on each engine's heatmap."""
+    engines=engines or {};dvol=dvol_provider()
+    service=service or QuoteService([engine_price_provider(engines),dvol])
+    if run:
+        async def life(app):
+            task=asyncio.create_task(DailyWalls(engines,dvol).loop())
+            yield
+            task.cancel();await asyncio.gather(task,return_exceptions=True)
+        app.cleanup_ctx.append(life)
     async def page(req):
         return web.Response(text=PAGE.read_text(encoding='utf-8'),content_type='text/html',headers={'Cache-Control':'no-store'})
     async def script(req):

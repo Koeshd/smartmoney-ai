@@ -211,6 +211,7 @@ class Heatmap:
         self.absorbs = deque(maxlen=300)  # dict(t, price, side, vol, wall, x, mid, level, stop, target)
         self.trades = deque(maxlen=ABSORB_TRADES)   # dict(t, side, entry, stop, target, level, status, exit, pnl, checked)
         self.place_at = None              # optional callable(price, t) -> name of an SMC place there, set by the site
+        self.ivwall = None                # today's IV Wall levels, set by the site (iv_wall.DailyWalls)
         self.trend_at = None              # optional callable() -> 15-minute Swing trend (1, -1 or 0), set by the site
         self.alert_log = deque(maxlen=20) # what the site's Telegram alert loop did with the absorptions (for checking)
 
@@ -972,7 +973,7 @@ class Heatmap:
                      absorb_score=dict(n=len(scored), win=sum(r > 0 for r in scored), minutes=ABSORB_AFTER_MS // 60_000),
                      liqmap=self.liq_map(), oi_error=self.oi_error, profile=dict(self.profile(now - PROFILE_MS), hours=PROFILE_MS // 3_600_000,
                                   since=min(self.foot) if self.foot else None), imbalances=self.imbalance_levels(),
-                     foot=foot, imb_ratio=IMB_RATIO, absorb_stats=self.trade_stats(), alert_log=list(self.alert_log))
+                     foot=foot, imb_ratio=IMB_RATIO, absorb_stats=self.trade_stats(), alert_log=list(self.alert_log), ivwall=self.ivwall)
         return dict(extra, coin=self.m.coin, bin=self.m.bin, rows=2 * self.m.half + 1, step=step, qk=QK, vmax=vmax, now=now, started=self.started,
                     cols=out, candles=[[k] + v for k, v in cs], gaps=self.gaps(), bars=self.flow_bars(lo_t - 120_000 if since is not None else start - 60_000), flow=dict(spot_minutes=len(self.spot_delta), spot_error=self.spot_error, trade_minutes=len(self.flow), spans=len(self.rec), restored=self.restored, saved=self.saved, save_error=self.save_error),
                     sources={k: dict(name=NAMES[k], ok=self.ok[k], error=self.errors[k]) for k in SOURCES})
