@@ -9230,7 +9230,8 @@ def make_app(e,password='',run=True,*,eth=None):
             tasks=[]
             if run:
                 public_workers=(confirmed_feed922,collect,backup922,collect_coinbase42,recover,archive_gap922,notify,lag111,
-                                multi_loop915,terminal20_loop,smc_learning_loop,confluence_alert_loop,harmonic_alert_loop,harmonic_stats_loop,smc_alert_loop)
+                                multi_loop915,terminal20_loop,smc_learning_loop,confluence_alert_loop,harmonic_alert_loop,harmonic_stats_loop,smc_alert_loop,
+                                absorb_alert_loop)
                 tasks=[asyncio.create_task(worker(e)) for worker in public_workers]
                 tasks.extend(asyncio.create_task(job) for job in (e.rf_plus.loop(e,now,alert_time),))
             try:
