@@ -137,3 +137,20 @@ class SmcStatsTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AbsorbAlertTest(unittest.TestCase):
+    def test_text_and_level(self):
+        import book_heatmap
+        heat = book_heatmap.Heatmap(market=book_heatmap.BTC_MARKET)
+        e = SimpleNamespace(symbol='BTCUSDT', smc_standing={15: [dict(low=50_000, high=50_100, name='Swing OB', bias=-1, kind='swing')]})
+        event = dict(t=1_800_000_000_000, price=50_020.0, side=-1, vol=12.3, wall=80.0, x=4.2, mid=50_005.0)
+        level = app.absorb_level(e, heat, event)
+        self.assertEqual(level, '15분 Swing OB')
+        text = app.absorb_alert_text(e, heat, event, level, dict(n=7, win=4))
+        self.assertTrue(text.startswith('🔴 SHORT (숏) · BTCUSDT · 히트맵\n★ 자리 + 흡수 · 15분 Swing OB · 매도벽이 시장가 매수를 받아냄'))
+        self.assertIn('7번 중 4번', text)
+        payload = app.telegram_payload('1', app.RESEARCH_ALERT_PREFIX['absorb'] + text)
+        self.assertIn('🧲 히트맵 흡수', payload['text'])
+        self.assertNotIn('연구 후보', payload['text'])
+        self.assertIsNone(app.absorb_level(SimpleNamespace(symbol='BTCUSDT'), heat, event))

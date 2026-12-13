@@ -545,6 +545,15 @@ class Heatmap:
             self.absorbs.append(found)
         return found
 
+    def level_at(self, price, t):
+        """'HVN' or '쏠림 가격' when the price sits on a high-volume node or on an imbalance level that formed before t."""
+        tol = max(2 * self.m.bin, price * 0.0005)
+        if any(abs(h - price) <= tol for h in self.profile(t - KEEP * STEP_MS)['hvn']):
+            return 'HVN'
+        if any(g['t'] < t and g['lo'] - tol <= price <= g['hi'] + tol for g in self.imbalance_levels()):
+            return '쏠림 가격'
+        return None
+
     def absorptions(self, start):
         """Absorptions since start, each with `ret`: the move five minutes later in the expected direction (%, None while open)."""
         now = int(self.clock() * 1000)
