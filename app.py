@@ -4070,11 +4070,11 @@ def absorb_entry_text(e,heat,trade,stats):
 
 async def absorb_alert_loop(e):
     """Send each new heatmap absorption to Telegram, then a second message when the next bar's delta confirms it.
-    Absorptions and entries already recorded at start are not sent."""
+    Absorptions and entries already recorded at start are not sent. What it did is kept in heat.alert_log."""
     seen=entered=None
     while True:
+        heat=getattr(e,'heat',None)
         try:
-            heat=getattr(e,'heat',None)
             if heat is not None:
                 if heat.place_at is None:heat.place_at=lambda price,t:absorb_place(e,heat,price)
                 if heat.trend_at is None:heat.trend_at=lambda:getattr(e,'smc_trend',{}).get(15)
@@ -4083,14 +4083,19 @@ async def absorb_alert_loop(e):
                 if entered is None:entered=max((x['entered'] for x in trades),default=0)
                 fresh=[a for a in events if a['t']>seen];confirmed=[x for x in trades if x['entered']>entered]
                 if fresh or confirmed:
+                    stats=heat.trade_stats();queued=[]
+                    with e.db:
+                        for event in fresh:queued.append(e.queue_research('absorb',absorb_alert_text(e,heat,event,stats)))
+                        for trade in confirmed:queued.append(e.queue_research('absorb',absorb_entry_text(e,heat,trade,stats)))
                     if fresh:seen=fresh[-1]['t']
                     if confirmed:entered=max(x['entered'] for x in confirmed)
-                    stats=heat.trade_stats()
-                    with e.db:
-                        for event in fresh:e.queue_research('absorb',absorb_alert_text(e,heat,event,stats))
-                        for trade in confirmed:e.queue_research('absorb',absorb_entry_text(e,heat,trade,stats))
-        except (sqlite3.Error,ValueError,TypeError,KeyError,ArithmeticError):
-            pass
+                    heat.alert_log.append(dict(at=now(),fresh=len(fresh),entries=len(confirmed),outbox=queued))
+        except asyncio.CancelledError:
+            raise
+        except Exception as ex:
+            # Never let one bad record stop the alerts; the error is shown on the heatmap API.
+            if heat is not None:heat.alert_log.append(dict(at=now(),error=f'{type(ex).__name__}: {ex}'[:200]))
+            print('absorb alert',e.symbol,type(ex).__name__,ex,flush=True)
         await asyncio.sleep(5)
 
 SMC_LIVE_EVERY=60          # seconds between edits of one alert (Telegram limits edits per chat)
