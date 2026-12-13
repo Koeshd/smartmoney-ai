@@ -244,17 +244,26 @@ function draw(){
       ctx.fillStyle=q[3]===1?'rgba(245,165,36,.85)':'rgba(192,132,252,.85)';ctx.fill();ctx.strokeStyle='#0e0f12';ctx.lineWidth=1;ctx.stroke()}}
   // 흡수: 벽에 시장가가 몰렸는데 못 뚫은 자리. 흰 굵은 선 + 예상 방향
   // 흡수는 그 일이 난 1분봉에 붙인다: 봉을 세로 띠로 밝히고, 롱이면 봉 저점 바로 아래 ▲, 숏이면 고점 바로 위 ▼, 벽 가격에 짧은 굵은 선
+  const absLabels=[];
   if(showAbs)for(const a of meta.absorbs||[]){const m=Math.floor((a.t-1)/60000)*60000,k=candles.get(m),xa=x(m),cx=xa+span/2;if(cx<0||cx>x1)continue;
     const at=levelAt(a),col=at?'#ffd84a':'#fff',up=a.side===1,yw=y(a.price);
     const yb=k?y(up?k[3]:k[2]):yw,r=at?8:6,Y=yb+(up?r+4:-r-4);if(Y<0||Y>y1)continue;
     ctx.fillStyle=at?'rgba(255,216,74,.13)':'rgba(255,255,255,.09)';ctx.fillRect(xa,0,Math.max(3,span),y1);
     ctx.strokeStyle=col;ctx.lineWidth=at?4:3;ctx.beginPath();ctx.moveTo(xa-2,yw);ctx.lineTo(xa+Math.max(6,span)+2,yw);ctx.stroke();ctx.lineWidth=1;
     ctx.beginPath();ctx.moveTo(cx,up?Y-r:Y+r);ctx.lineTo(cx-r,up?Y+r:Y-r);ctx.lineTo(cx+r,up?Y+r:Y-r);ctx.closePath();ctx.fillStyle=col;ctx.fill();ctx.strokeStyle='#0e0f12';ctx.stroke();
-    const t=(at?'★ '+at+' + 흡수':'흡수')+' '+hm(m)+(a.with_trend==null?'':a.with_trend?' · 추세':' · 역추세')+(a.confirmed?' ✓델타':a.confirmed===false?' · 델타 ✗':'');ctx.font=(at?'700 12px':'600 11px')+' sans-serif';const w=ctx.measureText(t).width+8,tx=Math.max(w/2+2,Math.min(x1-w/2-2,cx)),ty=Y+(up?r+10:-r-10);
-    ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(tx-w/2,ty-8,w,16);ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle=col;ctx.fillText(t,tx,ty);
+    absLabels.push({a,m,at,col,up,cx,Y,r});
     // 가장 최근 흡수는 손절·목표 선도 그린다
     if(a===meta.absorbs[meta.absorbs.length-1]&&a.confirmed&&a.target!=null&&meta.now-a.t<3600000)for(const [p,nm,c2] of [[a.stop,'손절','#ff6e78'],[a.target,'목표','#4fd1b5'],[a.entry,'진입','#e8eaf0']]){const yy=y(p);if(yy<0||yy>y1)continue;
       ctx.strokeStyle=c2;ctx.setLineDash([5,4]);ctx.beginPath();ctx.moveTo(xa,yy);ctx.lineTo(x1,yy);ctx.stroke();ctx.setLineDash([]);ctx.font='10px ui-monospace,Menlo,monospace';ctx.textAlign='left';ctx.fillStyle=c2;ctx.fillText('흡수 '+nm+' '+p.toFixed(1),Math.max(2,xa)+3,yy-7)}}
+  // 이름표: 최근 2개만 길게 쓰고, 그 앞의 것은 시각만 작게. 서로 겹치면 긴 것은 한 줄 밀고 짧은 것은 생략한다
+  {const used=[],hit=(l,t,w,h)=>used.some(u=>l<u[0]+u[2]&&l+w>u[0]&&t<u[1]+u[3]&&t+h>u[1]);
+    absLabels.reverse().forEach((q,i)=>{const {a,m,at,col,up,cx,Y,r}=q,full=i<2;
+      const t=full?(at?'★ '+at+' + 흡수':'흡수')+' '+hm(m)+(a.with_trend==null?'':a.with_trend?' · 추세':' · 역추세')+(a.confirmed?' ✓델타':a.confirmed===false?' · 델타 ✗':''):hm(m)+(a.confirmed?' ✓':'');
+      ctx.font=full?(at?'700 12px':'600 11px')+' sans-serif':'10px ui-monospace,Menlo,monospace';
+      const w=ctx.measureText(t).width+8,h=full?16:13,tx=Math.max(w/2+2,Math.min(x1-w/2-2,cx));let ty=Y+(up?r+10:-r-10),n=0;
+      while(hit(tx-w/2,ty-h/2,w,h)){if(!full||++n>5)return;ty+=up?h+2:-h-2}
+      used.push([tx-w/2,ty-h/2,w,h]);
+      ctx.fillStyle='rgba(16,17,21,.85)';ctx.fillRect(tx-w/2,ty-h/2,w,h);ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle=col;ctx.fillText(t,tx,ty)})}
   ctx.restore();
   // 아래 패널: 위 띠 = 호가 불균형(초록 매수 두꺼움 · 빨강 매도 두꺼움), 선 = 체결 CVD
   if(v.PH){const p0=y1,p1=y1+v.PH,ST=9;ctx.fillStyle='#101115';ctx.fillRect(0,p0,x1,v.PH);ctx.fillStyle='#2a2d36';ctx.fillRect(0,p0,v.W,1);
