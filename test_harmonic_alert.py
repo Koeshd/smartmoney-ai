@@ -19,6 +19,17 @@ class HarmonicAlertTest(unittest.TestCase):
         fresh, seen = app.harmonic_alert_pick(pats, seen, exp)
         self.assertEqual(fresh, [])
 
+    def test_early_text_and_key(self):
+        e = SimpleNamespace(symbol='ETHUSDT')
+        rows = [dict(s=1_800_000_000_000 + i * 60000, h=1502., l=1500., c=1501.) for i in range(30)]
+        f = dict(name='가틀리', side=1, fit=.8, prz=[1499., 1501.5], touched=True, points=pat(1, rows[-1]['s'])['points'][:4])
+        msg = app.harmonic_early_text(e, f, rows, 1)
+        for line in ('가틀리 패턴 · 상승 반전 · D 구역 도달', 'D 확정 전 (빠른 알림)', 'D 구역 1,499.00 ~ 1,501.50',
+                     '📍 진입가 1,501.00', '🎯 목표가 1,503.00', '🛑 손절가 1,499.00'):
+            self.assertIn(line, msg)
+        done = pat(1, rows[-1]['s'])          # the confirmed pattern on the same X-A-B-C is the same trade
+        self.assertEqual(app.harmonic_early_key(1, f['points']), app.harmonic_early_key(1, done['points']))
+
     def test_text(self):
         e = SimpleNamespace(symbol='ETHUSDT')
         msg = app.harmonic_alert_text(e, pat(2, 1_800_000_000_000, -1), dict(horizon=12, validation=dict(model_brier=.231, baseline_brier=.244)))

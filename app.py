@@ -3855,9 +3855,26 @@ def harmonic_alert_pick(pats,seen,expected,tf=HARMONIC_ALERT_TF):
     fresh=[x for x in pats if x['id'] not in seen and x['confirmed_s']>=expected-tf*60000]
     return fresh,seen|{x['id'] for x in pats}
 
+def harmonic_early_key(side,points):
+    return (side,tuple(round(x['price'],8) for x in points[:4]))
+
+def harmonic_early_text(e,f,rows,tf):
+    """Telegram body for a pattern whose D zone price has just reached: sent before D is a confirmed pivot."""
+    side=f['side'];price=float(rows[-1]['c']);lo,hi=f['prz']
+    last=rows[-harmonic_detector.ATR_LENGTH-1:]
+    trs=[max(float(r['h'])-float(r['l']),abs(float(r['h'])-float(q['c'])),abs(float(r['l'])-float(q['c']))) for q,r in zip(last,last[1:])]
+    atr=sum(trs)/len(trs) if trs else 0
+    lines=[alert_side_head(side,e.symbol,tf),f"{f['name']} 패턴 · {'상승' if side==1 else '하락'} 반전 · D 구역 도달",
+           f"{alert_time(rows[-1]['s'],tf)} · D 확정 전 (빠른 알림)",f"D 구역 {lo:,.2f} ~ {hi:,.2f} · 모양 일치 {f['fit']:.0%}"]
+    if atr>0:
+        lines+=['',f'📍 진입가 {price:,.2f}',f'🎯 목표가 {price+side*atr:,.2f}',f'🛑 손절가 {price-side*atr:,.2f}',
+                f'최대 {harmonic_detector.HORIZON}봉 보유']
+    lines.append('D가 더 깊어질 수 있음 · 성적표에 없는 방식 · 수익 보장 아님')
+    return '\n'.join(lines)
+
 async def harmonic_alert_loop(e):
     """Telegram alert when the site's AI harmonic study confirms a new pattern, on every chart timeframe."""
-    seen={tf:None for tf in TFS};checked={};sent={}
+    seen={tf:None for tf in TFS};checked={};sent={};told={};early_ready=set()
     while True:
         try:
             if e.telegram and e.research_alerts.get('harmonic'):
@@ -3871,14 +3888,24 @@ async def harmonic_alert_loop(e):
                     checked[tf]=expected
                     # The same X-A-B-C-D found on several timeframes is sent once.
                     t=now();sent={k:v for k,v in sent.items() if t-v<30*60000}
-                    fresh=[x for x in fresh if harmonic_alert_key(x) not in sent]
+                    # The owner asked not to wait for the confirming bars (2026-12-14): a pattern is sent as soon as
+                    # price reaches its D zone, and the later confirmed alert for the same X-A-B-C is skipped.
+                    told={k:v for k,v in told.items() if t-v<2*86400000}
+                    early=[f for f in report.get('forming') or [] if f.get('touched') and harmonic_early_key(f['side'],f['points']) not in told]
+                    for f in early:told[harmonic_early_key(f['side'],f['points'])]=t
+                    if tf not in early_ready:early=[]          # what is already in its zone at start is only remembered
+                    early_ready.add(tf)
+                    fresh=[x for x in fresh if harmonic_alert_key(x) not in sent and harmonic_early_key(x['side'],x['points']) not in told]
                     if fresh:
                         with e.db:
                             for x in fresh:
                                 sent[harmonic_alert_key(x)]=t
                                 e.queue_research('harmonic',harmonic_alert_text(e,x,report,tf))
+                    if early:
+                        with e.db:
+                            for f in early:e.queue_research('harmonic',harmonic_early_text(e,f,rows,tf))
             else:
-                seen={tf:None for tf in TFS};checked={}
+                seen={tf:None for tf in TFS};checked={};early_ready=set()
         except (sqlite3.Error,ValueError,TypeError,KeyError):
             pass
         await asyncio.sleep(10)
