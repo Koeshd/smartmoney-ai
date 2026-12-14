@@ -39,8 +39,8 @@ def drop_before_start(db):
     return db.execute('DELETE FROM meta922 WHERE k>=? AND k<?', (KEY, f'{KEY}{START:013d}')).rowcount
 
 
-def store(db, *, tf, block, stamp, price, near, stop, target, grade, merged=(), outbox=0):
-    """Remember one alert. Returns True when it was new."""
+def store(db, *, tf, block, stamp, price, near, stop, target, grade, merged=(), outbox=0, text=None):
+    """Remember one alert. `text` is the Telegram body kept for sending once the limit order fills. Returns True when new."""
     side = int(block['bias'])
     entry = near if side * (price - near) > 0 else price
     if not side * (target - entry) > 0 < side * (entry - stop):
@@ -48,8 +48,21 @@ def store(db, *, tf, block, stamp, price, near, stop, target, grade, merged=(), 
     rec = dict(tf=tf, kind=block['kind'], name=block['name'], side=side, zone_s=int(block['s']), s=int(stamp),
                price=float(price), entry=float(entry), stop=float(stop), target=float(target), grade=int(grade),
                merged=list(merged), outbox=int(outbox or 0), status='open', fill_s=None, exit=None, exit_s=None, pnl=None)
+    if text and not outbox:
+        rec['text'] = text
     cur = db.execute('INSERT OR IGNORE INTO meta922(k,v) VALUES(?,?)', (_key(rec), json.dumps(rec, ensure_ascii=False)))
     return cur.rowcount > 0
+
+
+def waiting(db):
+    """Open records whose alert is held back until the limit order fills."""
+    return [r for r in records(db) if r['status'] == 'open' and not r.get('outbox') and r.get('text')]
+
+
+def sent(db, rec, outbox):
+    """The held alert went out: remember its outbox id and drop the kept text."""
+    rec['outbox'] = int(outbox or 0); rec.pop('text', None)
+    db.execute('UPDATE meta922 SET v=? WHERE k=?', (json.dumps(rec, ensure_ascii=False), _key(rec)))
 
 
 def resolve(rec, later_rows):

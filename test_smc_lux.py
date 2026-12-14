@@ -78,7 +78,7 @@ class SmcLuxTests(unittest.TestCase):
         for line in ('자리까지 0.10%', '📍 지정가 100.00', '🛑 손절가 98.80', '🎯 목표가 102.40', '⚠️ Swing 추세와 반대 방향'):
             self.assertIn(line, text)
         sent = app.telegram_payload('fixture', app.RESEARCH_ALERT_PREFIX['smc'] + text)
-        self.assertEqual(sent['text'].split('\n')[:2], ['<b>🟢 LONG (롱) · BTCUSDT · 15분</b>', '🧱 SMC 구역 근접'])
+        self.assertEqual(sent['text'].split('\n')[:2], ['<b>🟢 LONG (롱) · BTCUSDT · 15분</b>', '🧱 SMC 구역 진입'])
         book = dict(bid=1234.4, ask=10., bid_x=2.5, ask_x=.2)
         walled = app.smc_alert_text(e, dict(bias=1, high=100., low=99.), 100.1, state, 15, 1_800_000_000_000, book)
         self.assertIn('구역 안 매수 잔량 1,234 BTC · 호가창 평균의 2.5배 · 벽 있음', walled)
@@ -119,7 +119,7 @@ class SmcLuxTests(unittest.TestCase):
         state = dict(atr=2., trend=dict(swing=-1, internal=1), trail=dict(top=120., bottom=90.))
         weak = dict(bias=1, high=90., low=90., s=0, kind='level', name='약한 저점', weak=True)
         sent = app.telegram_payload('fixture', app.RESEARCH_ALERT_PREFIX['smc'] + app.smc_alert_text(e, weak, 90.1, state, 1, 0))
-        self.assertEqual(sent['text'].split('\n')[:3], ['<b>🟢 LONG (롱) · BTCUSDT · 1분</b>', '🧱 SMC 구역 근접', '약한 저점 · 뚫리기 쉬운 자리'])
+        self.assertEqual(sent['text'].split('\n')[:3], ['<b>🟢 LONG (롱) · BTCUSDT · 1분</b>', '🧱 SMC 구역 진입', '약한 저점 · 뚫리기 쉬운 자리'])
         self.assertEqual(sent['parse_mode'], 'HTML')
         self.assertNotIn('reply_markup', sent)
         self.assertNotIn('연구 후보', sent['text'])

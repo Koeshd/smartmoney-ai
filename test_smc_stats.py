@@ -280,6 +280,24 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class SmcEntryAlertTest(unittest.TestCase):
+    def test_alert_is_held_until_the_limit_price_is_reached(self):
+        d = db()
+        block = dict(bias=1, high=100., low=99., s=0, kind='swing', name='Swing OB')
+        text = '\n'.join(['head', 'Swing OB', 'time', '현재가 100.20 · 자리까지 0.20%', '구역', '', '📍 지정가 100.00'])
+        smc_stats.store(d, tf=15, block=block, stamp=smc_stats.START, price=100.2, near=100., stop=99., target=102., grade=2, text=text)
+        sent = []
+        e = SimpleNamespace(db=d, connected=True, live=dict(price=100.1, ts=app.now()),
+                            queue_research=lambda kind, body: sent.append(body) or 41)
+        self.assertEqual(app.smc_entry_send(e), 0)          # still above the limit price
+        e.live = dict(price=99.95, ts=app.now())
+        self.assertEqual(app.smc_entry_send(e), 1)
+        self.assertIn('✅ 지정가 100.00 닿음', sent[0]); self.assertNotIn('자리까지', sent[0])
+        self.assertEqual(app.smc_entry_send(e), 0)          # only once
+        rec = smc_stats.records(d)[0]
+        self.assertEqual(rec['outbox'], 41); self.assertNotIn('text', rec)
+
+
 class AbsorbAlertTest(unittest.TestCase):
     def test_loop_skips_restored_records_and_sends_new_ones(self):
         import asyncio, book_heatmap
