@@ -196,7 +196,7 @@ def analyze(rows, closes=None):
                 target = top if top > c else c + 2 * (c - stop)
                 if c > stop and (target - c) / (c - stop) >= MIN_RR:
                     signals.append(dict(s=stamps[i], side=BULL, entry=c, stop=stop, target=target))
-            if trend['swing'] == BEAR and 'CHoCH' in bear_now and last_short_setup is not None and i - last_short_setup <= SIGNAL_LOOKBACK:
+            if atr is not None and trend['swing'] == BEAR and 'CHoCH' in bear_now and last_short_setup is not None and i - last_short_setup <= SIGNAL_LOOKBACK:
                 stop = max(highs[first:i + 1]) + .1 * atr
                 target = bottom if bottom < c else c - 2 * (stop - c)
                 if stop > c and (c - target) / (stop - c) >= MIN_RR:
