@@ -27,6 +27,9 @@ class HarmonicAlertTest(unittest.TestCase):
         for line in ('가틀리 패턴 · 상승 반전 · D 구역 도달', 'D 확정 전 (빠른 알림)', 'D 구역 1,499.00 ~ 1,501.50',
                      '📍 진입가 1,501.00', '🎯 목표가 1,503.00', '🛑 손절가 1,499.00'):
             self.assertIn(line, msg)
+        live = app.harmonic_early_text(e, f, rows, 1, 1500.5, 1_800_000_000_000)
+        self.assertIn('📍 진입가 1,500.50', live); self.assertIn('🛑 손절가 1,498.50', live)
+        self.assertEqual([app.harmonic_live_touch(f, x) for x in (1502., 1501.5, 1499., 1498.9, None)], [False, True, True, False, False])
         done = pat(1, rows[-1]['s'])          # the confirmed pattern on the same X-A-B-C is the same trade
         self.assertEqual(app.harmonic_early_key(1, f['points']), app.harmonic_early_key(1, done['points']))
 

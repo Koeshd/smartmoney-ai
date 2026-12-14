@@ -3865,11 +3865,16 @@ def harmonic_early_plan(rows):
     trs=[max(float(r['h'])-float(r['l']),abs(float(r['h'])-float(q['c'])),abs(float(r['l'])-float(q['c']))) for q,r in zip(last,last[1:])]
     return float(rows[-1]['c']),sum(trs)/len(trs) if trs else 0
 
-def harmonic_early_text(e,f,rows,tf):
-    """Telegram body for a pattern whose D zone price has just reached: sent before D is a confirmed pivot."""
-    side=f['side'];lo,hi=f['prz'];price,atr=harmonic_early_plan(rows)
+def harmonic_live_touch(f,price):
+    """True while the live price is inside the pattern's D zone (reached its near edge, not past the far one)."""
+    lo,hi=f['prz'];return price is not None and lo<=price<=hi
+
+def harmonic_early_text(e,f,rows,tf,price=None,at=None):
+    """Telegram body for a pattern whose D zone price has just reached: sent before D is a confirmed pivot.
+    With `price` and `at` it is the live price of that moment, otherwise the close of the last bar."""
+    side=f['side'];lo,hi=f['prz'];close,atr=harmonic_early_plan(rows);price=close if price is None else price
     lines=[alert_side_head(side,e.symbol,tf),f"{f['name']} 패턴 · {'상승' if side==1 else '하락'} 반전 · D 구역 도달",
-           f"{alert_time(rows[-1]['s'],tf)} · D 확정 전 (빠른 알림)",f"D 구역 {lo:,.2f} ~ {hi:,.2f} · 모양 일치 {f['fit']:.0%}"]
+           f"{alert_time(rows[-1]['s'],tf) if at is None else alert_time(at,0)} · D 확정 전 (빠른 알림)",f"D 구역 {lo:,.2f} ~ {hi:,.2f} · 모양 일치 {f['fit']:.0%}"]
     if atr>0:
         lines+=['',f'📍 진입가 {price:,.2f}',f'🎯 목표가 {price+side*atr:,.2f}',f'🛑 손절가 {price-side*atr:,.2f}',
                 f'최대 {harmonic_detector.HORIZON}봉 보유']
@@ -3878,7 +3883,7 @@ def harmonic_early_text(e,f,rows,tf):
 
 async def harmonic_alert_loop(e):
     """Telegram alert when the site's AI harmonic study confirms a new pattern, on every chart timeframe."""
-    seen={tf:None for tf in TFS};checked={};sent={};told={};early_ready=set()
+    seen={tf:None for tf in TFS};checked={};sent={};told={};early_ready=set();watch={}
     while True:
         try:
             if e.telegram and e.research_alerts.get('harmonic'):
@@ -3908,8 +3913,18 @@ async def harmonic_alert_loop(e):
                     if early:
                         with e.db:
                             for f in early:e.queue_research('harmonic',harmonic_early_text(e,f,rows,tf))
+                    watch[tf]=(report.get('forming') or [],rows[-harmonic_detector.ATR_LENGTH-1:])
+                # Between bar closes: the live price entering a D zone sends the alert at once, not at the bar's close.
+                t=now();live=getattr(e,'live',None) or {}
+                price=live.get('price') if getattr(e,'connected',False) and 0<=t-live.get('ts',0)<15000 else None
+                for tf,(forming,tail) in watch.items():
+                    for f in forming:
+                        key=harmonic_early_key(f['side'],f['points'])
+                        if key in told or not harmonic_live_touch(f,price):continue
+                        told[key]=t
+                        with e.db:e.queue_research('harmonic',harmonic_early_text(e,f,tail,tf,price,t))
             else:
-                seen={tf:None for tf in TFS};checked={};early_ready=set()
+                seen={tf:None for tf in TFS};checked={};early_ready=set();watch={}
         except (sqlite3.Error,ValueError,TypeError,KeyError):
             pass
         await asyncio.sleep(10)
