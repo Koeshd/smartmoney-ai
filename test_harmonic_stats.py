@@ -33,6 +33,18 @@ class HarmonicStatsTests(unittest.TestCase):
         self.assertEqual(rec['status'], 'tp')
         self.assertAlmostEqual(rec['pnl'], 1.)
 
+    def test_fast_alert_is_scored_apart(self):
+        con = db()
+        hs.store(con, [pattern()], 'live')
+        f = dict(id='gartley-1-5-9', type='gartley', name='가틀리', side=1, fit=.8)
+        self.assertEqual(hs.store_early(con, f, 10 * M, 100., 1.), 1)
+        self.assertEqual(hs.store_early(con, f, 10 * M, 100., 0.), 0)
+        bars(con, 10 * M, [(101.2, 99.5, 101.)])
+        hs.settle(con, 20 * M)
+        rep = hs.report(con, 20 * M)
+        row = lambda t: t['periods']['all']['rows'][0]
+        self.assertEqual((row(rep)['n'], row(rep['early']['1'])['n'], row(rep['early']['all'])['wins']), (1, 1, 1))
+
     def test_both_sides_in_one_bar_is_a_loss(self):
         con = db()
         hs.store(con, [pattern(side=-1)], 'live')

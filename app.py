@@ -27,6 +27,7 @@ RF_PLUS_PANEL='''<article id="rfPlusPanel"><h2>RF 강화 · 통계 (ETH 1분)</h
 '''
 HARMONIC_STATS_PANEL='''<article id="harmonicStatsPanel"><h2>AI 하모닉 · 성과표 (__COIN__)</h2>
 <label for="harmonicStatsTf">분봉</label> <select id="harmonicStatsTf"><option value="all">전체</option><option value="1" selected>1분</option><option value="3">3분</option><option value="5">5분</option><option value="15">15분</option><option value="60">1시간</option><option value="240">4시간</option></select>
+<label for="harmonicStatsMode">방식</label> <select id="harmonicStatsMode"><option value="confirmed" selected>확정 진입</option><option value="early">빠른 알림</option></select>
 <label for="harmonicStatsPeriod">기간</label> <select id="harmonicStatsPeriod"><option value="day">24시간</option><option value="week">7일</option><option value="all">전체</option></select>
 <label for="harmonicStatsSide">방향</label> <select id="harmonicStatsSide"><option value="0">전체</option><option value="1">롱</option><option value="-1">숏</option></select>
 <div id="harmonicStatsBoard"><small>패턴 수집 중</small></div></article>
@@ -3858,18 +3859,21 @@ def harmonic_alert_pick(pats,seen,expected,tf=HARMONIC_ALERT_TF):
 def harmonic_early_key(side,points):
     return (side,tuple(round(x['price'],8) for x in points[:4]))
 
-def harmonic_early_text(e,f,rows,tf):
-    """Telegram body for a pattern whose D zone price has just reached: sent before D is a confirmed pivot."""
-    side=f['side'];price=float(rows[-1]['c']);lo,hi=f['prz']
+def harmonic_early_plan(rows):
+    """Entry (last close) and the mean true range of the last ATR_LENGTH bars for a pattern sent before D is confirmed."""
     last=rows[-harmonic_detector.ATR_LENGTH-1:]
     trs=[max(float(r['h'])-float(r['l']),abs(float(r['h'])-float(q['c'])),abs(float(r['l'])-float(q['c']))) for q,r in zip(last,last[1:])]
-    atr=sum(trs)/len(trs) if trs else 0
+    return float(rows[-1]['c']),sum(trs)/len(trs) if trs else 0
+
+def harmonic_early_text(e,f,rows,tf):
+    """Telegram body for a pattern whose D zone price has just reached: sent before D is a confirmed pivot."""
+    side=f['side'];lo,hi=f['prz'];price,atr=harmonic_early_plan(rows)
     lines=[alert_side_head(side,e.symbol,tf),f"{f['name']} 패턴 · {'상승' if side==1 else '하락'} 반전 · D 구역 도달",
            f"{alert_time(rows[-1]['s'],tf)} · D 확정 전 (빠른 알림)",f"D 구역 {lo:,.2f} ~ {hi:,.2f} · 모양 일치 {f['fit']:.0%}"]
     if atr>0:
         lines+=['',f'📍 진입가 {price:,.2f}',f'🎯 목표가 {price+side*atr:,.2f}',f'🛑 손절가 {price-side*atr:,.2f}',
                 f'최대 {harmonic_detector.HORIZON}봉 보유']
-    lines.append('D가 더 깊어질 수 있음 · 성적표에 없는 방식 · 수익 보장 아님')
+    lines.append('D가 더 깊어질 수 있음 · 수익 보장 아님')
     return '\n'.join(lines)
 
 async def harmonic_alert_loop(e):
@@ -4227,7 +4231,7 @@ async def smc_live_loop(e):
 
 async def harmonic_stats_loop(e):
     """Store every drawn AI harmonic pattern on each chart timeframe and settle it for the results table."""
-    done={}
+    done={};early=set()
     while True:
         try:
             for tf in TFS:
@@ -4238,6 +4242,13 @@ async def harmonic_stats_loop(e):
                     report=await asyncio.to_thread(harmonic_detector.build,rows,tf,expected=expected)
                     with e.db:
                         harmonic_stats.store(e.db,report.get('patterns') or [],'live' if tf in done else 'replay',tf)
+                        # Patterns whose D zone price has just reached (the fast alert): scored from this bar's close.
+                        price,atr=harmonic_early_plan(rows)
+                        for f in report.get('forming') or []:
+                            key=(tf,)+harmonic_early_key(f['side'],f['points'])
+                            if not f.get('touched') or key in early:continue
+                            early.add(key)
+                            if tf in done:harmonic_stats.store_early(e.db,f,expected,price,atr,tf)
                     done[tf]=expected
             with e.db:
                 harmonic_stats.settle(e.db,now())
@@ -8238,7 +8249,8 @@ for(const id of ['rfPlusPeriod','rfPlusSide'])if($(id))$(id).onchange=renderRfPl
 function renderHarmonicStats(){
  const board=$('harmonicStatsBoard'),full=opsData?.harmonic_stats;
  if(!board||!full)return;
- const report={...full,...(full.by_tf?.[$('harmonicStatsTf').value]||{})};
+ const fast=$('harmonicStatsMode')?.value==='early';
+ const report={...full,...((fast?full.early:full.by_tf)?.[$('harmonicStatsTf').value]||{})};
  const side=Number($('harmonicStatsSide').value),rows=(report.periods?.[$('harmonicStatsPeriod').value]?.rows||[]).filter(r=>r.side===side);
  const names={all:'전체',...(report.names||{})},all=rows.find(r=>r.group==='all');
  const rate=v=>v==null?'—':(v*100).toFixed(1)+'%',mean=v=>v==null?'—':(v>0?'+':'')+v.toFixed(3)+'%';
@@ -8249,10 +8261,10 @@ function renderHarmonicStats(){
  const roe=all&&all.sum_net!=null?' · 수수료 후 합계 '+(all.sum_net>0?'+':'')+all.sum_net.toFixed(2)+'% (50배 ROE '+(all.sum_net>0?'+':'')+(all.sum_net*50).toFixed(0)+'%)':'';
  board.innerHTML=(all&&all.n+all.open+all.unverified?'<table class="rfplus"><thead><tr><th></th><th>패턴</th><th>적중률</th><th>수수료 전</th><th>수수료 후</th></tr></thead><tbody>'+body+'</tbody></table>'+
   '<small>완료 '+all.n+' · 진행 중 '+all.open+' · 미확인 '+all.unverified+roe+'</small><br>':'<small>패턴 수집 중</small><br>')+
-  '<small>패턴 확정 봉 종가 진입 · ±1 ATR 먼저 닿는 쪽 · 최대 '+(report.horizon||12)+'봉 · 수수료 왕복 0.064%</small>'+
+  '<small>'+(fast?'D 구역에 닿은 봉 종가 진입 (D 확정 전)':'패턴 확정 봉 종가 진입')+' · ±1 ATR 먼저 닿는 쪽 · 최대 '+(report.horizon||12)+'봉 · 수수료 왕복 0.064%</small>'+
   (report.replayed?'<br><small>이 중 '+report.replayed+'개는 과거 봉을 다시 돌려 채운 기록</small>':'');
 }
-for(const id of ['harmonicStatsTf','harmonicStatsPeriod','harmonicStatsSide'])if($(id))$(id).onchange=renderHarmonicStats;
+for(const id of ['harmonicStatsMode','harmonicStatsTf','harmonicStatsPeriod','harmonicStatsSide'])if($(id))$(id).onchange=renderHarmonicStats;
 function renderSmcStats(){
  const board=$('smcStatsBoard'),full=opsData?.smc_stats;
  if(!board||!full)return;

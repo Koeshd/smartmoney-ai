@@ -44,6 +44,14 @@ def store(db, patterns, source, tf=1):
     return added
 
 
+def store_early(db, forming, stamp, entry, atr, tf=1):
+    """Remember a pattern whose D zone price reached at the close of bar `stamp`, before D is a confirmed pivot."""
+    if not (entry and atr and atr > 0):
+        return 0
+    return store(db, [dict(id='early-' + forming['id'], type=forming['type'], name=forming['name'], side=forming['side'],
+                           confirmed_s=stamp, entry=entry, atr=atr, fit=forming.get('fit'))], 'early', tf)
+
+
 def resolve(rec, later_rows):
     """Outcome from candle rows after the confirmation bar, or None while undecided."""
     s0, side, entry, atr = rec['s'], rec['side'], rec['entry'], rec['atr']
@@ -115,7 +123,11 @@ def report(db, now, tfs=(1,)):
         return dict(first=recs[0]['s'] if recs else None, replayed=sum(r.get('source') == 'replay' for r in recs),
                     periods=dict(day=block(recs, now - DAY), week=block(recs, now - 7 * DAY), all=block(recs, None)))
 
+    fast = [r for r in every if r.get('source') == 'early']      # sent when price reached the D zone, before D was confirmed
+    every = [r for r in every if r.get('source') != 'early']
+    early = {str(tf): table([r for r in fast if r.get('tf', 1) == tf]) for tf in tfs}
+    early['all'] = table(fast)
     by_tf = {str(tf): table([r for r in every if r.get('tf', 1) == tf]) for tf in tfs}
     by_tf['all'] = table(every)
     return dict(fee=FEE, horizon=HORIZON, names={key: name for key, name, _ in harmonic_detector.FAMILIES},
-                tfs=list(tfs), by_tf=by_tf, **by_tf[str(tfs[0])])
+                tfs=list(tfs), by_tf=by_tf, early=early, **by_tf[str(tfs[0])])
