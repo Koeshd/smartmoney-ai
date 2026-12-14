@@ -4049,8 +4049,10 @@ async def smc_alert_loop(e):
         except asyncio.CancelledError:raise
         except Exception as ex:
             # One bad minute must not stop the alerts for good, and it must be visible in the log.
+            import traceback
+            where=' < '.join(f'{f.name}:{f.lineno}' for f in traceback.extract_tb(ex.__traceback__)[-4:])
             note=f'{type(ex).__name__}: {ex}'[:200]
-            if note!=failed:print('smc alert',e.symbol,note,flush=True)
+            if note!=failed:print('smc alert',e.symbol,note,'@',where,flush=True)
             failed=note
         else:
             if minute==checked and failed:print('smc alert',e.symbol,'ok again',flush=True);failed=None
