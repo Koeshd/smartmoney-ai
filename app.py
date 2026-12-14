@@ -4005,7 +4005,7 @@ def smc_entry_send(e):
 async def smc_alert_loop(e):
     """Each closed 1-minute bar: find the SMC places price has just come near on every chart timeframe, merge the ones
     on the same spot, store each in the results table and (when the alert is switched on) send it to Telegram."""
-    states={};seen=set();primed=set();checked=None
+    states={};seen=set();primed=set();checked=None;failed=None
     try:
         with e.db:smc_stats.drop_before_start(e.db)
     except sqlite3.Error:pass
@@ -4046,8 +4046,14 @@ async def smc_alert_loop(e):
                 checked=minute
             else:
                 with e.db:smc_entry_send(e)
-        except (sqlite3.Error,ValueError,TypeError,KeyError,ArithmeticError):
-            pass
+        except asyncio.CancelledError:raise
+        except Exception as ex:
+            # One bad minute must not stop the alerts for good, and it must be visible in the log.
+            note=f'{type(ex).__name__}: {ex}'[:200]
+            if note!=failed:print('smc alert',e.symbol,note,flush=True)
+            failed=note
+        else:
+            if minute==checked and failed:print('smc alert',e.symbol,'ok again',flush=True);failed=None
         await asyncio.sleep(10)
 
 ABSORB_SMC_TFS=(15,60,240)   # an absorption counts as 'on a place' for the SMC places of these timeframes
